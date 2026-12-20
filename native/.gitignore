@@ -1,0 +1,7 @@
+bin/
+*.env
+jobs.json
+.queue-*
+*.zip
+__pycache__/
+*.pyc

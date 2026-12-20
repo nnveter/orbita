@@ -1,0 +1,344 @@
+package main
+
+import (
+	"crypto/rand"
+	_ "embed"
+	"encoding/json"
+	"fmt"
+	"math"
+	"slices"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+)
+
+//go:embed kernels/pi.wasm
+var piKernel []byte
+
+const maxParts = 512
+
+type Plan struct {
+	Mode           string
+	Parts, PartMiB int
+	Merge          string
+}
+type Progress struct {
+	Completed, Running int
+	Workers            []string
+}
+type PartView struct {
+	Index         int
+	State, Worker string
+	DurationMS    int64
+}
+type GroupView struct {
+	Job
+	Progress
+	Items []PartView
+}
+
+func (q *queue) canRunWhole(t Task) bool {
+	free := map[string]Resources{}
+	for id, p := range q.nodes {
+		if !q.Paused[p.Name] && (t.Target == "" || p.Name == t.Target) {
+			free[id] = p.Resources
+		}
+	}
+	for _, j := range q.Jobs {
+		if l, ok := q.leases[j.ID]; ok {
+			r := free[l.Owner]
+			r.CPU -= j.CPU
+			r.MiB -= j.MiB
+			free[l.Owner] = r
+		}
+	}
+	for _, r := range free {
+		if t.Resources.fits(r) {
+			return true
+		}
+	}
+	return false
+}
+
+func (q *queue) submitGroup(a request, now time.Time) (Job, error) {
+	t := a.Task
+	p := a.Plan
+	if p.PartMiB == 0 {
+		p.PartMiB = min(256, t.MiB)
+	}
+	if p.PartMiB < 128 || p.PartMiB > t.MiB {
+		return Job{}, bad("На одну часть нужно от 128 МиБ до общего лимита памяти")
+	}
+	if !t.Resources.valid() || len(t.Name) > 160 || t.Timeout < 1 || t.Timeout > 86400 {
+		return Job{}, bad("Проверьте параметры задачи")
+	}
+	if p.Parts < 0 || p.Parts > maxParts {
+		return Job{}, bad("Можно создать до 512 частей")
+	}
+	inputs := a.Batch
+	if t.Kind == "pi" {
+		if !t.valid() || t.Steps < 2 || len(inputs) > 0 {
+			return Job{}, bad("Укажите хотя бы два шага для расчёта π")
+		}
+		p.Merge = "pi"
+		if p.Parts == 0 {
+			p.Parts = min(int(t.Steps), maxParts, max(2, 2*min(t.CPU, t.MiB/p.PartMiB)))
+		}
+		if p.Parts < 2 || int64(p.Parts) > t.Steps {
+			return Job{}, bad("Количество частей должно быть от 2 до числа шагов")
+		}
+		a.Binary = piKernel
+		inputs = make([]string, p.Parts)
+		for i := range inputs {
+			lo, hi := t.Steps*int64(i)/int64(p.Parts), t.Steps*int64(i+1)/int64(p.Parts)
+			inputs[i] = fmt.Sprintf("%d %d %d", t.Steps, lo, hi)
+		}
+	} else {
+		if t.Kind != "local" && t.Kind != "wasm" {
+			return Job{}, bad("Тип задачи не поддерживает распределение")
+		}
+		if p.Merge == "" {
+			p.Merge = "json"
+		}
+		if p.Merge != "json" && p.Merge != "lines" && p.Merge != "sum" {
+			return Job{}, bad("Неизвестный способ объединения")
+		}
+		if len(inputs) == 0 {
+			for _, line := range strings.Split(t.Input, "\n") {
+				if strings.TrimSpace(line) != "" {
+					inputs = append(inputs, strings.TrimSuffix(line, "\r"))
+				}
+			}
+		}
+		if len(inputs) < 2 || len(inputs) > maxParts {
+			return Job{}, bad("Нужно от 2 до 512 независимых блоков. Одиночная программа выполняется целиком.")
+		}
+		p.Parts = len(inputs)
+	}
+	if len(q.Jobs)+len(inputs)+1 > 2000 {
+		return Job{}, bad("Недостаточно места в очереди. Удалите старые задания.")
+	}
+	t.Input = ""
+	root := Job{Task: t, ID: rand.Text(), Created: now.Unix(), State: "pending", Plan: &p}
+	db := q.database
+	db.Jobs = append(slices.Clone(db.Jobs), root)
+	part := t
+	part.Resources = Resources{1, p.PartMiB}
+	if t.Kind == "pi" {
+		part.Kind = "wasm"
+		part.Module = digest(piKernel)
+	}
+	for i, input := range inputs {
+		a.assignInput(&part, i, input)
+		if part.Stream != nil {
+			db.Jobs[len(q.Jobs)].InputBytes += part.Stream.Bytes
+		}
+		if !part.valid() {
+			return Job{}, bad("Проверьте профиль и параметры части.")
+		}
+		db.Jobs = append(db.Jobs, Job{ID: rand.Text(), Parent: root.ID, Index: i + 1, Task: part, State: "pending", Created: root.Created})
+	}
+	if part.Kind == "wasm" {
+		if e := atomicWrite(q.module(part.Module), a.Binary); e != nil {
+			return Job{}, e
+		}
+	}
+	return root, q.save(db)
+}
+
+func (q *queue) groupView(root Job, parts []Job, full bool) GroupView {
+	view := GroupView{Job: root}
+	names := map[string]bool{}
+	for _, p := range parts {
+		if l, ok := q.leases[p.ID]; ok && p.State == "pending" {
+			p.Worker = q.nodes[l.Owner].Name
+			p.State = "running"
+			view.Running++
+		}
+		if p.State == "done" {
+			view.Completed++
+		}
+		if p.Worker != "" {
+			names[p.Worker] = true
+		}
+		if full {
+			view.Items = append(view.Items, PartView{p.Index, p.State, p.Worker, p.DurationMS})
+		}
+	}
+	for n := range names {
+		view.Workers = append(view.Workers, n)
+	}
+	sort.Strings(view.Workers)
+	view.Worker = strings.Join(view.Workers, ", ")
+	if root.State == "pending" && view.Running > 0 {
+		view.State = "running"
+	}
+	return view
+}
+
+func byGroup(jobs []Job) map[string][]Job {
+	out := map[string][]Job{}
+	for _, j := range jobs {
+		if j.Parent != "" {
+			out[j.Parent] = append(out[j.Parent], j)
+		}
+	}
+	return out
+}
+
+func mergeParts(root Job, parts []Job) (Result, error) {
+	var r Result
+	var sum, compensation float64
+	var total int64
+	var outputs []string
+	for _, p := range parts {
+		if strings.HasSuffix(p.Output, "\n[output truncated]") {
+			return r, fmt.Errorf("Часть %d превысила лимит вывода", p.Index)
+		}
+		v := strings.TrimSpace(p.Output)
+		switch root.Plan.Merge {
+		case "pi":
+			x, err := strconv.ParseInt(v, 10, 64)
+			if err != nil || x <= 0 || x > 400000000000000000-total {
+				return r, fmt.Errorf("Некорректный вклад части %d", p.Index)
+			}
+			total += x
+		case "sum":
+			x, err := strconv.ParseFloat(v, 64)
+			if err != nil || math.IsNaN(x) || math.IsInf(x, 0) {
+				return r, fmt.Errorf("Часть %d должна вернуть одно число", p.Index)
+			}
+			y := x - compensation
+			next := sum + y
+			compensation = (next - sum) - y
+			sum = next
+		case "lines":
+			outputs = append(outputs, strings.TrimSuffix(p.Output, "\n"))
+		default:
+			outputs = append(outputs, p.Output)
+		}
+	}
+	switch root.Plan.Merge {
+	case "pi":
+		r.Pi = float64(total) / 1e17
+		if r.Pi < 3 || r.Pi > 4 {
+			return r, fmt.Errorf("Сумма частей π вне диапазона")
+		}
+		r.Output = fmt.Sprintf("%.15f", r.Pi)
+	case "sum":
+		if math.IsNaN(sum) || math.IsInf(sum, 0) {
+			return r, fmt.Errorf("Переполнение суммы")
+		}
+		r.Output = strconv.FormatFloat(sum, 'g', -1, 64)
+	case "lines":
+		r.Output = strings.Join(outputs, "\n")
+	default:
+		b, _ := json.Marshal(outputs)
+		r.Output = string(b)
+	}
+	if len(r.Output) > 4<<20 {
+		return Result{}, fmt.Errorf("Результат больше 4 МиБ. Используйте несколько групп.")
+	}
+	return r, nil
+}
+
+// Commit the parent in the very same snapshot as the last accepted part.
+// The input order in the queue is immutable even when devices finish out of order.
+func (q *queue) finishGroups(db *database, now time.Time) {
+	groups := byGroup(db.Jobs)
+	for i, root := range db.Jobs {
+		if root.Plan == nil || root.State != "pending" {
+			continue
+		}
+		parts := groups[root.ID]
+		count := 0
+		for _, p := range parts {
+			if p.State == "failed" {
+				root.Error = fmt.Sprintf("Часть %d (%s): %s", p.Index, p.Worker, p.Error)
+				break
+			}
+			if p.State == "done" {
+				count++
+			}
+		}
+		if root.Error == "" {
+			if count != root.Plan.Parts {
+				continue
+			}
+			result, e := mergeParts(root, parts)
+			root.Result = result
+			if e != nil {
+				root.Error = e.Error()
+			}
+		}
+		root.Finished = now.Unix()
+		root.DurationMS = max(0, now.UnixMilli()-root.Created*1000)
+		root.State = "done"
+		if root.Error != "" {
+			root.State = "failed"
+			cancelParts(db.Jobs, root.ID, now)
+		}
+		db.Jobs[i] = root
+	}
+}
+
+func cancelParts(jobs []Job, id string, now time.Time) {
+	for i, p := range jobs {
+		if p.Parent == id && p.State == "pending" {
+			jobs[i].State = "cancelled"
+			jobs[i].Finished = now.Unix()
+		}
+	}
+}
+
+func (q *queue) changeGroup(root Job, a request, now time.Time) (any, error) {
+	parts := byGroup(q.Jobs)[root.ID]
+	db := q.database
+	db.Jobs = slices.Clone(q.Jobs)
+	switch a.Action {
+	case "detail":
+		return q.groupView(root, parts, true), nil
+	case "repeat":
+		if len(db.Jobs)+len(parts)+1 > 2000 {
+			return nil, bad("Недостаточно места в очереди")
+		}
+		copyRoot := Job{Task: root.Task, InputBytes: root.InputBytes, Plan: root.Plan, State: "pending", Created: now.Unix(), ID: rand.Text()}
+		db.Jobs = append(db.Jobs, copyRoot)
+		for _, p := range parts {
+			db.Jobs = append(db.Jobs, Job{Task: p.Task, Parent: copyRoot.ID, Index: p.Index, State: "pending", Created: now.Unix(), ID: rand.Text()})
+		}
+		return copyRoot, q.save(db)
+	case "cancel":
+		if root.State != "pending" {
+			return nil, bad("Задача уже завершена")
+		}
+		for i, j := range db.Jobs {
+			if j.ID == root.ID {
+				db.Jobs[i].State = "cancelled"
+				db.Jobs[i].Finished = now.Unix()
+			}
+		}
+		cancelParts(db.Jobs, root.ID, now)
+	case "delete":
+		if root.State == "pending" {
+			return nil, bad("Сначала отмените задачу")
+		}
+		db.Jobs = slices.DeleteFunc(db.Jobs, func(j Job) bool { return j.Parent == root.ID || j.ID == root.ID })
+	default:
+		return nil, bad("Неизвестное действие")
+	}
+	if e := q.save(db); e != nil {
+		return nil, e
+	}
+	for _, p := range parts {
+		delete(q.leases, p.ID)
+	}
+	if a.Action == "delete" && len(parts) > 0 {
+		q.removeUnusedModule(parts[0].Module)
+		for _, p := range parts {
+			q.removeInput(p.Stream)
+		}
+	}
+	return true, nil
+}

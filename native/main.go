@@ -1,0 +1,195 @@
+package main
+
+import (
+	"bytes"
+	"crypto/rand"
+	"crypto/subtle"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"log"
+	"net/http"
+	"net/url"
+	"os"
+	"runtime"
+	"runtime/debug"
+	"time"
+)
+
+func token(role string) string {
+	s := os.Getenv("CLUSTER_" + role + "_TOKEN")
+	if len(s) < 32 {
+		log.Fatalf("Set CLUSTER_%s_TOKEN (at least 32 characters)", role)
+	}
+	return s
+}
+func env(key, fallback string) string {
+	if v := os.Getenv(key); v != "" {
+		return v
+	}
+	return fallback
+}
+
+var unauthorized = errors.New("access denied: check the token and the worker name")
+var client = &http.Client{Timeout: 8 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+
+func call(base, path, secret string, in, out any) error {
+	body, err := json.Marshal(in)
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequest("POST", base+"/"+path, bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+
+	req.Header.Set("Authorization", "Bearer "+secret)
+	req.Header.Set("Content-Type", "application/json")
+	r, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer r.Body.Close()
+	if r.StatusCode == 401 {
+		return unauthorized
+	}
+	if r.StatusCode != 200 {
+		return fmt.Errorf("%s: %s", path, r.Status)
+	}
+	return json.NewDecoder(io.LimitReader(r.Body, 32<<20)).Decode(out)
+}
+func main() {
+	if len(os.Args) < 2 {
+		log.Fatal("cluster key | main | worker | submit | status (use -h after command)")
+	}
+	cmd := os.Args[1]
+	f := flag.NewFlagSet(cmd, flag.ExitOnError)
+	switch cmd {
+	case "key":
+		fmt.Println(rand.Text() + rand.Text())
+		return
+	case "main":
+		addr := f.String("listen", "127.0.0.1:8080", "HTTP address behind TLS proxy")
+		state := f.String("state", "jobs.json", "queue file")
+		f.Parse(os.Args[2:])
+		admin, worker := token("ADMIN"), os.Getenv("CLUSTER_WORKER_TOKEN")
+		if worker != "" && len(worker) < 32 {
+			log.Fatal("invalid shared key")
+		}
+		if subtle.ConstantTimeCompare([]byte(admin), []byte(worker)) == 1 {
+			log.Fatal("tokens must differ")
+		}
+		q, err := openQueue(*state)
+		if err != nil {
+			log.Fatal(err)
+		}
+		s := &http.Server{Addr: *addr, Handler: q.api(admin, worker), ReadTimeout: 10 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second}
+		log.Print("main listening on ", *addr)
+		log.Fatal(s.ListenAndServe())
+	case "worker", "submit", "status":
+	default:
+		log.Fatal("unknown command")
+	}
+	base := f.String("server", env("CLUSTER_SERVER", "http://127.0.0.1:8080"), "Main HTTPS origin")
+	var r Resources
+	if cmd != "status" {
+		f.IntVar(&r.CPU, "cpu", 1, "logical CPUs")
+		f.IntVar(&r.MiB, "memory-mib", 512, "memory budget in MiB")
+	}
+	var name, target, profiles, profile, wasm, input, title string
+	var plan Plan
+	var gpu bool
+	var timeout int
+	var steps int64
+	if cmd == "worker" {
+		host, _ := os.Hostname()
+		f.StringVar(&profiles, "profiles", "", "local JSON profile file")
+		f.BoolVar(&gpu, "gpu", false, "enable one NVIDIA GPU")
+		f.StringVar(&name, "name", host, "unique worker name")
+	}
+	if cmd == "submit" {
+		f.StringVar(&plan.Mode, "mode", "auto", "auto, single or distributed")
+		f.StringVar(&plan.Merge, "merge", "", "json, lines or sum for distributed text")
+		f.IntVar(&plan.PartMiB, "part-mib", 0, "memory per part in MiB")
+		f.IntVar(&plan.Parts, "parts", 0, "pi intervals (0 = automatic)")
+		f.StringVar(&wasm, "wasm", "", "WASI module file")
+		f.StringVar(&profile, "profile", "", "preinstalled program")
+		f.StringVar(&title, "name", "", "task name")
+		f.StringVar(&input, "input", "", "stdin text file")
+		f.BoolVar(&gpu, "gpu", false, "require GPU")
+		f.IntVar(&timeout, "timeout", 300, "timeout in seconds")
+		f.StringVar(&target, "target", "", "optional worker name")
+		f.Int64Var(&steps, "steps", 10000000, "midpoints for pi integration")
+	}
+	f.Parse(os.Args[2:])
+	if f.NArg() != 0 {
+		log.Fatal("unexpected arguments")
+	}
+	u, err := url.Parse(*base)
+	if err != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Path != "" && u.Path != "/") ||
+		(u.Scheme != "https" && !(u.Scheme == "http" && (u.Hostname() == "127.0.0.1" || u.Hostname() == "::1"))) {
+		log.Fatal("use https://host or http://127.0.0.1:port for local testing")
+	}
+	u.Path = ""
+	if cmd == "worker" {
+		secret := token("WORKER")
+		if !r.valid() || !safeName.MatchString(name) {
+			log.Fatal("invalid capacity or name (minimum 1 CPU, 128 MiB)")
+		}
+		cap, err := capacity()
+		if err != nil {
+			log.Fatal(err)
+		}
+		log.Printf("device capacity: %d CPU, %d MiB", cap.CPU, cap.MiB)
+		if !r.fits(cap) {
+			log.Fatal("requested resources exceed device or container capacity")
+		}
+		if err := limit(r); err != nil {
+			log.Fatal(err)
+		}
+		runtime.GOMAXPROCS(r.CPU)
+		debug.SetMemoryLimit(int64(r.MiB) * 1024 * 1024 * 85 / 100)
+		n := Node{InputStream:true,Resources: r, Name: name, OS: runtime.GOOS, Session: rand.Text()}
+		programs, err := configure(&n, profiles, gpu)
+		if err != nil {
+			log.Fatal(err)
+		}
+		run(u.String(), secret, n, programs)
+		return
+	}
+	var payload any
+	if cmd == "submit" {
+		t := Task{Resources: r, Name: title, Steps: steps, Target: target, Kind: "pi", GPU: gpu, Timeout: timeout}
+		var data []byte
+		if profile != "" {
+			t.Kind = "local"
+			t.Profile = profile
+		}
+		if wasm != "" {
+			t.Kind = "wasm"
+			data, err = os.ReadFile(wasm)
+			if err != nil || len(data) > maxModule {
+				log.Fatal("invalid wasm file")
+			}
+			t.Module = digest(data)
+		}
+		if plan.Mode != "distributed" && !t.valid() {
+			log.Fatal("invalid task parameters")
+		}
+		payload = request{Task: t, Binary: data, Plan: plan}
+	}
+	var out json.RawMessage
+	if input!=""{
+  err=submitFile(u.String(),token("ADMIN"),payload,input,&out)
+ }else{
+  err=call(u.String(),cmd,token("ADMIN"),payload,&out)
+ }
+ if err!=nil{
+		log.Fatal(err)
+	}
+	var pretty bytes.Buffer
+	json.Indent(&pretty, out, "", "  ")
+	fmt.Println(pretty.String())
+}

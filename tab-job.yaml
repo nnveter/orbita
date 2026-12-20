@@ -1,0 +1,22 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: tab-sum
+spec:
+  backoffLimit: 3
+  ttlSecondsAfterFinished: 3600
+  template:
+    spec:
+      runtimeClassName: tab
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      containers:
+        - name: sum
+          image: alpine:3.22
+          command:
+            - sh
+            - -ec
+            - |
+              uname -m
+              awk 'BEGIN { for (i=1; i<=10000; i++) s+=i; print "sum=" s; exit (s!=50005000) }'
+              sleep 3

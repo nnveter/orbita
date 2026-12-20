@@ -1,0 +1,4 @@
+{
+ "stats": {"Command": "python", "Args": ["-I", "examples/stats.py"]},
+ "squares": {"Command": "python", "Args": ["-I", "examples/squares.py"]}
+}
