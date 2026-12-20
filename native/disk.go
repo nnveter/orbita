@@ -19,6 +19,9 @@ import (
 var workRoot = defaultWorkRoot()
 
 func defaultWorkRoot() string {
+	if dir := os.Getenv("ORBITA_WORK_DIR"); dir != "" {
+		return dir // the image sets /data, a volume in a read-only container
+	}
 	base, err := os.UserCacheDir()
 	if err != nil || base == "" {
 		base = os.TempDir()

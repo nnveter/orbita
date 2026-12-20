@@ -4,6 +4,7 @@ COPY --chmod=755 bin/cluster /usr/local/bin/cluster
 COPY bin/cluster.exe /opt/orbita/cluster.exe
 COPY examples/stats.py examples/docker.json /opt/orbita/
 WORKDIR /data
+ENV ORBITA_WORK_DIR=/data
 USER 10001:10001
 ENTRYPOINT ["/usr/local/bin/cluster"]
 CMD ["worker", "-profiles", "/opt/orbita/docker.json"]

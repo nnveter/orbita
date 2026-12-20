@@ -822,8 +822,12 @@ func (q *queue) status() any {
 	}
 	sort.Strings(keys)
 	return map[string]any{"Nodes": list, "Jobs": jobs, "Keys": keys, "Version": version, "Now": time.Now().UnixMilli(), "Since": q.started.Unix(), "History": q.history, "Hosting": q.hostingView(nil),
-		"Agents": q.Agents, "MainDisk": mainDisk(q.file)}
+		"Agents": q.Agents, "MainDisk": mainDisk(q.file), "InDocker": inDocker}
 }
+
+// inDocker tells the panel whether Main itself runs in a container, which
+// decides how a local Docker agent reaches it.
+var inDocker = fileExists("/.dockerenv")
 
 // mainDisk reports free and total space where Main keeps its queue.
 func mainDisk(file string) map[string]int {

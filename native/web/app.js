@@ -1285,12 +1285,15 @@ function pairingCommands(o, key) {
     `curl -fsSL -H "Authorization: Bearer $CLUSTER_WORKER_TOKEN" ${base}/agent/linux-amd64 -o orbita-agent && chmod +x orbita-agent`,
     './orbita-agent ' + args(base),
   ].join('\n');
-  const dockerServer = local ? 'http://127.0.0.1:8080' : base;
+  // A local Main in Docker shares its network with the agent; a Main running
+  // on the host is reached through host.docker.internal.
+  const joined = local && data.InDocker;
+  const dockerServer = !local ? base : joined ? 'http://127.0.0.1:8080' : `http://host.docker.internal:${location.port || 80}`;
   const limits = o.max ? '' : ` --cpus=${o.cpu} --memory=${o.mem}m --memory-swap=${o.mem}m`;
   // One line: it pastes the same into PowerShell, cmd and POSIX shells.
   const docker = [
-    `docker run -d --name orbita-${o.name.toLowerCase()} --restart unless-stopped${local ? ' --network container:orbita-main' : ''}${o.port && !local ? ` -p ${o.port}:${o.port}` : ''}${limits}${o.gpu ? ' --gpus all' : ''}`,
-    `--read-only --tmpfs /tmp:exec,size=2g --cap-drop=ALL --security-opt=no-new-privileges`,
+    `docker run -d --name orbita-${o.name.toLowerCase()} --restart unless-stopped${joined ? ' --network container:orbita-main' : local ? ' --add-host=host.docker.internal:host-gateway' : ''}${o.port && !joined ? ` -p ${o.port}:${o.port}` : ''}${limits}${o.gpu ? ' --gpus all' : ''}`,
+    `--read-only --tmpfs /tmp:exec,size=2g -v orbita-${o.name.toLowerCase()}-data:/data --cap-drop=ALL --security-opt=no-new-privileges`,
     `-e CLUSTER_WORKER_TOKEN=${key}`,
     `local/cluster-node:${data.Version || '1.3'} ${args(dockerServer)} -profiles /opt/orbita/docker.json`,
   ].join(' ');

@@ -194,8 +194,8 @@ func main() {
 	}
 	u, err := url.Parse(*base)
 	if err != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Path != "" && u.Path != "/") ||
-		(u.Scheme != "https" && !(u.Scheme == "http" && (u.Hostname() == "127.0.0.1" || u.Hostname() == "::1"))) {
-		log.Fatal("use https://host or http://127.0.0.1:port for local testing")
+		(u.Scheme != "https" && !(u.Scheme == "http" && localHost(u.Hostname()))) {
+		log.Fatal("use https://host, or http:// only for this computer: 127.0.0.1 or host.docker.internal from a container")
 	}
 	u.Path = ""
 	if cmd == "worker" {
@@ -315,4 +315,10 @@ func main() {
 	var pretty bytes.Buffer
 	json.Indent(&pretty, out, "", "  ")
 	fmt.Println(pretty.String())
+}
+
+// localHost reports addresses that never leave this computer, where a key may
+// travel without TLS: loopback, and the host as seen from a Docker container.
+func localHost(h string) bool {
+	return h == "127.0.0.1" || h == "::1" || h == "localhost" || h == "host.docker.internal"
 }

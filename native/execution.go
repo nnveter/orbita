@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"os"
 	"os/exec"
@@ -29,13 +30,13 @@ type Program struct {
 func configure(n *Node, file string, gpu bool) (map[string]Program, error) {
 	programs := map[string]Program{}
 	if gpu {
-		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
-		defer cancel()
-		b, e := exec.CommandContext(ctx, "nvidia-smi", "-i", "0", "--query-gpu=name", "--format=csv,noheader").Output()
-		if e != nil {
-			return nil, fmt.Errorf("NVIDIA GPU 0: %w", e)
+		// Without a usable GPU the agent still works, only without GPU tasks:
+		// a container restarted in a loop helps nobody.
+		if name, err := gpuName(); err != nil {
+			log.Printf("NVIDIA GPU 0 недоступна, агент работает без видеокарты: %v", err)
+		} else {
+			n.GPU = name
 		}
-		n.GPU = strings.TrimSpace(string(b))
 	}
 	if file != "" {
 		var err error
@@ -308,4 +309,24 @@ func loadProfiles(file string) (map[string]Program, []string, error) {
 	}
 	sort.Strings(names)
 	return programs, names, nil
+}
+
+// gpuName asks nvidia-smi for the first GPU. Under Docker Desktop on Windows
+// (WSL 2) the tool is mounted in /usr/lib/wsl/lib rather than on PATH.
+func gpuName() (string, error) {
+	tool, err := exec.LookPath("nvidia-smi")
+	if err != nil {
+		if fileExists("/usr/lib/wsl/lib/nvidia-smi") {
+			tool, err = "/usr/lib/wsl/lib/nvidia-smi", nil
+		} else {
+			return "", errors.New("nvidia-smi не найден; для контейнера требуется запуск с --gpus all")
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	b, err := exec.CommandContext(ctx, tool, "-i", "0", "--query-gpu=name", "--format=csv,noheader").Output()
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(string(b)), nil
 }

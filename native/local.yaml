@@ -11,5 +11,8 @@ services:
     mem_limit: 512m
     memswap_limit: 512m
     read_only: true
+    volumes: [agentdata:/data]
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
+volumes:
+  agentdata: {}
