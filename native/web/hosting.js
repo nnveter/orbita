@@ -125,9 +125,22 @@ function renderHosting() {
   put($('hostBody'), body(h));
 }
 
+const num = (x) => (Math.round(x * 10) / 10).toLocaleString('ru-RU');
+function scaleText(p, s) {
+  const lo = p.Replicas || 1,
+    hi = Math.max(lo, p.MaxReplicas || lo);
+  const range = lo === hi ? `${lo}` : `от ${lo} до ${hi}`;
+  let t = `Нагрузка: ${num(s.Rate || 0)} запросов в секунду, ${num(s.Load || 0)} одновременных. Копий работает ${s.Running} (допустимо ${range}`;
+  if (p.Scale?.Mode === 'load') {
+    const goals = [p.Scale.RPS ? `${num(p.Scale.RPS)} запросов в секунду` : '', p.Scale.Concurrency ? `${p.Scale.Concurrency} одновременных запросов` : ''].filter(Boolean).join(' или ');
+    t += `; по нагрузке требуется ${s.Desired || lo}, цель на копию — ${goals}`;
+  } else if (hi > lo) t += '; дополнительные копии занимают свободные ресурсы';
+  return `${t}). Всего запросов ${s.Requests}${s.Failures ? `, ошибок соединения ${s.Failures}` : ''}.`;
+}
 function projectStatus(p) {
   const s = p.Service;
-  if (p.State === 'building' || p.State === 'queued') return ['running', 'Сборка'];
+  if (p.State === 'queued') return ['pending', 'В очереди'];
+  if (p.State === 'building') return ['running', 'Сборка'];
   if (!p.Production) return p.State === 'error' ? ['failed', 'Ошибка сборки'] : ['pending', 'Не развёрнут'];
   if (s?.Stopped) return ['cancelled', 'Остановлен'];
   if (s?.Running > 0) return ['done', 'Работает'];
@@ -316,7 +329,7 @@ function projectOverview(p) {
 <dt>Обновления</dt><dd>${p.Repo ? (p.HookError ? `<span class="warnTag">${esc(p.HookError)}</span>` : 'Webhook GitHub подключён, изменения развёртываются автоматически') : 'Новые версии загружаются вручную'}</dd>
 <dt>Фреймворк</dt><dd>${esc(p.Framework || '—')}, ${kindName[p.Kind]}</dd>
 </dl>`;
-  else html += `<p class="fit wait">${p.State === 'error' ? 'Сборка завершилась ошибкой. Подробности приведены в журнале сборки в разделе «Развёртывания».' : 'Выполняется первое развёртывание. Адрес будет доступен после завершения сборки.'}</p>`;
+  else html += `<p class="fit wait">${p.State === 'error' ? `Сборка завершилась ошибкой${p.Deployments?.[0]?.Error ? ': ' + esc(p.Deployments[0].Error.split('\n')[0]) : ''}. Полный журнал доступен в разделе «Развёртывания».` : p.Deployments?.[0]?.Waiting ? `Сборка ожидает в очереди. ${esc(p.Deployments[0].Waiting)}.` : 'Выполняется первое развёртывание. Адрес будет доступен после завершения сборки.'}</p>`;
   if (s) {
     html += `<h3>Копии</h3>${s.Waiting ? `<p class="fit wait">${esc(s.Waiting)}</p>` : ''}${
       s.Items?.length
@@ -324,7 +337,7 @@ function projectOverview(p) {
             (r) => `<details><summary><span class="state ${r.State === 'running' ? 'done' : r.State === 'failed' ? 'failed' : 'running'}">${{ running: 'Работает', starting: 'Запускается', assigned: 'Назначена', restarting: 'Перезапуск', failed: 'Сбой' }[r.State] || r.State}</span><b>${esc(r.Device)}</b><span class="muted">${r.Route === 'direct' ? 'напрямую' : 'туннель'} ${r.RTTMS} мс${r.Restarts ? `, перезапусков ${r.Restarts}` : ''}</span></summary>${r.Error ? `<pre class="bad">${esc(r.Error)}</pre>` : ''}<pre>${esc(r.Log || 'Журнал пуст')}</pre></details>`,
           ).join('')}</div>`
         : `<p class="muted">${p.Sleep ? 'Проект приостановлен из-за отсутствия посетителей; первый запрос возобновит его работу.' : 'Копии ещё не запущены.'}</p>`
-    }<p class="hint">Запросов ${s.Requests}${s.Failures ? `, ошибок соединения ${s.Failures}` : ''}.</p>`;
+    }<p class="hint">${scaleText(p, s)}</p>`;
   }
   html += `<div class="actions">${s ? `<button data-paction="${s.Stopped ? 'start' : 'stop'}">${icon(s.Stopped ? 'play' : 'pause', 16)}${s.Stopped ? 'Запустить' : 'Остановить'}</button>` : ''}${
     p.Repo ? `<button class="primary" data-paction="deploy">${icon('rocket', 16)}Развернуть последнюю версию</button>` : `<label class="button primary">${icon('upload', 16)}Загрузить новую версию<input type="file" data-upload hidden></label>`
@@ -339,33 +352,60 @@ function projectDeployments(p) {
     .map(
       (d) => `<div class="dep">
   <span class="state ${depClass[d.State]}">${depStates[d.State]}</span>
-  <div class="what"><b>${esc(d.Message || 'Без описания')}</b><small>${d.Production ? '<span class="prodTag">Основная</span> ' : `<span class="ownerTag">${targetName(d)}</span> `}${d.SHA ? `<code>${d.SHA.slice(0, 7)}</code> ` : ''}${esc(d.Branch || '')}${d.Author ? ', ' + esc(d.Author) : ''}, ${ago(d.Created)}</small>${d.Error ? `<small class="badText">${esc(d.Error.split('\n')[0])}</small>` : ''}</div>
-  <div class="ops">${d.State === 'ready' ? `<a class="button ghost" href="${esc(absolute(d.URL))}" target="_blank" rel="noopener" title="${esc(shortURL(d.URL))}">${icon('external', 16)}</a>` : ''}${d.Job ? `<button class="ghost" data-log="${d.ID}" title="Журнал сборки">${icon('logs', 16)}</button>` : ''}${d.State === 'ready' && !d.Production ? `<button data-promote="${d.ID}">Сделать основной</button>` : ''}${d.State === 'building' || d.State === 'queued' ? `<button class="ghost danger" data-cancel-dep="${d.ID}">Отменить</button>` : `<button class="ghost" data-redeploy="${d.ID}" title="Пересобрать">${icon('repeat', 16)}</button>`}</div>
+  <div class="what"><b>${esc(d.Message || 'Без описания')}</b><small>${d.Production ? '<span class="prodTag">Основная</span> ' : `<span class="ownerTag">${targetName(d)}</span> `}${d.SHA ? `<code>${d.SHA.slice(0, 7)}</code> ` : ''}${esc(d.Branch || '')}${d.Author ? ', ' + esc(d.Author) : ''}, ${ago(d.Created)}</small>${d.Error ? `<small class="badText">${esc(d.Error.split('\n')[0])}</small>` : ''}${d.Waiting ? `<small class="warnText">${esc(d.Waiting)}</small>` : ''}</div>
+  <div class="ops">${d.State === 'ready' ? `<a class="button ghost" href="${esc(absolute(d.URL))}" target="_blank" rel="noopener" title="${esc(shortURL(d.URL))}">${icon('external', 16)}</a>` : ''}${d.Job || d.Kind === 'docker' || d.Origin === 'image' || d.State === 'ready' ? `<button class="ghost" data-log="${d.ID}" title="Журнал сборки">${icon('logs', 16)}</button>` : ''}${d.State === 'ready' && !d.Production ? `<button data-promote="${d.ID}">Сделать основной</button>` : ''}${d.State === 'building' || d.State === 'queued' ? `<button class="ghost danger" data-cancel-dep="${d.ID}">Отменить</button>` : `<button class="ghost" data-redeploy="${d.ID}" title="Пересобрать">${icon('repeat', 16)}</button>`}</div>
 </div>`,
     )
     .join('')}</div><p class="legend">Основная версия переключается без простоя: предыдущая копия обслуживает запросы до запуска новой. Предварительные версии приостанавливаются через 15 минут без посетителей.</p>`;
 }
 
+function domainRecord(d) {
+  if (!d.RecordType) return `<p class="hint">Для проверки DNS укажите публичный адрес Main на вкладке «Хостинг → Настройки».</p>`;
+  const cell = (v) => `<td><code>${esc(v)}</code><button type="button" class="ghost tiny" data-copytext="${esc(v)}" title="Скопировать">${icon('copy', 14)}</button></td>`;
+  return `<table class="dns"><thead><tr><th>Тип</th><th>Имя</th><th>Значение</th></tr></thead><tbody><tr><td><code>${d.RecordType}</code></td>${cell(d.RecordHost)}${cell(d.RecordValue)}</tr></tbody></table>`;
+}
+function domainRow(d) {
+  const state = d.Verified
+    ? d.TLS
+      ? ['done', 'Работает']
+      : d.TLSError
+        ? ['pending', 'Ожидает TLS']
+        : ['done', 'DNS настроен']
+    : ['pending', 'Ожидает DNS'];
+  const name = esc(d.Domain) + (d.Prefix === '/' ? '' : esc(d.Prefix));
+  const what = d.Redirect
+    ? `Перенаправление на ${esc(d.Redirect)} (308)`
+    : d.Prefix === '/'
+      ? 'Все пути домена'
+      : d.Strip
+        ? `Путь ${esc(d.Prefix)} удаляется перед передачей проекту`
+        : `Путь ${esc(d.Prefix)} передаётся проекту как есть`;
+  const checked = d.Checked ? `Проверено ${ago(d.Checked)}; повторная проверка выполняется автоматически.` : 'Выполняется проверка DNS…';
+  return `<div class="domain">
+<div class="dep">
+  <span class="state ${state[0]}">${state[1]}</span>
+  <div class="what"><b>${d.Verified ? `<a href="${esc(d.URL)}" target="_blank" rel="noopener">${name}</a>` : name}</b><small>${what}</small></div>
+  <div class="ops">${d.Verified ? '' : `<button data-dverify="${esc(d.Domain)}">Проверить</button>${role === 'admin' ? `<button class="ghost" data-dforce="${esc(d.Domain)}" title="Подтвердить домен без проверки DNS">Подтвердить</button>` : ''}`}<button class="ghost danger" data-dremove="${esc(d.Domain)}" data-prefix="${esc(d.Prefix)}" aria-label="Отключить домен ${esc(d.Domain)}">${icon('trash', 16)}</button></div>
+</div>
+${
+  d.Verified
+    ? d.TLSError
+      ? `<p class="hint">${esc(d.TLSError)}.</p>`
+      : ''
+    : `<div class="dnsbox"><p>Создайте у регистратора домена следующую запись. После её появления домен будет подключён автоматически, сертификат HTTPS выпускается без участия пользователя.</p>${domainRecord(d)}${d.Error ? `<p class="warnText">${esc(d.Error)}.</p>` : ''}<p class="hint">${checked}</p></div>`
+}</div>`;
+}
 function projectDomains(p) {
   const ds = p.Domains || [];
-  return `${
-    ds.length
-      ? `<div class="deploys">${ds
-          .map(
-            (d) => `<div class="dep">
-  <span class="state ${d.Verified ? 'done' : 'pending'}">${d.Verified ? 'Работает' : 'Ожидает DNS'}</span>
-  <div class="what"><b><a href="${esc(d.URL)}" target="_blank" rel="noopener">${esc(d.Domain)}${d.Prefix === '/' ? '' : esc(d.Prefix)}</a></b><small>${d.Verified ? (d.Strip ? `Путь ${esc(d.Prefix)} убирается перед передачей проекту` : 'Путь передаётся проекту как есть') : esc(d.Error || 'Выполняется проверка DNS…')}</small></div>
-  <div class="ops">${d.Verified ? '' : `<button data-dverify="${esc(d.Domain)}">Проверить</button>${role === 'admin' ? `<button class="ghost" data-dforce="${esc(d.Domain)}" title="Подтвердить домен без проверки DNS">Подтвердить</button>` : ''}`}<button class="ghost danger" data-dremove="${esc(d.Domain)}" data-prefix="${esc(d.Prefix)}" aria-label="Отключить домен">${icon('trash', 16)}</button></div>
-</div>`,
-          )
-          .join('')}</div>`
-      : '<p class="quiet">Собственные домены не подключены.</p>'
-  }
+  return `${ds.length ? `<div class="domains">${ds.map(domainRow).join('')}</div>` : '<p class="quiet">Собственные домены не подключены.</p>'}
 <form id="domainForm" class="grid" style="margin-top:20px">
-<div class="cols"><label>Домен<input id="dName" required placeholder="example.com" autocomplete="off" spellcheck="false"></label><label>Путь<input id="dPrefix" value="/" placeholder="/ или /api"></label></div>
+<div class="addline"><label class="grow"><span class="sr">Домен</span><input id="dName" required placeholder="example.com" autocomplete="off" spellcheck="false" autocapitalize="none"></label><button class="primary">Подключить</button></div>
+<label class="check"><input type="checkbox" id="dWWW" checked><span id="dWWWText">Подключить также вариант с www и перенаправлять его на основной домен</span></label>
+<details class="more"><summary>Маршрутизация по пути</summary><div class="grid">
+<label>Путь<input id="dPrefix" value="/" placeholder="/ или /api"></label>
 <label class="check"><input type="checkbox" id="dStrip">Удалять префикс пути перед передачей запроса (запрос /api/users поступит как /users)</label>
-<p class="hint">Один домен может обслуживаться несколькими проектами, например example.com — сайтом, а example.com/api — сервером. Main выбирает проект по наиболее длинному совпадающему префиксу пути. Создайте A-запись домена на IP-адрес Main или CNAME-запись поддомена на адрес Main.</p>
-<div class="actions"><button class="primary">Подключить домен</button></div></form>`;
+<p class="hint">Один домен может обслуживаться несколькими проектами, например example.com — сайтом, а example.com/api — сервером. Main выбирает проект по наиболее длинному совпадающему префиксу пути.</p>
+</div></details></form>`;
 }
 
 /* Settings form shared by new projects and project settings */
@@ -404,7 +444,9 @@ function settingsFields(v) {
 <label>Постоянный том<input id="sVolume" value="${esc(v.Volume || '')}" placeholder="Путь внутри контейнера, например /data. Пустое поле — без тома" spellcheck="false"></label>
 </div>
 <div class="cols"><label>Памяти на копию, МиБ<input id="sMiB" type="number" min="16" value="${v.MiB || 128}"></label><label>Копий, от<input id="sReplicas" type="number" min="1" max="16" value="${v.Replicas || 1}"></label><label>до<input id="sMax" type="number" min="1" max="16" value="${Math.max(v.MaxReplicas || 0, v.Replicas || 1)}"></label></div>
-<p class="hint">При наличии свободных ресурсов Main добавляет копии вплоть до верхней границы и размещает их на разных устройствах. Для небольших проектов достаточно 64–128 МиБ.</p>
+<div class="cols"><label>Масштабирование<select id="sScale" style="width:100%"><option value="">По свободным ресурсам</option><option value="load" ${v.Scale?.Mode === 'load' ? 'selected' : ''}>По нагрузке</option></select></label><label class="scaleRow">Запросов в секунду<input id="sRPS" type="number" min="0" step="1" value="${v.Scale?.RPS || ''}" placeholder="Не учитывается"></label><label class="scaleRow">Одновременных запросов<input id="sConc" type="number" min="0" step="1" value="${v.Scale?.Concurrency || (v.Scale?.Mode === 'load' ? '' : 10)}" placeholder="Не учитывается"></label></div>
+<label class="scaleRow">Задержка перед уменьшением, минут<input id="sCool" type="number" min="1" max="1440" value="${v.Scale?.CooldownMin || 5}"></label>
+<p class="hint" id="scaleHint"></p>
 <label class="check"><input type="checkbox" id="sSleep" ${v.Sleep ? 'checked' : ''}>Останавливать при отсутствии посетителей в течение 15 минут; первый запрос запускает проект повторно</label>
 <label>Переменные окружения<textarea id="sEnv" rows="3" placeholder="DATABASE_URL=postgres://...&#10;API_KEY=...">${esc(env)}</textarea></label>
 <details class="more"><summary>Дополнительно</summary><div class="grid">
@@ -419,7 +461,15 @@ function settingsFields(v) {
 <p class="hint">Приложение получает номер порта в переменной PORT и префикс адреса в BASE_PATH. Собранное приложение запускается на устройствах той же операционной системы, на которой выполнялась сборка. Привязка к устройству необходима проекту с постоянным томом.</p>
 </div></details>`;
 }
+function syncScale() {
+  const load = $('sScale').value === 'load';
+  document.querySelectorAll('.scaleRow').forEach((x) => (x.hidden = !load));
+  $('scaleHint').textContent = load
+    ? 'Main измеряет поток запросов к проекту и добавляет копию, как только нагрузка на одну копию превышает любую из заданных целей (запросов в секунду или одновременных запросов на копию), не выходя за верхнюю границу. Копия удаляется после того, как нагрузка остаётся ниже цели в течение заданной задержки; нижняя граница сохраняется всегда. Копии, добавленные по нагрузке, вытесняют копии других проектов, занимающие свободные ресурсы.'
+    : 'Main размещает нижнюю границу копий, а при наличии свободных ресурсов добавляет копии вплоть до верхней границы на разных устройствах. Для небольших проектов достаточно 64–128 МиБ на копию.';
+}
 function syncKind() {
+  syncScale();
   const kind = document.querySelector('input[name=pkind]:checked')?.value;
   const docker = kind === 'docker',
     app = kind === 'app';
@@ -477,6 +527,10 @@ function readSettings() {
     Port: +$('sPort').value || 3000,
     Volume: $('sVolume').value.trim(),
     Device: $('sDevice')?.value || '',
+    Scale:
+      $('sScale').value === 'load'
+        ? { Mode: 'load', RPS: +$('sRPS').value || 0, Concurrency: +$('sConc').value || 0, CooldownMin: +$('sCool').value || 5 }
+        : {},
   };
 }
 
@@ -491,7 +545,7 @@ function bindProject(p) {
   const f = $('projectForm');
   if (f) {
     syncKind();
-    f.oninput = (e) => (e.target.name === 'pkind' || e.target.id === 'sBuilder') && syncKind();
+    f.oninput = (e) => (e.target.name === 'pkind' || e.target.id === 'sBuilder' || e.target.id === 'sScale') && syncKind();
     f.onsubmit = async (e) => {
       e.preventDefault();
       try {
@@ -507,11 +561,24 @@ function bindProject(p) {
   }
   const df = $('domainForm');
   if (df)
+    $('dName').oninput = () => {
+      const n = $('dName').value.trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/.*$/, '');
+      const twin = n.startsWith('www.') ? n.slice(4) : n ? 'www.' + n : '';
+      $('dWWWText').textContent = twin
+        ? `Подключить также ${twin} и перенаправлять его на ${n}`
+        : 'Подключить также вариант с www и перенаправлять его на основной домен';
+    };
+  if (df)
     df.onsubmit = async (e) => {
       e.preventDefault();
       try {
-        await projectApi({ Action: 'domain-add', ID: p.ID, Domain: $('dName').value.trim(), Prefix: $('dPrefix').value.trim() || '/', Strip: $('dStrip').checked });
-        toast('Домен добавлен, выполняется проверка DNS');
+        const name = $('dName')
+          .value.trim()
+          .toLowerCase()
+          .replace(/^https?:\/\//, '')
+          .replace(/\/.*$/, '');
+        await projectApi({ Action: 'domain-add', ID: p.ID, Domain: name, Prefix: $('dPrefix').value.trim() || '/', Strip: $('dStrip').checked, WWW: $('dWWW').checked });
+        toast('Домен добавлен. Создайте указанную DNS-запись; проверка выполняется автоматически');
         $('dName').value = '';
       } catch (err) {
         fail(err);
@@ -533,27 +600,48 @@ function bindProject(p) {
 
 /* Build log */
 async function openLog(projectID, depID) {
-  let timer;
+  let timer,
+    last = '';
   const load = async () => {
     try {
       const r = await projectApi({ Action: 'logs', ID: projectID, Deployment: depID });
       const pre = $('buildLog');
       if (!pre) return clearInterval(timer);
-      const atEnd = pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 20;
-      pre.textContent = r.Log || 'Журнал пуст: сборка ещё не начата или ожидает устройство с флагом -allow-code.';
-      if (atEnd) pre.scrollTop = pre.scrollHeight;
       const p = hs().Projects?.find((x) => x.ID === projectID);
       const d = p?.Deployments?.find((x) => x.ID === depID);
-      $('logState').innerHTML = d ? `<span class="state ${depClass[d.State]}">${depStates[d.State]}</span>` : '';
-      if (d && d.State !== 'building' && d.State !== 'queued') clearInterval(timer);
+      const text = r.Log || (d?.Waiting ? `Сборка ожидает в очереди. ${d.Waiting}.` : 'Журнал пуст: сборка ещё не начата.');
+      if (text !== last) {
+        const atEnd = pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 20;
+        pre.textContent = last = text;
+        if (atEnd || !pre.dataset.seen) pre.scrollTop = pre.scrollHeight;
+        pre.dataset.seen = 1;
+      }
+      const live = d && (d.State === 'building' || d.State === 'queued' || (d.ID === p.Production && p.Service && p.Service.Running < (p.Service.Items?.length || 0)));
+      $('logState').innerHTML = `${d ? `<span class="state ${depClass[d.State]}">${depStates[d.State]}</span>` : ''}<span class="muted">${live ? 'Журнал обновляется в реальном времени' : 'Журнал завершён'}${r.Size ? `, ${(r.Size / 1024).toFixed(r.Size < 10240 ? 1 : 0)} КиБ` : ''}</span>`;
     } catch (e) {
       clearInterval(timer);
     }
   };
-  modal('Журнал сборки', `<p id="logState"></p><pre id="buildLog" class="log">Загрузка…</pre>`);
+  modal(
+    'Журнал сборки',
+    `<p id="logState" class="logstate"></p><pre id="buildLog" class="log">Загрузка…</pre><div class="actions"><button class="ghost" id="logCopy">${icon('copy', 16)}Копировать</button><button class="ghost" id="logSave">${icon('download', 16)}Скачать полностью</button></div>`,
+  );
+  $('logCopy').onclick = () => navigator.clipboard.writeText($('buildLog').textContent).then(() => toast('Журнал скопирован'));
+  $('logSave').onclick = async () => {
+    try {
+      const r = await projectApi({ Action: 'logs', ID: projectID, Deployment: depID, Full: true });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(new Blob([r.Log || ''], { type: 'text/plain;charset=utf-8' }));
+      a.download = `build-${depID.slice(0, 8).toLowerCase()}.log`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    } catch (err) {
+      fail(err);
+    }
+  };
   $('modal').addEventListener('close', () => clearInterval(timer), { once: true });
   await load();
-  timer = setInterval(load, 2000);
+  timer = setInterval(load, 1500);
 }
 
 /* New project wizard */
@@ -647,7 +735,7 @@ ${settingsFields(v)}
   );
   syncKind();
   const f = $('np2');
-  f.oninput = (e) => (e.target.name === 'pkind' || e.target.id === 'sBuilder') && syncKind();
+  f.oninput = (e) => (e.target.name === 'pkind' || e.target.id === 'sBuilder' || e.target.id === 'sScale') && syncKind();
   f.querySelector('[data-back]').onclick = newProject;
   f.onsubmit = async (e) => {
     e.preventDefault();
@@ -854,3 +942,14 @@ if (joinCode && !key) joinScreen(joinCode);
 else if (key && role === 'tenant') startTenant();
 else if (key) connect();
 else $('token').focus();
+
+document.addEventListener('click', async (e) => {
+  const b = e.target.closest('[data-copytext]');
+  if (!b) return;
+  try {
+    await navigator.clipboard.writeText(b.dataset.copytext);
+    toast('Скопировано');
+  } catch {
+    toast('Не удалось скопировать текст. Выделите и скопируйте его вручную.');
+  }
+});

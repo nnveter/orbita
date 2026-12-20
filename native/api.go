@@ -301,6 +301,14 @@ func (q *queue) api(admin, worker string) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Hosted services first: their responses must not carry the panel's headers.
 		if id, prefix, ok := q.resolve(r); ok {
+			if target, redirect := strings.CutPrefix(id, "redirect:"); redirect {
+				scheme := "https"
+				if r.TLS == nil && r.Header.Get("X-Forwarded-Proto") == "http" {
+					scheme = "http"
+				}
+				http.Redirect(w, r, scheme+"://"+target+r.URL.RequestURI(), http.StatusPermanentRedirect)
+				return
+			}
 			q.proxy(w, r, id, prefix)
 			return
 		}

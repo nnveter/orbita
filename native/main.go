@@ -108,6 +108,7 @@ func main() {
 				q.Lock()
 				q.expire(now)
 				q.recordLoad(now)
+				q.autoscale(now)
 				q.placeServices(now)
 				q.reconcileBuilds()
 				q.pruneDeployments()
@@ -115,7 +116,8 @@ func main() {
 			}
 		}()
 		go func() {
-			for range time.Tick(time.Minute) {
+			for now := range time.Tick(time.Minute) {
+				q.recheckDomains(now)
 				q.pollGitHub()
 			}
 		}()

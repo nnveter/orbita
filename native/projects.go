@@ -12,6 +12,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"crypto/rand"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -57,6 +58,7 @@ type Project struct {
 	Env map[string]string `json:",omitempty"`
 	Resources
 	Replicas, MaxReplicas int
+	Scale                 Scale
 	BuildMiB              int
 	DiskMiB               int    `json:",omitempty"`
 	Production            string `json:",omitempty"`
@@ -79,7 +81,57 @@ type Domain struct {
 	Verified    bool
 	Error       string `json:",omitempty"`
 	Checked     int64
+	Added       int64 `json:",omitempty"`
 	Routes      []Route
+	// Redirect sends every request to another domain of the same owner,
+	// for example www.example.com to example.com.
+	Redirect string `json:",omitempty"`
+	// TLS is set once the domain answered over HTTPS through the proxy.
+	TLS      bool   `json:",omitempty"`
+	TLSError string `json:",omitempty"`
+}
+
+// keepDomain tells whether a domain still has a purpose.
+func keepDomain(d Domain, all []Domain) bool {
+	if d.Redirect != "" {
+		return slices.ContainsFunc(all, func(o Domain) bool { return o.Name == d.Redirect && len(o.Routes) > 0 })
+	}
+	return len(d.Routes) > 0
+}
+
+// pairDomain returns the www twin of a domain: example.com ↔ www.example.com.
+func pairDomain(name string) string {
+	if rest, ok := strings.CutPrefix(name, "www."); ok {
+		if strings.Contains(rest, ".") {
+			return rest
+		}
+		return ""
+	}
+	return "www." + name
+}
+
+// dnsRecord describes the record that points a domain at Main: an A record
+// for an apex domain or a Main given by address, a CNAME for a subdomain.
+func dnsRecord(name, mainHost string, mainIPs []string) (kind, host, value string) {
+	labels := strings.Split(name, ".")
+	if mainHost == "" {
+		return "", "", ""
+	}
+	if net.ParseIP(mainHost) != nil || len(labels) <= 2 {
+		host = "@"
+		if len(labels) > 2 {
+			host = strings.Join(labels[:len(labels)-2], ".")
+		}
+		value = mainHost
+		if net.ParseIP(mainHost) == nil {
+			value = strings.Join(mainIPs, ", ")
+		}
+		if value == "" {
+			value = "IP-адрес " + mainHost
+		}
+		return "A", host, value
+	}
+	return "CNAME", strings.Join(labels[:len(labels)-2], "."), mainHost
 }
 
 type Route struct {
@@ -288,11 +340,14 @@ type projectRequest struct {
 	Resources
 	Replicas, MaxReplicas, BuildMiB int
 	DiskMiB                         int
+	Scale                           Scale
 	Container
 	Binary         []byte
 	File           string
 	Domain, Prefix string
 	Strip, Force   bool
+	WWW            bool // also connect the www twin as a redirect
+	Full           bool // the whole build log rather than its end
 	PublicURL      string
 }
 
@@ -327,7 +382,7 @@ func (q *queue) projectUsage(projects []Project, services []Service, domains []D
 		}
 	}
 	for _, d := range domains {
-		if d.Owner == owner {
+		if d.Owner == owner && d.Redirect == "" {
 			u.Domains++
 		}
 	}
@@ -419,6 +474,10 @@ func settingsFrom(p *Project, a projectRequest) error {
 	p.Kind, p.Health, p.OS, p.SPA, p.Sleep, p.Env = a.Kind, health, a.OS, a.SPA, a.Sleep, a.Env
 	p.Resources, p.Replicas, p.MaxReplicas, p.BuildMiB, p.DiskMiB = a.Resources, a.Replicas, a.MaxReplicas, a.BuildMiB, a.DiskMiB
 	p.Container = a.Container
+	if err := validScale(&a.Scale); err != nil {
+		return err
+	}
+	p.Scale = a.Scale
 	if p.Volume != "" {
 		p.MaxReplicas = 1
 	}
@@ -804,6 +863,9 @@ func (q *queue) reconcileBuilds() {
 			nd.State = "canceled"
 		default:
 			nd.State, nd.Error = "error", clip(j.Error, 2000)
+			if hint := buildHint(q.output(j)); hint != "" {
+				nd.Error += ". " + hint
+			}
 		}
 		if p := q.project(nd.Project); p != nil {
 			state, text := "success", "Готово"
@@ -895,7 +957,7 @@ func (q *queue) syncServices(db *database, now time.Time) {
 		if d, ok := deps[p.Production]; ok && d.State == "ready" {
 			s := base
 			s.ID, s.Name, s.Deployment, s.Module, s.Dir = "p-"+p.ID, p.Name, d.ID, d.Artifact, d.Dir
-			s.Replicas, s.MaxReplicas, s.Sleep, s.OS = p.Replicas, p.MaxReplicas, p.Sleep, d.OS
+			s.Replicas, s.MaxReplicas, s.Sleep, s.OS, s.Scale = p.Replicas, p.MaxReplicas, p.Sleep, d.OS, p.Scale
 			if p.Kind != "app" {
 				s.OS = ""
 			}
@@ -1036,6 +1098,7 @@ func (q *queue) changeProject(r *http.Request, who role, owner string, a project
 		db.Deployments = slices.DeleteFunc(slices.Clone(q.Deployments), func(d Deployment) bool {
 			if d.Project == proj.ID {
 				modules = append(modules, d.Code, d.Artifact)
+				q.removeLogs(d.ID)
 				return true
 			}
 			return false
@@ -1044,7 +1107,8 @@ func (q *queue) changeProject(r *http.Request, who role, owner string, a project
 		for i := range db.Domains {
 			db.Domains[i].Routes = slices.DeleteFunc(slices.Clone(db.Domains[i].Routes), func(r Route) bool { return r.Project == proj.ID })
 		}
-		db.Domains = slices.DeleteFunc(db.Domains, func(d Domain) bool { return len(d.Routes) == 0 })
+		all := db.Domains
+		db.Domains = slices.DeleteFunc(slices.Clone(all), func(d Domain) bool { return !keepDomain(d, all) })
 		q.syncServices(&db, now)
 		if err := q.save(db); err != nil {
 			return nil, err
@@ -1078,23 +1142,45 @@ func (q *queue) changeProject(r *http.Request, who role, owner string, a project
 		routes := slices.DeleteFunc(slices.Clone(db.Domains[i].Routes), func(r Route) bool { return r.Prefix == prefix })
 		db.Domains[i].Routes = append(routes, Route{Prefix: prefix, Project: proj.ID, Strip: a.Strip})
 		sort.Slice(db.Domains[i].Routes, func(x, y int) bool { return len(db.Domains[i].Routes[x].Prefix) > len(db.Domains[i].Routes[y].Prefix) })
+		if db.Domains[i].Added == 0 {
+			db.Domains[i].Added = now.Unix()
+		}
+		check := []string{}
+		if !db.Domains[i].Verified {
+			check = append(check, name)
+		}
+		if twin := pairDomain(name); a.WWW && twin != "" && prefix == "/" && !q.reservedDomain(twin) {
+			if j := slices.IndexFunc(db.Domains, func(d Domain) bool { return d.Name == twin }); j < 0 {
+				db.Domains = append(db.Domains, Domain{Name: twin, Owner: db.Domains[i].Owner, Redirect: name, Added: now.Unix()})
+				check = append(check, twin)
+			} else if db.Domains[j].Owner != db.Domains[i].Owner && !who.admin {
+				return nil, bad("Домен " + twin + " уже подключён другим пользователем")
+			}
+		}
 		if err := q.checkQuota(owner, q.Projects, db.Domains); err != nil {
 			return nil, err
 		}
-		if !db.Domains[i].Verified {
-			go q.verifyDomain(name)
+		for _, n := range check {
+			go q.verifyDomain(n)
 		}
 	case "domain-remove":
 		prefix, _ := cleanPrefix(a.Prefix)
 		db.Domains = slices.Clone(q.Domains)
 		for i := range db.Domains {
-			if db.Domains[i].Name == a.Domain {
-				db.Domains[i].Routes = slices.DeleteFunc(slices.Clone(db.Domains[i].Routes), func(r Route) bool {
-					return r.Prefix == prefix && r.Project == proj.ID
-				})
+			if db.Domains[i].Name != a.Domain {
+				continue
 			}
+			if r := db.Domains[i].Redirect; r != "" && slices.ContainsFunc(db.Domains, func(o Domain) bool {
+				return o.Name == r && slices.ContainsFunc(o.Routes, func(x Route) bool { return x.Project == proj.ID })
+			}) {
+				db.Domains[i].Redirect = "" // dropped below
+			}
+			db.Domains[i].Routes = slices.DeleteFunc(slices.Clone(db.Domains[i].Routes), func(r Route) bool {
+				return r.Prefix == prefix && r.Project == proj.ID
+			})
 		}
-		db.Domains = slices.DeleteFunc(db.Domains, func(d Domain) bool { return len(d.Routes) == 0 })
+		all := db.Domains
+		db.Domains = slices.DeleteFunc(slices.Clone(all), func(d Domain) bool { return !keepDomain(d, all) })
 	case "domain-verify":
 		d := slices.IndexFunc(q.Domains, func(d Domain) bool { return d.Name == a.Domain })
 		if d < 0 {
@@ -1115,14 +1201,28 @@ func (q *queue) changeProject(r *http.Request, who role, owner string, a project
 		if d == nil || d.Project != proj.ID {
 			return nil, bad("Развёртывание не найдено")
 		}
-		text := d.Error
-		if j, ok := q.find(d.Job); ok {
-			text = q.output(j)
-			if j.Error != "" {
-				text += "\n" + j.Error
-			}
+		job, jobFound := q.find(d.Job)
+		q.Unlock()
+		limit := 256 << 10
+		if a.Full {
+			limit = 0
 		}
-		return map[string]string{"Log": text}, nil
+		text, size, ok := q.readLog(d.ID, limit)
+		q.Lock()
+		if !ok {
+			// Builds by older agents only leave the tail in the task result.
+			text = d.Error
+			if jobFound {
+				text = q.output(job)
+				if job.Error != "" {
+					text += "\n" + job.Error
+				}
+			}
+			size = len(text)
+		} else if d.Error != "" && !strings.Contains(text, d.Error) {
+			text += "\n" + d.Error
+		}
+		return map[string]any{"Log": text, "Size": size, "State": d.State}, nil
 	default:
 		return nil, bad("Неизвестное действие")
 	}
@@ -1170,6 +1270,12 @@ func (q *queue) reservedDomain(name string) bool {
 func (q *queue) verifyDomain(name string) {
 	q.Lock()
 	public := q.Settings.PublicURL
+	already, haveTLS := false, false
+	for _, d := range q.Domains {
+		if d.Name == name {
+			already, haveTLS = d.Verified, d.TLS
+		}
+	}
 	q.Unlock()
 	verified, msg := false, ""
 	u, err := url.Parse(public)
@@ -1188,14 +1294,19 @@ func (q *queue) verifyDomain(name string) {
 			verified = true
 		}
 		if !verified {
-			if strings.Count(name, ".") > 1 {
-				msg = "Создайте CNAME-запись " + name + " → " + mainHost
-			} else if len(want) > 0 {
-				msg = "Создайте A-запись " + name + " → " + strings.Join(want, ", ")
-			} else {
-				msg = "DNS домена пока не указывает на Main"
+			switch kind, _, value := dnsRecord(name, mainHost, ipv4(want)); {
+			case len(got) == 0:
+				msg = "DNS-запись домена не найдена. Создайте запись " + kind + " со значением " + value + "; обновление DNS может занять до нескольких часов"
+			default:
+				msg = "Домен указывает на " + strings.Join(got, ", ") + ", а не на Main. Измените запись " + kind + " на " + value
 			}
 		}
+	}
+	// With HTTPS in front of Main, a request through the proxy shows whether
+	// the certificate was issued.
+	tlsOK, tlsErr := haveTLS, ""
+	if (verified || already) && !haveTLS && u != nil && u.Scheme == "https" {
+		tlsOK, tlsErr = probeHTTPS(name)
 	}
 	q.Lock()
 	defer q.Unlock()
@@ -1207,10 +1318,72 @@ func (q *queue) verifyDomain(name string) {
 			db.Domains[i].Error, db.Domains[i].Checked = msg, time.Now().Unix()
 			if db.Domains[i].Verified {
 				db.Domains[i].Error = ""
+				db.Domains[i].TLS, db.Domains[i].TLSError = tlsOK, tlsErr
 			}
 		}
 	}
 	q.save(db)
+}
+
+func ipv4(addrs []string) []string {
+	var out []string
+	for _, a := range addrs {
+		if ip := net.ParseIP(a); ip != nil && ip.To4() != nil {
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
+var probeClient = &http.Client{
+	Timeout:       15 * time.Second,
+	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+}
+
+// probeHTTPS requests the domain over HTTPS; any HTTP answer means the
+// certificate works.
+func probeHTTPS(name string) (bool, string) {
+	resp, err := probeClient.Get("https://" + name + "/")
+	if err != nil {
+		var cert *tls.CertificateVerificationError
+		if errors.As(err, &cert) {
+			return false, "Сертификат ещё не выпущен или недействителен. Он выпускается автоматически при первом обращении к домену"
+		}
+		return false, "HTTPS пока недоступен: проверьте, что на сервере работает обратный прокси с выпуском сертификатов (Caddy)"
+	}
+	resp.Body.Close()
+	return true, ""
+}
+
+// recheckDomains verifies pending domains in the background: every minute
+// during the first hour, then every 15 minutes. Domains with DNS in place
+// are checked until HTTPS answers.
+func (q *queue) recheckDomains(now time.Time) {
+	q.Lock()
+	var names []string
+	for _, d := range q.Domains {
+		if d.Verified && (d.TLS || !strings.HasPrefix(q.Settings.PublicURL, "https://")) {
+			continue
+		}
+		every := time.Minute
+		if now.Sub(time.Unix(max(d.Added, d.Checked-3600), 0)) > time.Hour {
+			every = 15 * time.Minute
+		}
+		if now.Sub(time.Unix(d.Checked, 0)) >= every-5*time.Second && len(names) < 50 {
+			names = append(names, d.Name)
+		}
+	}
+	public := q.Settings.PublicURL
+	q.Unlock()
+	if u, err := url.Parse(public); err == nil && u.Hostname() != "" {
+		addrs, _ := net.LookupHost(u.Hostname())
+		q.Lock()
+		q.mainIPs = ipv4(addrs)
+		q.Unlock()
+	}
+	for _, n := range names {
+		q.verifyDomain(n)
+	}
 }
 
 // resolve maps a request to a service: custom domains with path routes,
@@ -1225,6 +1398,9 @@ func (q *queue) resolve(r *http.Request) (id, prefix string, found bool) {
 	for _, d := range q.Domains {
 		if !d.Verified || d.Name != host {
 			continue
+		}
+		if d.Redirect != "" {
+			return "redirect:" + d.Redirect, "", true
 		}
 		for _, rt := range d.Routes { // longest prefix first
 			if rt.Prefix == "/" || r.URL.Path == rt.Prefix || strings.HasPrefix(r.URL.Path, rt.Prefix+"/") {
@@ -1416,6 +1592,7 @@ func (q *queue) pruneDeployments() {
 	})
 	if q.save(db) == nil {
 		for _, d := range drop {
+			q.removeLogs(d.ID)
 			q.removeUnusedModule(d.Code)
 			q.removeUnusedModule(d.Artifact)
 		}
@@ -1463,10 +1640,59 @@ type deploymentView struct {
 	URL        string
 	Production bool
 	Running    bool
+	// Waiting explains why a build has not started on any device.
+	Waiting string `json:",omitempty"`
 }
+
+// buildWaiting explains why a queued build job has no device yet. Called
+// with q locked; returns "" once a device has taken the job.
+func (q *queue) buildWaiting(id string) string {
+	j, ok := q.find(id)
+	if !ok || j.State != "pending" || q.leases[id].Owner != "" {
+		return ""
+	}
+	var code, shared, sized, fits int
+	for session, p := range q.nodes {
+		n := p.Node
+		if q.Paused[n.Name] || !n.Code {
+			continue
+		}
+		code++
+		if j.Shared && !q.Shared[n.Name] {
+			continue
+		}
+		shared++
+		if !j.Resources.fits(n.Resources) || j.DiskMiB > n.DiskMiB || j.OS != "" && j.OS != n.OS {
+			continue
+		}
+		sized++
+		if j.Resources.fits(q.free(session)) {
+			fits++
+		}
+	}
+	switch {
+	case code == 0:
+		return "Нет подключённых устройств, допускающих выполнение кода (флаг -allow-code или параметр «Собственный код» в настройках устройства)"
+	case shared == 0:
+		return "Проекты пользователей собираются только на устройствах с отметкой «Для пользователей». Отметьте устройство на вкладке «Хостинг → Устройства»"
+	case sized == 0:
+		return fmt.Sprintf("Ни одно устройство не располагает ресурсами для сборки: требуется %d МиБ памяти и %d МиБ диска", j.MiB, j.DiskMiB)
+	case fits == 0:
+		return "Подходящие устройства заняты. Сборка начнётся после освобождения ресурсов"
+	}
+	return "Сборка будет передана устройству при следующем обращении к Main"
+}
+
 type domainView struct {
 	Domain, Prefix, Error, URL string
 	Strip, Verified            bool
+	// Redirect is the domain this one forwards to.
+	Redirect string `json:",omitempty"`
+	// The DNS record to create: type, host and value.
+	RecordType, RecordHost, RecordValue string
+	TLS                                 bool
+	TLSError                            string `json:",omitempty"`
+	Checked                             int64
 }
 type projectView struct {
 	Project
@@ -1510,6 +1736,11 @@ func (q *queue) projectView(p Project) projectView {
 			continue
 		}
 		dv := deploymentView{Deployment: d, URL: q.labelURL(d.Alias), Production: d.ID == p.Production, Running: running[d.ID]}
+		if d.State == "building" && d.Job != "" {
+			if dv.Waiting = q.buildWaiting(d.Job); dv.Waiting != "" {
+				dv.State = "queued"
+			}
+		}
 		v.Deployments = append(v.Deployments, dv)
 	}
 	sort.Slice(v.Deployments, func(i, j int) bool { return v.Deployments[i].Created > v.Deployments[j].Created })
@@ -1522,11 +1753,24 @@ func (q *queue) projectView(p Project) projectView {
 			}
 		}
 	}
+	mainHost := ""
+	if u, err := url.Parse(q.Settings.PublicURL); err == nil {
+		mainHost = u.Hostname()
+	}
+	view := func(d Domain, prefix string, strip bool) domainView {
+		kind, host, value := dnsRecord(d.Name, mainHost, q.mainIPs)
+		return domainView{Domain: d.Name, Prefix: prefix, Strip: strip, Verified: d.Verified, Error: d.Error, URL: "https://" + d.Name + prefix,
+			Redirect: d.Redirect, RecordType: kind, RecordHost: host, RecordValue: value, TLS: d.TLS, TLSError: d.TLSError, Checked: d.Checked}
+	}
 	for _, d := range q.Domains {
 		for _, r := range d.Routes {
 			if r.Project == p.ID {
-				u := "https://" + d.Name + r.Prefix
-				v.Domains = append(v.Domains, domainView{Domain: d.Name, Prefix: r.Prefix, Strip: r.Strip, Verified: d.Verified, Error: d.Error, URL: u})
+				v.Domains = append(v.Domains, view(d, r.Prefix, r.Strip))
+				for _, o := range q.Domains {
+					if o.Redirect == d.Name && r.Prefix == "/" {
+						v.Domains = append(v.Domains, view(o, "/", false))
+					}
+				}
 			}
 		}
 	}
@@ -1539,4 +1783,17 @@ func quotaText(v int) string {
 		return "∞"
 	}
 	return fmt.Sprint(v)
+}
+
+// buildHint recognises common build failures and suggests a fix.
+func buildHint(log string) string {
+	switch {
+	case strings.Contains(log, "Treating warnings as errors because process.env.CI = true"):
+		return "Create React App прерывает сборку из-за предупреждений ESLint при CI=true. Устраните предупреждения или добавьте в переменные окружения проекта CI=false"
+	case strings.Contains(log, "JavaScript heap out of memory"):
+		return "Сборке не хватило памяти. Увеличьте параметр «Память для сборки» в настройках проекта"
+	case strings.Contains(log, "command not found") || strings.Contains(log, "is not recognized as an internal or external command"):
+		return "На устройстве сборки отсутствует необходимая программа. Установите её или выберите устройство, на котором она есть"
+	}
+	return ""
 }

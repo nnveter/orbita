@@ -172,19 +172,34 @@ func runArgs(s replicaSpec, agent, name string, port int, volumeDir string) []st
 // startContainer builds the image if needed and runs one container.
 func (h *hoster) startContainer(s replicaSpec, dir string, port int, out io.Writer) (func(), <-chan error, error) {
 	tag := imageTag(s)
+	// The image build is part of the deployment's build log in the panel.
+	stream := newLogStream(h.base, h.key, h.node, "replica="+s.ID)
+	defer stream.Close()
+	blog := io.MultiWriter(out, stream)
+	fmt.Fprintf(stream, "Образ %s на устройстве %s (%s)\n", tag, h.node.Name, builderTitle(s.Builder))
 	have := exec.Command("docker", "image", "inspect", tag).Run() == nil
 	if s.Builder == "image" || !have {
 		cmd := buildCommand(s, dir)
-		fmt.Fprintf(out, "$ %s\n", strings.Join(cmd, " "))
+		fmt.Fprintf(blog, "$ %s\n", strings.Join(cmd, " "))
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
 		build := exec.CommandContext(ctx, cmd[0], cmd[1:]...)
-		build.Stdout, build.Stderr = out, out
+		build.Stdout, build.Stderr = blog, blog
+		start := time.Now()
 		err := build.Run()
 		cancel()
 		if err != nil && !(s.Builder == "image" && have) {
+			fmt.Fprintf(stream, "\nОшибка: сборка образа завершилась ошибкой: %v\n", err)
 			return nil, nil, fmt.Errorf("сборка образа завершилась ошибкой: %w", err)
 		}
+		if err != nil {
+			fmt.Fprintf(stream, "\nНе удалось обновить образ (%v); используется версия из кэша устройства\n", err)
+		} else {
+			fmt.Fprintf(stream, "\nОбраз подготовлен за %s\n", time.Since(start).Round(time.Second))
+		}
+	} else {
+		fmt.Fprintln(stream, "Образ найден в кэше устройства, повторная сборка не требуется")
 	}
+	fmt.Fprintln(stream, "Запуск контейнера")
 	volume := ""
 	if s.Volume != "" {
 		volume = workDir(filepath.Join("volumes", s.Service))
@@ -210,4 +225,20 @@ func (h *hoster) startContainer(s replicaSpec, dir string, port int, out io.Writ
 		run.Process.Kill()
 	}
 	return stop, done, nil
+}
+
+func builderTitle(b string) string {
+	switch b {
+	case "dockerfile":
+		return "Dockerfile"
+	case "nixpacks":
+		return "Nixpacks"
+	case "railpack":
+		return "Railpack"
+	case "buildpacks":
+		return "Cloud Native Buildpacks"
+	case "image":
+		return "готовый образ"
+	}
+	return b
 }

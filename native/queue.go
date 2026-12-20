@@ -232,6 +232,7 @@ type queue struct {
 	hosts     map[string]*hostInfo
 	avoid     map[string]time.Time // service/device pairs to skip after a failure
 	traffic   map[string]*serviceTraffic
+	mainIPs   []string             // IPv4 addresses of the public host of Main
 	lastHit   map[string]time.Time // last request per service, for sleeping
 	artifacts map[string]artifactRef
 	gh        *github

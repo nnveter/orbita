@@ -330,6 +330,17 @@ func TestGitHubProjectBuildPreviewRollbackAndDomains(t *testing.T) {
 	if _, body := get(t, s.URL+"/s/site/"); body != "version one" {
 		t.Fatal("a preview must not replace production")
 	}
+	// The agent streamed the build log to Main while building.
+	var logs struct {
+		Log  string
+		Size int
+	}
+	if err := projectCall(t, s.URL, "admin", projectRequest{Action: "logs", ID: created["ID"], Deployment: preview.ID}, &logs); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(logs.Log, "Сборка на") || !strings.Contains(logs.Log, "ORBITA_ARTIFACT") || logs.Size == 0 {
+		t.Fatal("build log was not streamed:", logs.Log)
+	}
 
 	// Promote the preview, then roll back to the first deployment.
 	first := view.Projects[0].Deployments[len(view.Projects[0].Deployments)-1]

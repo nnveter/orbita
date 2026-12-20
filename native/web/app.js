@@ -749,9 +749,16 @@ function why(j) {
   if (j.Kind === 'local' && !c.some((n) => n.Profiles?.includes(j.Profile)))
     return r(`Ни на одном устройстве нет профиля ${j.Profile}.`, `Нет профиля ${j.Profile}`, true);
   if (j.Kind === 'local') c = c.filter((n) => n.Profiles?.includes(j.Profile));
-  if (j.Kind === 'program' && !c.some((n) => n.Code))
-    return r('Ни одно подходящее устройство не разрешает загружаемый код. Запустите агент с флагом -allow-code.', 'Нет устройств для кода', true);
-  if (j.Kind === 'program') c = c.filter((n) => n.Code);
+  const code = j.Kind === 'program' || j.Kind === 'build';
+  if (code && !c.some((n) => n.Code))
+    return r('Ни одно подходящее устройство не допускает выполнение кода. Включите параметр «Собственный код» в настройках устройства или запустите агент с флагом -allow-code.', 'Нет устройств для кода', true);
+  if (code) c = c.filter((n) => n.Code);
+  if (j.Shared) {
+    const shared = new Set((data.Hosting?.Hosts || []).filter((h) => h.Shared).map((h) => h.Name));
+    if (!c.some((n) => shared.has(n.Name)))
+      return r('Задача относится к проекту приглашённого пользователя и выполняется только на устройствах с отметкой «Для пользователей» (Хостинг → Устройства).', 'Нет устройств для пользователей', true);
+    c = c.filter((n) => shared.has(n.Name));
+  }
   if (j.GPU && !c.some((n) => n.GPU)) return r('Нет устройства с видеокартой.', 'Нет видеокарты', true);
   if (j.GPU && !c.some((n) => n.GPUFree)) return r('Видеокарта занята другой задачей.', 'Видеокарта занята');
   if (j.DiskMiB && !c.some((n) => (n.DiskMiB || 0) >= j.DiskMiB))

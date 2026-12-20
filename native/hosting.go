@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"math"
 	"net"
 	"net/http"
 	"net/http/httputil"
@@ -86,6 +87,42 @@ type Service struct {
 	// DiskMiB is disk space each copy needs (data, uploads, caches).
 	DiskMiB int `json:",omitempty"`
 	Container
+	// Scale decides how many copies between Replicas and MaxReplicas run.
+	Scale Scale
+}
+
+// Scale is the autoscaling policy of a service. With Mode "" copies above
+// the minimum fill free room; with Mode "load" Main adds a copy when traffic
+// per copy exceeds a target and removes one after a quiet cooldown.
+type Scale struct {
+	Mode        string  `json:",omitempty"`
+	RPS         float64 `json:",omitempty"` // requests per second per copy
+	Concurrency int     `json:",omitempty"` // simultaneous requests per copy
+	CooldownMin int     `json:",omitempty"` // minutes of low load before a copy is removed
+}
+
+const defaultCooldown = 5 * time.Minute
+
+// validScale fills defaults and checks limits.
+func validScale(c *Scale) error {
+	switch c.Mode {
+	case "":
+		*c = Scale{}
+		return nil
+	case "load":
+	default:
+		return bad("Режим масштабирования: по свободным ресурсам или по нагрузке")
+	}
+	if c.RPS < 0 || c.RPS > 1e6 || c.Concurrency < 0 || c.Concurrency > 100000 || c.CooldownMin < 0 || c.CooldownMin > 1440 {
+		return bad("Цели масштабирования: до 1 000 000 запросов в секунду, до 100 000 одновременных запросов, задержка уменьшения до 1440 минут")
+	}
+	if c.RPS == 0 && c.Concurrency == 0 {
+		c.Concurrency = 10
+	}
+	if c.CooldownMin == 0 {
+		c.CooldownMin = int(defaultCooldown / time.Minute)
+	}
+	return nil
 }
 
 const sleepAfter = 15 * time.Minute
@@ -128,6 +165,74 @@ type hostInfo struct {
 
 type serviceTraffic struct {
 	Requests, Failures uint64
+	// Active requests now and their peak since the last sample.
+	Active, Peak int
+	// Smoothed requests per second and peak concurrency.
+	Rate, Load float64
+	// Desired copies under the load policy; 0 until the first sample.
+	Desired int
+	last    uint64
+	at, low time.Time
+}
+
+// autoscale samples traffic every tick and updates the desired number of
+// copies of services that follow load. Called with q locked.
+func (q *queue) autoscale(now time.Time) {
+	const alpha = 0.5 // weight of the newest 5-second sample
+	for i := range q.Services {
+		s := &q.Services[i]
+		t := q.traffic[s.ID]
+		if t == nil {
+			t = &serviceTraffic{}
+			q.traffic[s.ID] = t
+		}
+		if !t.at.IsZero() {
+			if dt := now.Sub(t.at).Seconds(); dt > 0 {
+				t.Rate += alpha * (float64(t.Requests-t.last)/dt - t.Rate)
+				t.Load += alpha * (float64(t.Peak) - t.Load)
+			}
+		}
+		t.last, t.at, t.Peak = t.Requests, now, t.Active
+		lo, hi := s.Replicas, max(s.Replicas, s.MaxReplicas)
+		if s.Scale.Mode != "load" {
+			t.Desired, t.low = 0, time.Time{}
+			continue
+		}
+		if t.Desired == 0 {
+			// After a restart of Main keep the copies that already run.
+			for _, r := range q.replicas {
+				if r.Service == s.ID && !r.Draining {
+					t.Desired++
+				}
+			}
+		}
+		need := lo
+		if s.Scale.RPS > 0 {
+			need = max(need, int(math.Ceil(t.Rate/s.Scale.RPS-0.05)))
+		}
+		if s.Scale.Concurrency > 0 {
+			need = max(need, int(math.Ceil(t.Load/float64(s.Scale.Concurrency)-0.05)))
+		}
+		need = min(need, hi)
+		cur := min(max(t.Desired, lo), hi)
+		cooldown := time.Duration(max(1, s.Scale.CooldownMin)) * time.Minute
+		switch {
+		case need > cur:
+			log.Printf("service %s: scaling up to %d copies (%.1f req/s, %.1f concurrent)", s.Name, need, t.Rate, t.Load)
+			cur, t.low = need, time.Time{}
+		case need < cur:
+			if t.low.IsZero() {
+				t.low = now
+			} else if now.Sub(t.low) >= cooldown {
+				cur--
+				t.low = now
+				log.Printf("service %s: scaling down to %d copies", s.Name, cur)
+			}
+		default:
+			t.low = time.Time{}
+		}
+		t.Desired = cur
+	}
 }
 
 // replicaSpec tells an agent what to run.
@@ -326,7 +431,15 @@ func (q *queue) wanted(s *Service, now time.Time) (int, int) {
 	if s.Sleep && now.Sub(q.lastHit[s.ID]) > sleepAfter {
 		return 0, 0
 	}
-	return s.Replicas, max(s.Replicas, s.MaxReplicas)
+	hi := max(s.Replicas, s.MaxReplicas)
+	if s.Scale.Mode == "load" {
+		desired := s.Replicas
+		if t := q.traffic[s.ID]; t != nil {
+			desired = max(desired, t.Desired)
+		}
+		hi = min(hi, desired)
+	}
+	return s.Replicas, hi
 }
 
 // placeServices keeps every service at its replica count.
@@ -447,10 +560,18 @@ func (q *queue) placeServices(now time.Time) {
 			changed = true
 		}
 	}
-	for _, s := range order {
+	// Copies requested by load come before copies that only fill free room,
+	// and may replace them.
+	extra := slices.Clone(order)
+	sort.SliceStable(extra, func(i, j int) bool { return extra[i].Scale.Mode == "load" && extra[j].Scale.Mode != "load" })
+	for _, s := range extra {
 		_, hi := q.wanted(s, now)
 		for len(live[s.ID]) < hi {
 			session := q.bestHost(s, live[s.ID], now, "")
+			if session == "" && s.Scale.Mode == "load" && q.makeRoomFor(s, live, now, true) {
+				changed = true
+				session = q.bestHost(s, live[s.ID], now, "")
+			}
 			if session == "" {
 				break
 			}
@@ -469,6 +590,12 @@ func (q *queue) placeServices(now time.Time) {
 // removed or started moving something; the replica fits right away when only
 // optional copies or sleeping previews were removed, or once moves finish.
 func (q *queue) makeRoom(s *Service, live map[string][]*replica, now time.Time) bool {
+	return q.makeRoomFor(s, live, now, false)
+}
+
+// makeRoomFor with extra only removes copies that fill free room, for a copy
+// requested by load.
+func (q *queue) makeRoomFor(s *Service, live map[string][]*replica, now time.Time, extra bool) bool {
 	type option struct {
 		session string
 		evict   []*replica // removed at once
@@ -499,6 +626,11 @@ func (q *queue) makeRoom(s *Service, live map[string][]*replica, now time.Time) 
 			o := q.service(r.Service)
 			lo, _ := q.wanted(o, now)
 			switch {
+			case extra:
+				if o.Scale.Mode == "load" || len(live[o.ID]) <= lo {
+					continue
+				}
+				opt.evict = append(opt.evict, r)
 			case len(live[o.ID]) > lo, o.Preview && !s.Preview:
 				opt.evict = append(opt.evict, r) // optional copy or a preview giving way
 			case !o.Preview || s.Preview:
@@ -885,6 +1017,16 @@ func (q *queue) proxy(w http.ResponseWriter, r *http.Request, id, prefix string)
 			page(w, http.StatusBadGateway, "Сервис не отвечает", "Копия сервиса оборвала соединение. Попробуйте ещё раз.")
 		},
 	}
+	q.Lock()
+	t := q.traffic[id]
+	t.Active++
+	t.Peak = max(t.Peak, t.Active)
+	q.Unlock()
+	defer func() {
+		q.Lock()
+		t.Active--
+		q.Unlock()
+	}()
 	p.ServeHTTP(w, r)
 }
 
@@ -1218,7 +1360,11 @@ type serviceView struct {
 	OwnerName, URL, Waiting string
 	Running                 int
 	Requests, Failures      uint64
-	Items                   []replicaView
+	// Rate and Load are smoothed requests per second and concurrency;
+	// Desired is the copy count chosen by the load policy.
+	Rate, Load float64
+	Desired    int
+	Items      []replicaView
 }
 type hostView struct {
 	Name, Direct, Observed, Route string
@@ -1269,6 +1415,7 @@ func (q *queue) serviceView(s Service) serviceView {
 	}
 	if tr := q.traffic[s.ID]; tr != nil {
 		v.Requests, v.Failures = tr.Requests, tr.Failures
+		v.Rate, v.Load, v.Desired = math.Round(tr.Rate*10)/10, math.Round(tr.Load*10)/10, tr.Desired
 	}
 	for _, r := range q.replicas {
 		if r.Service != s.ID {
@@ -1424,7 +1571,7 @@ func (q *queue) hostingAPI(w http.ResponseWriter, r *http.Request, admin, worker
 		q.githubHook(w, r, id)
 		return
 	}
-	if path == "tunnel" || path == "sync" || path == "code" || path == "artifact" {
+	if path == "tunnel" || path == "sync" || path == "code" || path == "artifact" || path == "buildlog" {
 		q.hostingAgent(w, r, path, worker)
 		return
 	}
@@ -1534,6 +1681,8 @@ func (q *queue) hostingAgent(w http.ResponseWriter, r *http.Request, path, worke
 		return
 	}
 	switch path {
+	case "buildlog":
+		q.receiveBuildLog(w, r, h)
 	case "artifact":
 		q.Lock()
 		q.receiveArtifact(w, r, Poll{Node: Node{Name: name, Session: r.Header.Get("X-Orbita-Session")}}, h)

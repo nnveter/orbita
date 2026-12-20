@@ -2141,6 +2141,15 @@ pre.log {
   max-height: 60vh;
   min-height: 200px;
   font-size: 12px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.logstate {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0 0 10px;
 }
 .modal:has(pre.log) {
   width: min(900px, calc(100vw - 24px));
@@ -2224,4 +2233,59 @@ p.fit + form {
 }
 .hostrow .builders {
   grid-column: 2;
+}
+
+.domains {
+  display: grid;
+  gap: 12px;
+}
+.domain {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 4px 14px 8px;
+  & .dep {
+    border: 0;
+    padding-inline: 0;
+  }
+}
+.dnsbox {
+  display: grid;
+  gap: 8px;
+  padding: 4px 0 6px;
+  & p {
+    margin: 0;
+  }
+}
+table.dns {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+  & th {
+    text-align: left;
+    font-weight: 500;
+    color: var(--muted);
+    padding: 6px 8px;
+    border-bottom: 1px solid var(--line);
+  }
+  & td {
+    padding: 6px 8px;
+    vertical-align: middle;
+    overflow-wrap: anywhere;
+  }
+  & td code {
+    margin-right: 6px;
+  }
+}
+button.tiny {
+  padding: 2px 6px;
+  min-height: 0;
+  vertical-align: middle;
+}
+.addline {
+  display: flex;
+  gap: 8px;
+  align-items: stretch;
+  & .grow {
+    flex: 1;
+  }
 }

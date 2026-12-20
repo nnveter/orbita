@@ -23,10 +23,17 @@ import (
 
 // runBuild builds a hosting project on this agent: unpack the source, run the
 // install and build commands, pack the result and upload it to Main.
-func runBuild(ctx context.Context, m *cachedModule, j Job, out io.Writer, base, key string, node Node) error {
-	log := &tail{}
+func runBuild(ctx context.Context, m *cachedModule, j Job, out io.Writer, base, key string, node Node) (err error) {
+	// The tail goes into the task result; the stream shows progress live.
+	tl := &tail{}
+	stream := newLogStream(base, key, node, "job="+j.ID)
+	log := io.MultiWriter(tl, stream)
 	defer func() {
-		out.Write([]byte(log.String()))
+		if err != nil {
+			fmt.Fprintf(stream, "\nОшибка: %v\n", err)
+		}
+		stream.Close()
+		out.Write([]byte(tl.String()))
 	}()
 	work, err := os.MkdirTemp(workDir("tmp"), "build-*")
 	if err != nil {
