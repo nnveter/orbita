@@ -1,0 +1,583 @@
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"crypto/rand"
+	"crypto/subtle"
+	"crypto/tls"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"net"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+)
+
+// hosted is one service replica on this device.
+type hosted struct {
+	spec            replicaSpec
+	dir             string
+	port            int
+	state, err      string
+	log             *ring
+	restarts, quick int
+	started, next   time.Time
+	alive, halted   bool
+	stop            func()
+	gen             int
+}
+
+// ring keeps the tail of a replica's output.
+type ring struct {
+	mu  sync.Mutex
+	buf []byte
+}
+
+func (r *ring) Write(b []byte) (int, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.buf = append(r.buf, b...)
+	if len(r.buf) > 16<<10 {
+		r.buf = append([]byte(nil), r.buf[len(r.buf)-8<<10:]...)
+	}
+	return len(b), nil
+}
+func (r *ring) String() string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return strings.ToValidUTF8(string(r.buf), "?")
+}
+
+type hoster struct {
+	base, key, public string
+	node              Node
+	secret            string
+	listen            int
+	mu                sync.Mutex
+	reps              map[string]*hosted
+	idle              atomic.Int32
+	wake              chan struct{}
+	tunnelClient      *http.Client
+}
+
+// startHosting runs services assigned by Main until the process exits.
+func startHosting(base, key string, node Node, listen, public string) (*hoster, error) {
+	h := &hoster{base: base, key: key, node: node, public: public, secret: rand.Text() + rand.Text(),
+		reps: map[string]*hosted{}, wake: make(chan struct{}, 1)}
+	// Tunnels need HTTP/1.1 upgrades, so HTTP/2 is disabled for them.
+	h.tunnelClient = &http.Client{CheckRedirect: client.CheckRedirect, Transport: &http.Transport{
+		Proxy: http.ProxyFromEnvironment, TLSNextProto: map[string]func(string, *tls.Conn) http.RoundTripper{},
+		DialContext: (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
+	}}
+	if listen != "" {
+		ln, err := net.Listen("tcp", listen)
+		if err != nil {
+			return nil, fmt.Errorf("host-listen: %w", err)
+		}
+		h.listen = ln.Addr().(*net.TCPAddr).Port
+		go h.serveDirect(ln)
+		log.Printf("hosting: direct access listener on %s", ln.Addr())
+	}
+	go h.keepTunnels()
+	go h.loop()
+	return h, nil
+}
+
+func (h *hoster) request(ctx context.Context, method, path string, body any) (*http.Response, error) {
+	var rd io.Reader
+	if body != nil {
+		b, err := json.Marshal(body)
+		if err != nil {
+			return nil, err
+		}
+		rd = bytes.NewReader(b)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, h.base+path, rd)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+h.key)
+	req.Header.Set("X-Orbita-Name", h.node.Name)
+	req.Header.Set("X-Orbita-Session", h.node.Session)
+	req.Header.Set("Content-Type", "application/json")
+	return streamClient.Do(req)
+}
+
+func (h *hoster) loop() {
+	var rtt time.Duration
+	for {
+		start := time.Now()
+		specs, err := h.sync(rtt)
+		rtt = time.Since(start)
+		if err != nil {
+			log.Print("hosting: ", err)
+		} else {
+			h.apply(specs)
+		}
+		h.restartDue()
+		select {
+		case <-time.After(3 * time.Second):
+		case <-h.wake:
+		}
+	}
+}
+
+func (h *hoster) poke() {
+	select {
+	case h.wake <- struct{}{}:
+	default:
+	}
+}
+
+func (h *hoster) sync(rtt time.Duration) ([]replicaSpec, error) {
+	h.mu.Lock()
+	m := hostSync{Name: h.node.Name, Session: h.node.Session, Secret: h.secret, Public: h.public, Listen: h.listen, RTTMS: int(rtt.Milliseconds())}
+	reps := make([]*hosted, 0, len(h.reps))
+	for _, r := range h.reps {
+		reps = append(reps, r)
+	}
+	h.mu.Unlock()
+	for _, r := range reps {
+		state := h.check(r)
+		h.mu.Lock()
+		m.Replicas = append(m.Replicas, replicaReport{ID: r.spec.ID, Service: r.spec.Service, State: state, Error: r.err, Log: clip(r.log.String(), 4096), Port: r.port, Restarts: r.restarts})
+		h.mu.Unlock()
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	resp, err := h.request(ctx, "POST", "/hosting/sync", m)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusConflict {
+		return nil, errors.New("waiting for the agent to connect")
+	}
+	if resp.StatusCode != 200 {
+		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 300))
+		return nil, fmt.Errorf("sync: %s %s", resp.Status, bytes.TrimSpace(msg))
+	}
+	var specs []replicaSpec
+	return specs, json.NewDecoder(io.LimitReader(resp.Body, 8<<20)).Decode(&specs)
+}
+
+// check reports a replica state, probing its health path when it runs.
+func (h *hoster) check(r *hosted) string {
+	h.mu.Lock()
+	state, alive, port, path := r.state, r.alive, r.port, r.spec.Health
+	h.mu.Unlock()
+	if !alive || state == "failed" || state == "restarting" {
+		return state
+	}
+	c := http.Client{Timeout: 2 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	if path == "" {
+		path = "/"
+	}
+	resp, err := c.Get(fmt.Sprintf("http://127.0.0.1:%d%s", port, path))
+	if err != nil {
+		return "starting"
+	}
+	resp.Body.Close()
+	if resp.StatusCode >= 500 {
+		return "starting"
+	}
+	h.mu.Lock()
+	r.state = "running"
+	h.mu.Unlock()
+	return "running"
+}
+
+func (h *hoster) apply(specs []replicaSpec) {
+	want := map[string]replicaSpec{}
+	for _, s := range specs {
+		want[s.ID] = s
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for id, r := range h.reps {
+		if s, ok := want[id]; !ok || s.Revision != r.spec.Revision {
+			h.halt(r)
+			delete(h.reps, id)
+			log.Printf("hosting: stopped %s (%s)", r.spec.Name, id)
+		}
+	}
+	for _, s := range specs {
+		if _, ok := h.reps[s.ID]; ok {
+			continue
+		}
+		r := &hosted{spec: s, log: &ring{}, state: "starting"}
+		h.reps[s.ID] = r
+		log.Printf("hosting: starting %s (%s)", s.Name, s.ID)
+		go h.launch(r)
+	}
+}
+
+// halt stops a replica. Called with h.mu held.
+func (h *hoster) halt(r *hosted) {
+	r.halted = true
+	r.alive = false
+	if r.stop != nil {
+		r.stop()
+	}
+}
+
+func (h *hoster) restartDue() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	now := time.Now()
+	for _, r := range h.reps {
+		if r.state == "restarting" && !r.halted && now.After(r.next) {
+			r.state = "starting"
+			go h.launch(r)
+		}
+	}
+}
+
+func (h *hoster) fail(r *hosted, gen int, err error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if r.halted || r.gen != gen {
+		return
+	}
+	r.alive = false
+	if err != nil {
+		r.err = clip(err.Error(), 1024)
+	}
+	if time.Since(r.started) < 30*time.Second {
+		r.quick++
+	} else {
+		r.quick = 0
+	}
+	r.restarts++
+	if r.quick >= 5 {
+		r.state = "failed"
+		log.Printf("hosting: %s keeps crashing, Main will move it: %v", r.spec.Name, err)
+	} else {
+		r.state = "restarting"
+		r.next = time.Now().Add(time.Duration(1<<r.quick) * time.Second)
+	}
+	h.poke()
+}
+
+func (h *hoster) launch(r *hosted) {
+	h.mu.Lock()
+	r.gen++
+	gen, spec := r.gen, r.spec
+	r.started = time.Now()
+	h.mu.Unlock()
+	dir, err := h.prepare(spec)
+	if err != nil {
+		h.fail(r, gen, err)
+		return
+	}
+	port, err := freePort()
+	if err != nil {
+		h.fail(r, gen, err)
+		return
+	}
+	var stop func()
+	var done <-chan error
+	if spec.Kind == "static" {
+		stop, done, err = serveStatic(dir, port)
+	} else {
+		stop, done, err = h.startApp(spec, dir, port, r.log)
+	}
+	if err != nil {
+		h.fail(r, gen, err)
+		return
+	}
+	h.mu.Lock()
+	if r.halted || r.gen != gen {
+		h.mu.Unlock()
+		stop()
+		return
+	}
+	r.dir, r.port, r.stop, r.alive, r.err = dir, port, stop, true, ""
+	h.mu.Unlock()
+	h.poke()
+	go func() { h.fail(r, gen, <-done) }()
+}
+
+// prepare downloads and unpacks the service code once per digest.
+func (h *hoster) prepare(s replicaSpec) (string, error) {
+	base, err := os.UserCacheDir()
+	if err != nil || base == "" {
+		base = os.TempDir()
+	}
+	if _, err := os.Stat(filepath.Join(base, "orbita", "code", s.Module, ".ready")); err == nil {
+		return filepath.Join(base, "orbita", "code", s.Module), nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	defer cancel()
+	resp, err := h.request(ctx, "GET", "/hosting/code?replica="+s.ID, nil)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		return "", fmt.Errorf("code download: %s", resp.Status)
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxCode+1))
+	if err != nil {
+		return "", err
+	}
+	if len(data) > maxCode || digest(data) != s.Module {
+		return "", errors.New("code mismatch")
+	}
+	return unpack(&cachedModule{digest: s.Module, binary: data}, s.File)
+}
+
+func freePort() (int, error) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return 0, err
+	}
+	defer ln.Close()
+	return ln.Addr().(*net.TCPAddr).Port, nil
+}
+
+// webRoot serves a single top-level folder when the archive has one.
+func webRoot(dir string) string {
+	if _, err := os.Stat(filepath.Join(dir, "index.html")); err == nil {
+		return dir
+	}
+	entries, _ := os.ReadDir(dir)
+	var dirs []os.DirEntry
+	for _, e := range entries {
+		if e.Name() != ".ready" {
+			dirs = append(dirs, e)
+		}
+	}
+	if len(dirs) == 1 && dirs[0].IsDir() {
+		return filepath.Join(dir, dirs[0].Name())
+	}
+	return dir
+}
+
+func serveStatic(dir string, port int) (func(), <-chan error, error) {
+	ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port))
+	if err != nil {
+		return nil, nil, err
+	}
+	fs := http.FileServer(http.Dir(webRoot(dir)))
+	srv := &http.Server{ReadHeaderTimeout: 10 * time.Second, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "/.ready") {
+			http.NotFound(w, r)
+			return
+		}
+		fs.ServeHTTP(w, r)
+	})}
+	done := make(chan error, 1)
+	go func() {
+		err := srv.Serve(ln)
+		if errors.Is(err, http.ErrServerClosed) {
+			err = errors.New("stopped")
+		}
+		done <- err
+	}()
+	return func() { srv.Close() }, done, nil
+}
+
+func (h *hoster) startApp(s replicaSpec, dir string, port int, out io.Writer) (func(), <-chan error, error) {
+	args, err := splitCommand(s.Command)
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(args) == 0 {
+		args = defaultCommand(s.File)
+	}
+	if local := filepath.Join(dir, args[0]); !filepath.IsAbs(args[0]) {
+		if info, e := os.Stat(local); e == nil && !info.IsDir() {
+			args[0] = local
+		}
+	}
+	tmp, err := os.MkdirTemp("", "orbita-svc-*")
+	if err != nil {
+		return nil, nil, err
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cmd := exec.CommandContext(ctx, args[0], args[1:]...)
+	cmd.Dir = dir
+	cmd.Stdout, cmd.Stderr = out, out
+	cmd.WaitDelay = 3 * time.Second
+	env := []string{"PATH=" + os.Getenv("PATH"), "PYTHONUNBUFFERED=1", "PYTHONIOENCODING=utf-8",
+		fmt.Sprintf("PORT=%d", port), "HOST=127.0.0.1", "BASE_PATH=" + s.Prefix, "ORBITA_SERVICE=" + s.Name,
+		"CLUSTER_CPU=" + fmt.Sprint(s.CPU), "CLUSTER_MEMORY_MIB=" + fmt.Sprint(s.MiB), "TMP=" + tmp, "TEMP=" + tmp, "TMPDIR=" + tmp, "HOME=" + tmp}
+	if runtime.GOOS == "windows" {
+		for _, k := range []string{"SystemRoot", "SystemDrive", "PATHEXT", "COMSPEC", "NUMBER_OF_PROCESSORS"} {
+			if v := os.Getenv(k); v != "" {
+				env = append(env, k+"="+v)
+			}
+		}
+	}
+	for k, v := range s.Env {
+		env = append(env, k+"="+v)
+	}
+	cmd.Env = env
+	// $PORT and other variables may appear in the command, e.g. "--port $PORT".
+	vars := map[string]string{}
+	for _, kv := range env {
+		k, v, _ := strings.Cut(kv, "=")
+		vars[k] = v
+	}
+	for i := range cmd.Args {
+		cmd.Args[i] = os.Expand(cmd.Args[i], func(k string) string { return vars[k] })
+	}
+	if err := cmd.Start(); err != nil {
+		cancel()
+		os.RemoveAll(tmp)
+		return nil, nil, err
+	}
+	done := make(chan error, 1)
+	go func() {
+		err := cmd.Wait()
+		os.RemoveAll(tmp)
+		if err == nil {
+			err = errors.New("process exited")
+		}
+		done <- err
+	}()
+	return cancel, done, nil
+}
+
+// keepTunnels holds a few idle outgoing connections while replicas exist.
+func (h *hoster) keepTunnels() {
+	for {
+		h.mu.Lock()
+		need := len(h.reps) > 0
+		h.mu.Unlock()
+		if need && h.idle.Load() < 4 {
+			h.idle.Add(1)
+			go h.tunnel()
+			continue
+		}
+		time.Sleep(300 * time.Millisecond)
+	}
+}
+
+func (h *hoster) tunnel() {
+	req, err := http.NewRequest("GET", h.base+"/hosting/tunnel", nil)
+	if err != nil {
+		h.idle.Add(-1)
+		return
+	}
+	req.Header.Set("Authorization", "Bearer "+h.key)
+	req.Header.Set("X-Orbita-Name", h.node.Name)
+	req.Header.Set("X-Orbita-Session", h.node.Session)
+	req.Header.Set("Connection", "Upgrade")
+	req.Header.Set("Upgrade", "orbita")
+	resp, err := h.tunnelClient.Do(req)
+	if err != nil || resp.StatusCode != http.StatusSwitchingProtocols {
+		if resp != nil {
+			resp.Body.Close()
+		}
+		time.Sleep(3 * time.Second)
+		h.idle.Add(-1)
+		return
+	}
+	rwc, ok := resp.Body.(io.ReadWriteCloser)
+	if !ok {
+		resp.Body.Close()
+		h.idle.Add(-1)
+		return
+	}
+	// Recycle idle tunnels so proxies on the way never see stale connections.
+	timer := time.AfterFunc(50*time.Second, func() { rwc.Close() })
+	br := bufio.NewReaderSize(rwc, 512)
+	line, err := br.ReadSlice('\n')
+	fresh := timer.Stop()
+	h.idle.Add(-1)
+	if err != nil || !fresh {
+		rwc.Close()
+		return
+	}
+	h.serveStream(string(line), br, rwc, false)
+}
+
+func (h *hoster) serveDirect(ln net.Listener) {
+	for {
+		c, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		go func() {
+			c.SetDeadline(time.Now().Add(5 * time.Second))
+			br := bufio.NewReaderSize(c, 512)
+			line, err := br.ReadSlice('\n')
+			if err != nil {
+				c.Close()
+				return
+			}
+			c.SetDeadline(time.Time{})
+			h.serveStream(string(line), br, c, true)
+		}()
+	}
+}
+
+// serveStream answers a probe or connects a stream to a local replica.
+func (h *hoster) serveStream(line string, r io.Reader, conn io.ReadWriteCloser, direct bool) {
+	f := strings.Fields(line)
+	secretOK := func(s string) bool { return subtle.ConstantTimeCompare([]byte(s), []byte(h.secret)) == 1 }
+	if direct && len(f) == 2 && f[0] == "PROBE" {
+		if secretOK(f[1]) {
+			io.WriteString(conn, "ORBITA "+h.node.Session+"\n")
+		}
+		conn.Close()
+		return
+	}
+	if len(f) < 2 || f[0] != "OPEN" || direct && (len(f) != 3 || !secretOK(f[2])) || !direct && len(f) != 2 {
+		conn.Close()
+		return
+	}
+	h.mu.Lock()
+	port := 0
+	if rep := h.reps[f[1]]; rep != nil && rep.alive {
+		port = rep.port
+	}
+	h.mu.Unlock()
+	if port == 0 {
+		io.WriteString(conn, "ERR replica is not running\n")
+		conn.Close()
+		return
+	}
+	local, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", port), 2*time.Second)
+	if err != nil {
+		io.WriteString(conn, "ERR replica does not accept connections\n")
+		conn.Close()
+		return
+	}
+	if _, err := io.WriteString(conn, "OK\n"); err != nil {
+		local.Close()
+		conn.Close()
+		return
+	}
+	go func() {
+		io.Copy(local, r)
+		if tc, ok := local.(*net.TCPConn); ok {
+			tc.CloseWrite()
+		}
+	}()
+	io.Copy(conn, local)
+	local.Close()
+	conn.Close()
+}
+
+// stopAll ends every replica, used when the agent shuts down.
+func (h *hoster) stopAll() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for _, r := range h.reps {
+		h.halt(r)
+	}
+}

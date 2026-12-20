@@ -206,7 +206,8 @@ func (q *queue) action(a request, now time.Time) (any, error) {
 	return nil, bad("Задача не найдена")
 }
 func (q *queue) removeUnusedModule(module string) {
-	if module != "" && !slices.ContainsFunc(q.Jobs, func(other Job) bool { return module == other.Module }) {
+	if module != "" && !slices.ContainsFunc(q.Jobs, func(other Job) bool { return module == other.Module }) &&
+		!slices.ContainsFunc(q.Services, func(s Service) bool { return module == s.Module }) {
 		if err := os.Remove(q.module(module)); err != nil {
 			log.Print(err)
 		}
@@ -268,6 +269,16 @@ func (q *queue) api(admin, worker string) http.Handler {
 		return ok && len(key) <= 256 && subtle.ConstantTimeCompare([]byte(key), []byte(admin)) == 1
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Hosted services first: their responses must not carry the panel's headers.
+		if name, prefix, ok := q.serviceTarget(r); ok {
+			q.proxy(w, r, name, prefix)
+			return
+		}
+		if strings.HasPrefix(r.URL.Path, "/hosting/") {
+			w.Header().Set("Cache-Control", "no-store")
+			q.hostingAPI(w, r, admin, worker)
+			return
+		}
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Referrer-Policy", "no-referrer")

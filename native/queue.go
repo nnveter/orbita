@@ -120,6 +120,8 @@ type Node struct {
 	Version           string `json:",omitempty"`
 	// Code is set when the device owner allows uploaded programs.
 	Code bool `json:",omitempty"`
+	// Hosting is set when the device accepts long-running services.
+	Hosting bool `json:",omitempty"`
 }
 type Poll struct {
 	Node
@@ -143,6 +145,11 @@ type database struct {
 	Jobs   []Job
 	Keys   map[string]string
 	Paused map[string]bool
+	// Hosting: services, invited users and devices open to their services.
+	Services []Service       `json:",omitempty"`
+	Tenants  []Tenant        `json:",omitempty"`
+	Invites  []Invite        `json:",omitempty"`
+	Shared   map[string]bool `json:",omitempty"`
 }
 type counters struct {
 	Polls, Results, Failed, Retried, Timeouts, Submitted, Saves uint64
@@ -172,11 +179,19 @@ type queue struct {
 	started time.Time
 	auditMu sync.Mutex
 	denied  time.Time
+	// Hosting state that is rebuilt from agents after a restart.
+	replicas map[string]*replica
+	hosts    map[string]*hostInfo
+	avoid    map[string]time.Time // service/device pairs to skip after a failure
+	traffic  map[string]*serviceTraffic
+	domain   string // optional wildcard domain for services
 }
 
 func digest(b []byte) string { return fmt.Sprintf("%x", sha256.Sum256(b)) }
 func openQueue(file string) (*queue, error) {
-	q := &queue{file: file, database: database{[]Job{}, map[string]string{}, map[string]bool{}}, leases: map[string]lease{}, nodes: map[string]presence{}, changed: make(chan struct{}), started: time.Now()}
+	q := &queue{file: file, database: database{Jobs: []Job{}, Keys: map[string]string{}, Paused: map[string]bool{}, Shared: map[string]bool{}},
+		leases: map[string]lease{}, nodes: map[string]presence{}, changed: make(chan struct{}), started: time.Now(),
+		replicas: map[string]*replica{}, hosts: map[string]*hostInfo{}, avoid: map[string]time.Time{}, traffic: map[string]*serviceTraffic{}}
 	b, e := os.ReadFile(file)
 	if errors.Is(e, os.ErrNotExist) {
 		return q, q.save(q.database)
@@ -203,6 +218,9 @@ func openQueue(file string) (*queue, error) {
 	}
 	if q.Keys == nil || q.Paused == nil {
 		return nil, errors.New("invalid database")
+	}
+	if q.Shared == nil {
+		q.Shared = map[string]bool{}
 	}
 	return q, nil
 }
@@ -289,6 +307,7 @@ func (q *queue) expire(now time.Time) {
 	for id, p := range q.nodes {
 		if !p.Seen.Add(leaseTTL).After(now) {
 			delete(q.nodes, id)
+			q.dropHost(id)
 			changed = true
 		}
 	}
@@ -449,6 +468,10 @@ func (q *queue) poll(p Poll, now time.Time, key string) ([]Job, error) {
 		}
 	}
 	free := p.Resources
+	if held := q.reserved(p.Session); held != (Resources{}) {
+		free.CPU -= held.CPU
+		free.MiB -= held.MiB
+	}
 	gpu := p.GPU != ""
 	assigned := []Job{}
 	take := func(j Job) {
@@ -611,6 +634,7 @@ type nodeTask struct {
 	CPU, MiB int
 	Parts    int
 	GPU      bool
+	Service  bool `json:",omitempty"`
 }
 type nodeStatus struct {
 	Tasks                        []nodeTask
@@ -621,7 +645,8 @@ type nodeStatus struct {
 	Seen                         int64
 	Running                      int
 	Paused, GPUFree, InputStream bool
-	Code                         bool
+	Code, Hosting                bool
+	Replicas                     int
 }
 type summary struct {
 	Progress
@@ -634,9 +659,19 @@ func (q *queue) status() any {
 	list := []*nodeStatus{}
 	for session, p := range q.nodes {
 		n := &nodeStatus{Name: p.Name, OS: p.OS, GPU: p.GPU, Version: p.Version, Profiles: p.Profiles, Total: p.Resources, Free: p.Resources,
-			UsedCPU: p.UsedCPU, UsedMiB: p.UsedMiB, Seen: p.Seen.Unix(), Paused: q.Paused[p.Name], GPUFree: p.GPU != "", InputStream: p.InputStream, Code: p.Code}
+			UsedCPU: p.UsedCPU, UsedMiB: p.UsedMiB, Seen: p.Seen.Unix(), Paused: q.Paused[p.Name], GPUFree: p.GPU != "", InputStream: p.InputStream, Code: p.Code, Hosting: p.Hosting}
 		nodes[session] = n
 		list = append(list, n)
+	}
+	for _, r := range q.replicas {
+		n, s := nodes[r.Session], q.service(r.Service)
+		if n == nil || s == nil {
+			continue
+		}
+		n.Free.CPU -= s.CPU
+		n.Free.MiB -= s.MiB
+		n.Replicas++
+		n.Tasks = append(n.Tasks, nodeTask{ID: s.ID, Name: s.Name, CPU: s.CPU, MiB: s.MiB, Parts: 1, Service: true})
 	}
 	sort.Slice(list, func(i, j int) bool { return list[i].Name < list[j].Name })
 	jobs := []summary{}
@@ -691,5 +726,5 @@ func (q *queue) status() any {
 		keys = append(keys, k)
 	}
 	sort.Strings(keys)
-	return map[string]any{"Nodes": list, "Jobs": jobs, "Keys": keys, "Version": version, "Now": time.Now().UnixMilli(), "Since": q.started.Unix(), "History": q.history}
+	return map[string]any{"Nodes": list, "Jobs": jobs, "Keys": keys, "Version": version, "Now": time.Now().UnixMilli(), "Since": q.started.Unix(), "History": q.history, "Hosting": q.hostingView(nil)}
 }

@@ -97,11 +97,16 @@ func main() {
 		if err != nil {
 			log.Fatal(err)
 		}
+		q.domain = hostingDomain()
+		if q.domain != "" {
+			log.Printf("services are served at NAME.%s", q.domain)
+		}
 		go func() {
 			for now := range time.Tick(5 * time.Second) {
 				q.Lock()
 				q.expire(now)
 				q.recordLoad(now)
+				q.placeServices(now)
 				q.Unlock()
 			}
 		}()
@@ -125,7 +130,8 @@ func main() {
 	}
 	var name, target, profiles, profile, wasm, program, command, input, title string
 	var plan Plan
-	var gpu, allowCode bool
+	var gpu, allowCode, allowHosting bool
+	var hostListen, hostPublic string
 	var timeout, retries, priority int
 	var wait time.Duration
 	var id string
@@ -137,6 +143,9 @@ func main() {
 		f.StringVar(&name, "name", host, "unique worker name")
 		f.DurationVar(&wait, "wait", 5*time.Second, "long-poll wait for new work (0 = poll every second)")
 		f.BoolVar(&allowCode, "allow-code", false, "run programs uploaded by the administrator (trusted clusters only)")
+		f.BoolVar(&allowHosting, "allow-hosting", false, "run long-lived services (web apps, sites) assigned by Main")
+		f.StringVar(&hostListen, "host-listen", "", "optional address for direct access from Main, e.g. :8790")
+		f.StringVar(&hostPublic, "host-public", "", "address Main should use for direct access, e.g. 203.0.113.5:8790")
 	}
 	if cmd == "download" {
 		f.StringVar(&id, "id", "", "task ID")
@@ -191,13 +200,19 @@ func main() {
 		if wait < 0 || wait > maxWait {
 			log.Fatal("wait must be between 0 and 20s")
 		}
-		n := Node{InputStream: true, Resources: r, Name: name, OS: runtime.GOOS, Session: rand.Text(), Version: version, Code: allowCode}
+		n := Node{InputStream: true, Resources: r, Name: name, OS: runtime.GOOS, Session: rand.Text(), Version: version, Code: allowCode, Hosting: allowHosting}
 		if allowCode {
 			log.Print("uploaded programs are allowed on this device (-allow-code)")
 		}
 		programs, err := configure(&n, profiles, gpu)
 		if err != nil {
 			log.Fatal(err)
+		}
+		if allowHosting {
+			if _, err := startHosting(u.String(), secret, n, hostListen, hostPublic); err != nil {
+				log.Fatal(err)
+			}
+			log.Print("hosting of services is enabled on this device (-allow-hosting)")
 		}
 		run(u.String(), secret, n, programs, wait)
 		return
