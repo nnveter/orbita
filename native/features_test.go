@@ -315,3 +315,20 @@ func TestModuleCacheDownloadsOnce(t *testing.T) {
 		t.Fatal("module not cached or leaked a reference")
 	}
 }
+
+func TestPurgeRemovesFinishedOnly(t *testing.T) {
+	q, _ := newQueue(t)
+	done := add(t, q, Task{Resources: Resources{1, 256}, Kind: "local", Profile: "stats"})
+	n := node("a", 1)
+	now := time.Now()
+	q.poll(Poll{Node: n}, now, "k")
+	q.poll(Poll{Node: n, Results: map[string]Result{done.ID: {Output: strings.Repeat("x", 4000)}}}, now, "k")
+	waiting := add(t, q, Task{Resources: Resources{1, 256}, Kind: "local", Profile: "stats"})
+	out, err := q.action(request{Action: "purge"}, now)
+	if err != nil || out != 1 || len(q.Jobs) != 1 || q.Jobs[0].ID != waiting.ID {
+		t.Fatal("purge", out, err, q.Jobs)
+	}
+	if _, err := os.Stat(q.outputPath(done.ID)); !os.IsNotExist(err) {
+		t.Fatal("purge left the output file")
+	}
+}

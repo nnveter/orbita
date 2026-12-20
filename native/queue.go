@@ -557,7 +557,15 @@ func sameAssignment(jobs []Job, active []string) bool {
 	return true
 }
 
+// nodeTask is one task tree holding resources on a device.
+type nodeTask struct {
+	ID, Name string
+	CPU, MiB int
+	Parts    int
+	GPU      bool
+}
 type nodeStatus struct {
+	Tasks                        []nodeTask
 	Name, OS, GPU, Version       string
 	Profiles                     []string
 	Total, Free                  Resources
@@ -600,6 +608,21 @@ func (q *queue) status() any {
 				if j.GPU {
 					n.GPUFree = false
 				}
+				k := slices.IndexFunc(n.Tasks, func(t nodeTask) bool { return t.ID == j.root() })
+				if k < 0 {
+					name := j.Name
+					if j.Parent != "" {
+						if r, ok := q.find(j.Parent); ok {
+							name = r.Name
+						}
+					}
+					n.Tasks = append(n.Tasks, nodeTask{ID: j.root(), Name: name})
+					k = len(n.Tasks) - 1
+				}
+				n.Tasks[k].CPU += j.CPU
+				n.Tasks[k].MiB += j.MiB
+				n.Tasks[k].Parts++
+				n.Tasks[k].GPU = n.Tasks[k].GPU || j.GPU
 			}
 		}
 		if j.Parent != "" {

@@ -97,6 +97,8 @@ func (q *queue) action(a request, now time.Time) (any, error) {
 	switch a.Action {
 	case "audit":
 		return q.readAudit(300), nil
+	case "purge":
+		return q.purge()
 	case "pause", "resume", "issue", "revoke":
 		if !safeName.MatchString(a.Name) {
 			return nil, bad("Имя устройства должно содержать от 1 до 64 букв, цифр, точек, дефисов или подчёркиваний")
@@ -201,6 +203,43 @@ func (q *queue) removeUnusedModule(module string) {
 	}
 }
 
+// purge deletes every finished task with its parts and files.
+func (q *queue) purge() (any, error) {
+	finished := map[string]bool{}
+	for _, j := range q.Jobs {
+		if j.Parent == "" && j.State != "pending" {
+			finished[j.ID] = true
+		}
+	}
+	if len(finished) == 0 {
+		return 0, nil
+	}
+	db := q.database
+	db.Jobs = []Job{}
+	var removed []Job
+	for _, j := range q.Jobs {
+		if finished[j.ID] || finished[j.Parent] {
+			removed = append(removed, j)
+		} else {
+			db.Jobs = append(db.Jobs, j)
+		}
+	}
+	if err := q.save(db); err != nil {
+		return nil, err
+	}
+	modules := map[string]bool{}
+	for _, j := range removed {
+		delete(q.leases, j.ID)
+		q.removeOutput(j)
+		q.removeInput(j.Stream)
+		modules[j.Module] = true
+	}
+	for m := range modules {
+		q.removeUnusedModule(m)
+	}
+	return len(finished), nil
+}
+
 // find returns any job, including parts, by ID. Called with q locked.
 func (q *queue) find(id string) (Job, bool) {
 	for _, j := range q.Jobs {
@@ -211,7 +250,7 @@ func (q *queue) find(id string) (Job, bool) {
 	return Job{}, false
 }
 
-var mimes = map[string]string{"/": "text/html; charset=utf-8", "/app.js": "text/javascript; charset=utf-8", "/style.css": "text/css; charset=utf-8", "/latin.woff2": "font/woff2", "/cyrillic.woff2": "font/woff2", "/art.js": "text/javascript; charset=utf-8", "/favicon.svg": "image/svg+xml"}
+var mimes = map[string]string{"/": "text/html; charset=utf-8", "/app.js": "text/javascript; charset=utf-8", "/style.css": "text/css; charset=utf-8", "/latin.woff2": "font/woff2", "/cyrillic.woff2": "font/woff2", "/art.js": "text/javascript; charset=utf-8", "/favicon.svg": "image/svg+xml", "/theme.js": "text/javascript; charset=utf-8"}
 
 func (q *queue) api(admin, worker string) http.Handler {
 	isAdmin := func(r *http.Request) bool {
@@ -249,6 +288,9 @@ func (q *queue) api(admin, worker string) http.Handler {
 				path = "/index.html"
 			}
 			b, _ := assets.ReadFile("web" + path)
+			if dir := os.Getenv("ORBITA_WEB_DIR"); dir != "" {
+				b, _ = os.ReadFile(dir + path) // development: edit the panel without rebuilding
+			}
 			w.Header().Set("Content-Type", mime)
 			w.Write(b)
 			return

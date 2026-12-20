@@ -3,291 +3,130 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Орбита · Управление кластером</title>
+    <meta name="color-scheme" content="light dark" />
+    <script src="/theme.js"></script>
+    <title>Орбита</title>
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
     <link rel="preload" href="/cyrillic.woff2" as="font" type="font/woff2" crossorigin />
-    <link rel="preload" href="/latin.woff2" as="font" type="font/woff2" crossorigin />
     <link rel="stylesheet" href="/style.css" />
     <script defer src="/art.js"></script>
     <script defer src="/app.js"></script>
   </head>
   <body>
-    <svg aria-hidden="true" style="position: absolute" width="0" height="0">
-      <symbol id="brand" viewBox="0 0 42 42">
-        <circle cx="21" cy="21" r="14.8" fill="currentColor" />
-        <path
-          d="M7 23C-8 39 15 34 29 24S44 4 29 11"
-          fill="none"
-          stroke="var(--panel)"
-          stroke-width="4.3"
-        />
-        <path
-          d="M9 19C-12 42 19 33 32 21S38 7 28 11"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="2.7"
-          stroke-linecap="round"
-        />
-        <circle cx="35" cy="7" r="3.1" fill="currentColor" />
-      </symbol>
-    </svg>
     <div id="login">
-      <section class="signin">
-        <div class="cover">
-          <div class="brand">
-            <svg><use href="#brand" /></svg>
-            Орбита
-          </div>
-          <div id="coverArt"></div>
-          <div class="site">
-            <span data-icon="server"></span>
-            <span class="host"></span>
-          </div>
-        </div>
-        <form id="auth">
-          <h1>Вход в кластер</h1>
-          <p>Для управления устройствами и задачами введите ключ администратора.</p>
-          <label for="token">Ключ администратора</label>
-          <div class="field">
-            <span data-icon="key"></span>
-            <input
-              type="password"
-              id="token"
-              autocomplete="current-password"
-              required
-              placeholder="Вставьте ключ"
-              spellcheck="false"
-            />
-            <button
-              class="icon"
-              id="reveal"
-              type="button"
-              aria-label="Показать ключ"
-              data-icon="eye"
-            ></button>
-          </div>
-          <small id="problem" role="alert"></small>
-          <button class="primary" id="enter">
-            Войти
-            <span data-icon="arrow"></span>
-          </button>
-          <details>
-            <summary>Где найти ключ?</summary>
-            Откройте
-            <code>main.env</code>
-            в папке Main. Скопируйте значение
-            <code>CLUSTER_ADMIN_TOKEN</code>
-            после знака «=».
-          </details>
-        </form>
-      </section>
+      <form id="auth">
+        <div class="mark" aria-hidden="true"><i></i></div>
+        <h1>Орбита</h1>
+        <p>Вставьте ключ администратора из файла <code>main.env</code>, значение после знака «=».</p>
+        <label class="field">
+          <span class="sr">Ключ администратора</span>
+          <input type="password" id="token" autocomplete="current-password" required placeholder="Ключ администратора" spellcheck="false" />
+          <button class="ghost icon" id="reveal" type="button" aria-label="Показать ключ" data-icon="eye"></button>
+        </label>
+        <small id="problem" role="alert"></small>
+        <button class="primary wide" id="enter">Войти</button>
+        <span class="host muted"></span>
+      </form>
     </div>
-    <div hidden id="shell">
-      <header>
-        <div class="wrap">
-          <a href="#home" class="brand">
-            <svg><use href="#brand" /></svg>
-            Орбита
-          </a>
-          <nav aria-label="Разделы">
-            <a href="#home">
-              <span data-icon="grid"></span>
-              Обзор
-            </a>
-            <a href="#nodes">
-              <span data-icon="monitor"></span>
-              Устройства
-            </a>
-            <a href="#jobs">
-              <span data-icon="list"></span>
-              Задачи
-            </a>
-          </nav>
-          <button id="health" title="Состояние сервера">
-            <i></i>
-            <span>В сети</span>
-          </button>
-          <button
-            id="theme"
-            class="icon"
-            title="Тёмная тема"
-            aria-label="Тёмная тема"
-            data-icon="moon"
-          ></button>
-          <button id="help" class="icon" title="Справка" aria-label="Справка" data-icon="help"></button>
-          <button id="logout" class="icon" title="Выйти" aria-label="Выйти" data-icon="exit"></button>
+
+    <div id="app" hidden>
+      <aside class="rail">
+        <a href="#home" class="brand" aria-label="Орбита, обзор"><span class="mark" aria-hidden="true"><i></i></span><b>Орбита</b></a>
+        <nav aria-label="Разделы">
+          <a href="#home"><span data-icon="overview"></span><b>Обзор</b></a>
+          <a href="#jobs"><span data-icon="tasks"></span><b>Задачи</b><em id="navJobs"></em></a>
+          <a href="#nodes"><span data-icon="devices"></span><b>Устройства</b><em id="navNodes"></em></a>
+          <a href="#log"><span data-icon="journal"></span><b>Журнал</b></a>
+        </nav>
+        <div class="railFoot">
+          <button id="live" class="ghost live" title="Состояние связи с Main"><i></i><span>Подключение</span></button>
+          <div class="railTools">
+            <button id="theme" class="ghost icon" aria-label="Сменить тему" title="Сменить тему"></button>
+            <button id="help" class="ghost icon" aria-label="Справка" title="Справка (?)" data-icon="help"></button>
+            <button id="logout" class="ghost icon" aria-label="Выйти" title="Выйти" data-icon="exit"></button>
+          </div>
         </div>
-      </header>
-      <main class="wrap">
-        <div class="top">
-          <div><h1 id="page">Обзор кластера</h1></div>
+      </aside>
+
+      <main>
+        <header class="top">
+          <div>
+            <h1 id="page">Обзор</h1>
+            <p id="lede" class="lede"></p>
+          </div>
           <div class="actions">
-            <button id="add">
-              <span data-icon="connect"></span>
-              Подключить
-              <span class="wide">устройство</span>
-            </button>
-            <button id="new" class="primary">
-              <span data-icon="plus"></span>
-              Новая задача
-            </button>
+            <button id="add"><span data-icon="link"></span>Подключить устройство</button>
+            <button id="new" class="primary"><span data-icon="plus"></span>Новая задача<kbd>N</kbd></button>
           </div>
-        </div>
-        <div id="offline" role="status" hidden>
-          Связь с Main прервана. Показаны последние данные.
-          <button class="link" id="retry">Обновить</button>
-        </div>
-        <section id="overview">
-          <div class="panel map">
-            <div class="bar">
-              <h2>Сеть кластера</h2>
-              <button class="subtle" id="counts"></button>
-            </div>
-            <div id="network"></div>
-            <div id="legend">
-              <span>
-                <i></i>
-                Свободен
-              </span>
-              <span>
-                <i></i>
-                Работает
-              </span>
-              <span>
-                <i></i>
-                Пауза
-              </span>
-              <button
-                class="icon"
-                id="expand"
-                data-icon="expand"
-                aria-label="Развернуть схему"
-                title="Развернуть схему"
-              ></button>
-            </div>
+        </header>
+        <div id="offline" role="status" hidden></div>
+
+        <section id="view-home" class="view">
+          <div class="block">
+            <div class="head"><h2>Загрузка устройств</h2><a class="more" href="#nodes">Все устройства</a></div>
+            <div id="lanes" class="lanes"></div>
           </div>
-          <div class="panel resources">
-            <div class="bar">
-              <h2>Ресурсы</h2>
-              <button
-                id="info"
-                class="icon"
-                title="Как считаются ресурсы"
-                aria-label="Как считаются ресурсы"
-                data-icon="info"
-              ></button>
-            </div>
-            <div id="meters"></div>
-            <div id="states"></div>
+          <div class="block">
+            <div class="head"><h2>Задачи</h2><a class="more" href="#jobs">Все задачи</a></div>
+            <div id="homeStates" class="chips"></div>
+            <div class="tableWrap" role="region" aria-label="Последние задачи" tabindex="0"><table class="jobs"><thead><tr><th>Задача</th><th>Статус</th><th>Устройство</th><th>Ресурсы</th><th>Время</th></tr></thead><tbody id="homeJobs"></tbody></table></div>
           </div>
         </section>
-        <section class="panel" id="tasks">
-          <div class="bar">
-            <h2 id="jobTitle">Последние задачи</h2>
-            <a href="#jobs" class="link" id="allJobs">
-              Все задачи
-              <span data-icon="arrow"></span>
-            </a>
-            <div class="tools" id="filters">
-              <div class="field">
-                <span data-icon="search"></span>
-                <input
-                  type="search"
-                  id="query"
-                  placeholder="Поиск по задачам"
-                  aria-label="Поиск по задачам"
-                />
-              </div>
-              <select id="filter" aria-label="Статус">
-                <option value="">Все статусы</option>
-                <option value="running">В работе</option>
-                <option value="pending">В очереди</option>
-                <option value="done">Готово</option>
-                <option value="failed">Ошибки</option>
-                <option value="cancelled">Отменены</option>
-              </select>
+
+        <section id="view-jobs" class="view" hidden>
+          <div class="toolbar">
+            <div id="states" class="chips" role="group" aria-label="Статус"></div>
+            <div class="tools">
+              <label class="field search"><span data-icon="search"></span><input type="search" id="query" placeholder="Поиск" aria-label="Поиск по задачам" /><kbd>/</kbd></label>
               <select id="sort" aria-label="Сортировка">
                 <option value="new">Сначала новые</option>
                 <option value="old">Сначала старые</option>
                 <option value="active">Сначала активные</option>
+                <option value="priority">По приоритету</option>
               </select>
+              <button id="purge" class="ghost" title="Удалить все завершённые задачи"><span data-icon="sweep"></span>Очистить историю</button>
             </div>
           </div>
-          <table>
-            <thead>
-              <tr>
-                <th>Задача</th>
-                <th>Статус</th>
-                <th>Устройство</th>
-                <th>Ресурсы</th>
-                <th>Создана</th>
-                <th>Время</th>
-                <th></th>
-              </tr>
-            </thead>
-            <tbody id="jobs"></tbody>
-          </table>
-          <div id="pager"></div>
-        </section>
-        <section class="panel" id="devices">
-          <div class="bar">
-            <h2>
-              Устройства
-              <span id="nc"></span>
-            </h2>
-            <a href="#nodes" id="allNodes" class="link">
-              Все устройства
-              <span data-icon="arrow"></span>
-            </a>
-            <div class="field" id="nodeFilter">
-              <span data-icon="search"></span>
-              <input
-                type="search"
-                id="nodeQuery"
-                aria-label="Поиск устройств"
-                placeholder="Имя, GPU или профиль"
-              />
-            </div>
+          <div class="tableWrap" role="region" aria-label="Задачи" tabindex="0">
+            <table class="jobs full"><thead><tr><th>Задача</th><th>Статус</th><th>Устройство</th><th>Ресурсы</th><th>Приоритет</th><th>Создана</th><th>Время</th></tr></thead><tbody id="jobList"></tbody></table>
           </div>
-          <table>
-            <thead>
-              <tr>
-                <th>Устройство</th>
-                <th>Состояние</th>
-                <th>Процессор</th>
-                <th>Память</th>
-                <th>Видеокарта</th>
-                <th></th>
-              </tr>
-            </thead>
-            <tbody id="nodes"></tbody>
-          </table>
+          <div id="pager" class="pager"></div>
         </section>
-        <section id="keys" class="panel" hidden>
-          <div class="bar"><h2>Ключи устройств</h2></div>
-          <div id="keylist"></div>
+
+        <section id="view-nodes" class="view" hidden>
+          <div id="nodeList" class="devices"></div>
+          <div class="block">
+            <div class="head"><h2>Ключи устройств</h2></div>
+            <div id="keyList" class="keys"></div>
+          </div>
         </section>
-        <footer>
-          <span class="host"></span>
-          <span id="clock"></span>
-        </footer>
+
+        <section id="view-log" class="view" hidden>
+          <div class="tableWrap" role="region" aria-label="Журнал действий" tabindex="0">
+            <table class="audit"><thead><tr><th>Время</th><th>Действие</th><th>Объект</th><th>Адрес</th></tr></thead><tbody id="auditList"></tbody></table>
+          </div>
+        </section>
       </main>
     </div>
-    <dialog id="modal" aria-labelledby="title">
-      <div class="dialogtop">
-        <h2 id="title"></h2>
-        <button id="close" class="icon" aria-label="Закрыть" data-icon="close"></button>
-      </div>
-      <div id="content"></div>
-      <p id="error" role="alert"></p>
+
+    <dialog id="sheet" class="sheet" closedby="any" aria-labelledby="sheetTitle">
+      <header><h2 id="sheetTitle"></h2><button class="ghost icon close" aria-label="Закрыть" data-icon="close"></button></header>
+      <div id="sheetBody" class="body"></div>
+      <p class="error" role="alert"></p>
     </dialog>
-    <dialog id="confirmBox" aria-labelledby="question">
+    <dialog id="modal" class="modal" closedby="any" aria-labelledby="modalTitle">
+      <header><h2 id="modalTitle"></h2><button class="ghost icon close" aria-label="Закрыть" data-icon="close"></button></header>
+      <div id="modalBody" class="body"></div>
+      <p class="error" role="alert"></p>
+    </dialog>
+    <dialog id="confirm" class="modal small" closedby="any" aria-labelledby="question">
       <h2 id="question"></h2>
       <p id="consequence"></p>
       <form method="dialog" class="actions">
-        <button value="no" autofocus>Назад</button>
-        <button class="destructive" id="yes" value="yes"></button>
+        <button value="no" autofocus>Отмена</button>
+        <button class="danger" id="yes" value="yes"></button>
       </form>
     </dialog>
-    <div id="toast" hidden role="status"></div>
+    <div id="toast" role="status" hidden></div>
   </body>
 </html>
