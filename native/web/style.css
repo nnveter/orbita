@@ -2546,3 +2546,101 @@ pre.preview {
 table.chunks td {
   padding: 6px 8px;
 }
+
+/* New task */
+.taskform section {
+  display: grid;
+  gap: 12px;
+  & h3 {
+    margin: 4px 0 0;
+  }
+}
+.kindCards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
+  gap: 8px;
+}
+.kindCard {
+  position: relative;
+  display: flex !important;
+  gap: 10px;
+  align-items: center;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 10px 12px;
+  cursor: pointer;
+  color: var(--ink) !important;
+  & input {
+    position: absolute;
+    opacity: 0;
+    pointer-events: none;
+  }
+  & .ic {
+    display: inline-flex;
+    color: var(--muted);
+  }
+  & b {
+    font-size: 14px;
+    font-weight: 500;
+  }
+  &:has(input:checked) {
+    border-color: var(--accent);
+    background: color-mix(in srgb, var(--accent) 7%, transparent);
+    & .ic {
+      color: var(--accent);
+    }
+  }
+  &:has(input:focus-visible) {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+}
+.pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  & label {
+    position: relative;
+    display: inline-flex !important;
+    align-items: center;
+    white-space: nowrap;
+    padding: 6px 12px;
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    font-size: 13px;
+    cursor: pointer;
+    color: var(--ink) !important;
+    &:has(input:checked) {
+      border-color: var(--accent);
+      background: color-mix(in srgb, var(--accent) 8%, transparent);
+      color: var(--accent) !important;
+    }
+    &:has(input:focus-visible) {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+    }
+    &[hidden] {
+      display: none !important;
+    }
+  }
+  & input {
+    position: absolute;
+    opacity: 0;
+    pointer-events: none;
+  }
+}
+.segmented.wrap {
+  flex-wrap: wrap;
+}
+.segmented label[hidden] {
+  display: none !important;
+}
+#tSummary {
+  margin: 0;
+}
+.sched {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+  align-items: center;
+}

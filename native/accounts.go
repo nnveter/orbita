@@ -154,7 +154,7 @@ func (q *queue) checkTask(t *Tenant, a *request, now time.Time) error {
 	}
 	switch a.Kind {
 	case "", "pi", "local", "grep":
-	case "wasm", "program":
+	case "wasm", "program", "image":
 		if !t.Programs {
 			return bad("Запуск собственных программ не разрешён для учётной записи. Доступны проверочный расчёт и программы, установленные на устройствах")
 		}
@@ -171,7 +171,7 @@ func (q *queue) checkTask(t *Tenant, a *request, now time.Time) error {
 	// One run, or one part of a distributed task, must fit the pool.
 	cpu, mib := a.CPU, a.MiB
 	if a.Dataset != "" || a.Mode == "distributed" || a.Mode == "auto" && (len(a.Batch) > 1 || a.Kind == "pi" || a.Kind == "") {
-		cpu, mib = 1, a.PartMiB
+		cpu, mib = max(1, a.PartCPU), a.PartMiB
 		if mib == 0 {
 			mib = min(256, a.MiB)
 		}
@@ -225,7 +225,13 @@ func (q *queue) tenantStatus(t *Tenant) map[string]any {
 			nodes = append(nodes, n)
 		}
 	}
-	out := map[string]any{"Nodes": nodes, "Jobs": jobs, "Keys": []string{}, "Version": full["Version"], "Now": full["Now"], "Since": full["Since"],
+	var schedules []Schedule
+	for _, s := range q.Schedules {
+		if s.Owner == t.ID {
+			schedules = append(schedules, s)
+		}
+	}
+	out := map[string]any{"Nodes": nodes, "Jobs": jobs, "Keys": []string{}, "Version": full["Version"], "Now": full["Now"], "Since": full["Since"], "Schedules": schedules,
 		"History": []loadPoint{}, "Account": tenantAccount{Name: t.Name, Quota: t.Quota, Usage: q.account(t, q.computeUsage(now), now), Suspended: t.Suspended}}
 	if t.can(accessHosting) {
 		out["Hosting"] = q.hostingView(t)
@@ -247,7 +253,7 @@ type tenantAccount struct {
 func (q *queue) purgeOwned(owner string) (any, error) {
 	finished := map[string]bool{}
 	for _, j := range q.Jobs {
-		if j.Parent == "" && j.State != "pending" && j.Owner == owner {
+		if j.Parent == "" && j.State != "pending" && j.Owner == owner && !q.scheduled(j.ID) {
 			finished[j.ID] = true
 		}
 	}

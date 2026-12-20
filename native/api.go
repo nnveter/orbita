@@ -26,6 +26,7 @@ func (e bad) Error() string { return string(e) }
 
 type request struct {
 	Agent *AgentSettings `json:",omitempty"`
+	Cron  string         `json:",omitempty"`
 	Plan
 	Task
 	ID, Action string
@@ -111,6 +112,8 @@ func (q *queue) action(a request, now time.Time) (any, error) {
 	switch a.Action {
 	case "audit":
 		return q.readAudit(300), nil
+	case "schedule", "schedule-pause", "schedule-resume", "schedule-delete":
+		return q.scheduleAction(a, nil, now)
 	case "purge":
 		return q.purge()
 	case "configure", "configure-reset", "reload-profiles":
@@ -122,7 +125,7 @@ func (q *queue) action(a request, now time.Time) (any, error) {
 			db.Agents = map[string]AgentSettings{}
 		}
 		old := db.Agents[a.Name]
-		next := AgentSettings{Rev: old.Rev + 1, Updated: now.Unix(), Profiles: old.Profiles, Machine: old.Machine}
+		next := AgentSettings{Rev: old.Rev + 1, Updated: now.Unix(), Profiles: old.Profiles, Machine: old.Machine, Labels: old.Labels}
 		switch a.Action {
 		case "configure":
 			s := a.Agent
@@ -137,8 +140,11 @@ func (q *queue) action(a request, now time.Time) (any, error) {
 			if len(s.Machine) > 64 || strings.ContainsAny(s.Machine, "<>\"'&\x00\n\r") {
 				return nil, bad("Название компьютера — до 64 символов")
 			}
+			if !validLabels(s.Labels) {
+				return nil, bad("Метки: до 16 меток из букв, цифр, точек, дефисов и подчёркиваний")
+			}
 			next.CPU, next.MiB, next.DiskMiB, next.Code, next.Hosting, next.GPU = s.CPU, s.MiB, s.DiskMiB, s.Code, s.Hosting, s.GPU
-			next.Machine = strings.TrimSpace(s.Machine)
+			next.Machine, next.Labels = strings.TrimSpace(s.Machine), s.Labels
 		case "reload-profiles":
 			next = old
 			next.Rev, next.Updated = old.Rev+1, now.Unix()
@@ -226,6 +232,9 @@ func (q *queue) action(a request, now time.Time) (any, error) {
 			if j.State == "pending" {
 				return nil, bad("Сначала отмените задачу")
 			}
+			if q.scheduled(j.ID) {
+				return nil, bad("Задача служит образцом расписания; сначала удалите расписание")
+			}
 			db.Jobs = slices.Delete(db.Jobs, i, i+1)
 		default:
 			return nil, bad("Неизвестное действие")
@@ -258,7 +267,7 @@ func (q *queue) removeUnusedModule(module string) {
 func (q *queue) purge() (any, error) {
 	finished := map[string]bool{}
 	for _, j := range q.Jobs {
-		if j.Parent == "" && j.State != "pending" {
+		if j.Parent == "" && j.State != "pending" && !q.scheduled(j.ID) {
 			finished[j.ID] = true
 		}
 	}
@@ -306,7 +315,7 @@ func (q *queue) find(id string) (Job, bool) {
 	return Job{}, false
 }
 
-var mimes = map[string]string{"/": "text/html; charset=utf-8", "/app.js": "text/javascript; charset=utf-8", "/style.css": "text/css; charset=utf-8", "/latin.woff2": "font/woff2", "/cyrillic.woff2": "font/woff2", "/art.js": "text/javascript; charset=utf-8", "/favicon.svg": "image/svg+xml", "/theme.js": "text/javascript; charset=utf-8", "/hosting.js": "text/javascript; charset=utf-8", "/users.js": "text/javascript; charset=utf-8", "/storage.js": "text/javascript; charset=utf-8"}
+var mimes = map[string]string{"/": "text/html; charset=utf-8", "/app.js": "text/javascript; charset=utf-8", "/style.css": "text/css; charset=utf-8", "/latin.woff2": "font/woff2", "/cyrillic.woff2": "font/woff2", "/art.js": "text/javascript; charset=utf-8", "/favicon.svg": "image/svg+xml", "/theme.js": "text/javascript; charset=utf-8", "/hosting.js": "text/javascript; charset=utf-8", "/users.js": "text/javascript; charset=utf-8", "/storage.js": "text/javascript; charset=utf-8", "/newtask.js": "text/javascript; charset=utf-8"}
 
 func (q *queue) api(admin, worker string) http.Handler {
 	isAdmin := func(r *http.Request) bool {
@@ -330,6 +339,11 @@ func (q *queue) api(admin, worker string) http.Handler {
 		if strings.HasPrefix(r.URL.Path, "/hosting/") {
 			w.Header().Set("Cache-Control", "no-store")
 			q.hostingAPI(w, r, admin, worker)
+			return
+		}
+		if strings.HasPrefix(r.URL.Path, "/ga4gh/tes/v1/") {
+			w.Header().Set("Cache-Control", "no-store")
+			q.tesAPI(w, r, admin)
 			return
 		}
 		if strings.HasPrefix(r.URL.Path, "/storage/") && r.URL.Path != "/storage/blob" {
@@ -473,12 +487,16 @@ func (q *queue) api(admin, worker string) http.Handler {
 			q.expire(now)
 			a.Owner = ""
 			var e error
+			var who *Tenant
 			if user != "" {
-				if t := tenant(); t == nil {
+				if who = tenant(); who == nil {
 					e = bad("Учётная запись не найдена")
 				} else {
-					e = q.checkTask(t, &a, now)
+					e = q.checkTask(who, &a, now)
 				}
+			}
+			if e == nil {
+				e = q.checkExtras(&a.Task, who)
 			}
 			var out any
 			if e == nil {
@@ -611,6 +629,8 @@ func (q *queue) api(admin, worker string) http.Handler {
 					out, err = q.action(a, now)
 				case a.Action == "purge":
 					out, err = q.purgeOwned(t.ID)
+				case strings.HasPrefix(a.Action, "schedule"):
+					out, err = q.scheduleAction(a, t, now)
 				case a.Action != "detail" && a.Action != "cancel" && a.Action != "priority" && a.Action != "repeat" && a.Action != "delete":
 					err = bad("Только для администратора")
 				case !q.owns(t, a.ID):

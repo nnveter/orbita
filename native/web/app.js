@@ -2,7 +2,7 @@
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => '&#' + c.charCodeAt(0) + ';');
 const states = { running: 'Выполняется', pending: 'В очереди', done: 'Готово', failed: 'Ошибка', cancelled: 'Отменена' };
-const kinds = { pi: 'Расчёт π', wasm: 'WebAssembly', local: 'Профиль', program: 'Собственный код', grep: 'Поиск текста' };
+const kinds = { pi: 'Расчёт π', wasm: 'WebAssembly', local: 'Профиль', program: 'Собственный код', grep: 'Поиск текста', image: 'Образ контейнера' };
 const merges = { pi: 'сумма вкладов π', json: 'массив JSON', sum: 'сумма чисел', lines: 'по строкам' };
 const audits = {
   submit: 'Новая задача',
@@ -53,7 +53,7 @@ const ago = (t) => {
 };
 const stamp = (t) => (t ? new Date(t * 1000).toLocaleString('ru-RU', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', second: '2-digit' }) : '—');
 const jobName = (j) => j.Name || kinds[j.Kind] || j.ID;
-const kindIcon = (j) => (j.GPU ? 'gpu' : j.Kind === 'program' ? 'upload' : j.Kind === 'grep' ? 'search' : j.Kind || 'pi');
+const kindIcon = (j) => (j.GPU ? 'gpu' : j.Kind === 'program' ? 'upload' : j.Kind === 'grep' ? 'search' : j.Kind === 'image' ? 'docker' : j.Kind || 'pi');
 // Duration text. Running tasks tick every second through data-since.
 function elapsed(j) {
   if (j.State === 'running' && j.Started) return `<span data-since="${j.Started}">${span(now() / 1000 - j.Started)}</span>`;
@@ -735,6 +735,7 @@ function renderNodes() {
     <span>Собственный код <b>${n.Code ? 'разрешён' : 'запрещён'}</b></span>
     <span>Агент <b>${esc(n.Version || 'до 1.3')}</b>${n.Version !== data.Version ? ' <span class="warnTag">обновите</span>' : ''}</span>
     <span>Компьютер <b>${esc(machineText(n))}</b></span>
+    ${n.Labels?.length ? `<span>Метки <b>${esc(n.Labels.join(', '))}</b></span>` : ''}
   </div></div>
   <div class="ops">
     <button data-do="${n.Paused ? 'resume' : 'pause'}" data-name="${esc(n.Name)}" data-focus="p-${esc(n.Name)}" title="${n.Paused ? 'Снова выдавать задачи этому устройству' : 'Не выдавать новые задачи, текущие доработают'}">${icon(n.Paused ? 'play' : 'pause', 16)}${n.Paused ? 'Возобновить' : 'Пауза'}</button>
@@ -821,9 +822,9 @@ function why(j) {
     return r('Подходящие устройства заняты. Задача будет запущена после освобождения ресурсов.', 'Ждёт свободных ресурсов');
   return r('Задача будет передана при следующем обращении устройства к Main.', 'Ожидает запуска');
 }
-const groupNeed = (j) => (j.Plan ? { ...j, CPU: 1, MiB: j.Plan.PartMiB } : j);
+const groupNeed = (j) => (j.Plan ? { ...j, CPU: j.Plan.PartCPU || 1, MiB: j.Plan.PartMiB } : j);
 const reason = (j) => why(j).text;
-const jobStamp = (j) => j && [j.State, j.Completed, j.Running, j.Worker, j.Attempts, j.Priority, j.Finished].join(':');
+const jobStamp = (j) => j && [j.State, j.Completed, j.Running, j.Worker, j.Attempts, j.Priority, j.Finished].join(':') + ':' + JSON.stringify((data.Schedules || []).filter((x) => x.Job === j.ID));
 let detailBusy = false;
 async function openJob(id, keep = false) {
   const summary = data.Jobs.find((j) => j.ID === id);
@@ -856,7 +857,14 @@ async function openJob(id, keep = false) {
     const facts = [
       ['Тип', esc(j.Profile ? `Профиль ${j.Profile}` : kinds[j.Kind])],
       j.Kind === 'program' ? ['Код', `<code>${esc(j.File)}</code>${j.Command ? `, команда <code>${esc(j.Command)}</code>` : ''}`] : null,
-      ['Ресурсы', `${j.CPU} CPU, ${mib(j.MiB)}${j.GPU ? ', GPU' : ''}${j.Plan ? `, по ${mib(j.Plan.PartMiB)} на часть` : ''}`],
+      j.Kind === 'image' ? ['Образ', `<code>${esc(j.Image)}</code>${j.Args?.length ? `, команда <code>${esc(j.Args.join(' '))}</code>` : ''}`] : null,
+      j.Kind === 'grep' ? ['Поиск', `«${esc(j.Pattern)}», ${j.Count === 'matches' ? 'все вхождения' : 'строки с текстом'}`] : null,
+      j.Dataset ? ['Файл', esc(data.Storage?.Files?.find((x) => x.ID === j.Dataset)?.Name || j.Dataset)] : null,
+      j.After?.length ? ['После', j.After.map((id) => `<button class="link" data-open="${id}">${esc(jobName(data.Jobs.find((x) => x.ID === id) || { ID: id }))}</button>`).join(', ') + (j.InputFrom ? ', получает её результат' : '')] : null,
+      j.Labels?.length ? ['Метки устройств', esc(j.Labels.join(', '))] : null,
+      j.Env && Object.keys(j.Env).length ? ['Переменные', `<code>${esc(Object.keys(j.Env).join(', '))}</code>`] : null,
+      j.Notify ? ['Уведомление', `<code>${esc(j.Notify)}</code>${j.Notified ? ', отправлено' : ''}`] : null,
+      ['Ресурсы', j.Plan ? `на запуск ${j.Plan.PartCPU || 1} CPU и ${mib(j.Plan.PartMiB)}, одновременно до ${Math.min(Math.floor(j.CPU / (j.Plan.PartCPU || 1)), Math.floor(j.MiB / j.Plan.PartMiB))}${j.GPU ? ', GPU' : ''}` : `${j.CPU} CPU, ${mib(j.MiB)}${j.GPU ? ', GPU' : ''}`],
       j.Plan && j.Plan.Merge ? ['Объединение', merges[j.Plan.Merge]] : null,
       ['Тайм-аут', span(j.Timeout || 300) + (j.Plan ? ' на часть' : '')],
       ['Повторы', j.Retries ? `до ${j.Retries}${j.Attempts ? `, использовано ${j.Attempts}` : ''}` : 'нет'],
@@ -872,6 +880,17 @@ async function openJob(id, keep = false) {
       ['ID', `<code>${j.ID}</code>`],
     ].filter(Boolean);
     html += `<dl class="facts">${facts.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('')}</dl>`;
+    const scheds = (data.Schedules || []).filter((x) => x.Job === j.ID);
+    html += `<h3>Расписание</h3>${
+      scheds.length
+        ? scheds
+            .map(
+              (x) =>
+                `<div class="sched"><code>${esc(x.Cron)}</code><span class="muted">${x.Paused ? 'приостановлено' : `следующий запуск ${stamp(x.Next)}`}${x.Runs ? `, запусков ${x.Runs}` : ''}</span>${x.Error ? `<span class="badText">${esc(x.Error)}</span>` : ''}<span class="row" style="margin:0"><button class="ghost" data-sched="${x.Paused ? 'schedule-resume' : 'schedule-pause'}" data-sid="${x.ID}">${x.Paused ? 'Возобновить' : 'Приостановить'}</button><button class="ghost danger" data-sched="schedule-delete" data-sid="${x.ID}">Удалить</button></span></div>`,
+            )
+            .join('')
+        : `<form id="schedForm" class="addline"><input id="schedCron" placeholder="Формат cron, например 0 3 * * * — каждый день в 3:00" autocomplete="off" spellcheck="false" aria-label="Расписание"><button>Повторять</button></form>`
+    }`;
     if (state === 'pending') html += `<p class="fit wait">${esc(reason(j.Plan ? { ...j, CPU: 1, MiB: j.Plan.PartMiB } : j))}</p>`;
     if (j.LastError && active) html += `<h3>Последняя ошибка, задача повторяется</h3><pre class="bad">${esc(j.LastError)}</pre>`;
     if (j.Input) html += `<h3>Входные данные</h3><pre>${esc(j.Input.slice(0, 20000))}</pre>`;
@@ -886,7 +905,18 @@ async function openJob(id, keep = false) {
       html += `<h3>Результат</h3><pre id="output">${esc(out.slice(0, 200000)) || 'Пустой вывод'}</pre>${out.length > 200000 ? '<p class="hint">Показана начальная часть результата. Полный результат доступен для скачивания.</p>' : ''}
 <div class="row"><button data-download="${j.ID}">${icon('download', 16)}Скачать</button><button data-copy="output">${icon('copy', 16)}Скопировать</button></div>`;
     html += `<div class="actions">${active ? `<button class="danger" data-do="cancel" data-job="${j.ID}">${icon('stop', 16)}Отменить</button>` : `<button class="danger" data-do="delete" data-job="${j.ID}">${icon('trash', 16)}Удалить</button>`}<button class="primary" data-do="repeat" data-job="${j.ID}">${icon('repeat', 16)}Повторить</button></div>`;
-    sheet(jobName(j), html, { type: 'job', id, stamp: jobStamp(s), priority: j.Priority || 0, live: streaming && state === 'running' });
+    sheet(jobName(j), html, { type: 'job', id, stamp: jobStamp(s) + ':' + JSON.stringify(data.Schedules?.filter((x) => x.Job === j.ID) || []), priority: j.Priority || 0, live: streaming && state === 'running' });
+    const sf = $('schedForm');
+    if (sf)
+      sf.onsubmit = async (e) => {
+        e.preventDefault();
+        try {
+          await act('schedule', { ID: j.ID, Cron: $('schedCron').value.trim() });
+          toast('Расписание создано');
+        } catch (err) {
+          fail(err);
+        }
+      };
     if (keep) $('sheet').scrollTop = scroll;
     if (streaming && follow && $('output')) $('output').scrollTop = $('output').scrollHeight;
   } finally {
@@ -961,6 +991,7 @@ function agentSettings(name) {
 <label>Диск, ГиБ${n.CapacityDiskMiB ? ', до ' + Math.floor(n.CapacityDiskMiB / 1024) : ''}<input id="aDisk" type="number" min="0" step="1" ${n.CapacityDiskMiB ? `max="${Math.floor(n.CapacityDiskMiB / 1024)}"` : 'disabled'} value="${s.DiskMiB ? Math.round(s.DiskMiB / 1024) : ''}" placeholder="${Math.round((n.DiskMiB || 0) / 1024)}"></label></div>
 <div class="cols">${sw('aCode', 'Собственный код', n.CanCode, s.Code, 'агент запущен без -allow-code')}${sw('aHosting', 'Хостинг', n.CanHosting, s.Hosting, 'агент запущен без -allow-hosting')}${sw('aGPU', 'Видеокарта', !!n.GPUName, s.GPU, 'видеокарта не включена при запуске')}</div>
 <p class="hint">Включение собственного кода и хостинга возможно только в пределах разрешений, заданных владельцем устройства при запуске агента. При отключении хостинга копии сервисов переносятся на другие устройства.</p>
+<label>Метки устройства<input id="aLabels" value="${esc((s.Labels || []).join(', '))}" placeholder="Например: ssd, fast-net; задачи с метками выполняются только на устройствах с ними" autocomplete="off"></label>
 <label>Физический компьютер<input id="aMachine" maxlength="64" value="${esc(s.Machine || '')}" placeholder="${esc(machineText(n))}"></label>
 <p class="hint">Агенты одного компьютера определяются автоматически по идентификатору оборудования. Если автоматическое определение невозможно, например для агента в Docker Desktop, укажите одинаковое название у всех агентов этого компьютера: копии данных хранилища не размещаются на одном компьютере дважды.</p>
 <div class="actions"><button type="button" data-agent-action="reload-profiles">${icon('repeat', 16)}Перечитать профили</button><button type="button" data-agent-action="configure-reset">Как при запуске</button><button class="primary">Применить</button></div></form>`,
@@ -982,6 +1013,7 @@ function agentSettings(name) {
         Hosting: $('aHosting').value,
         GPU: $('aGPU').value,
         Machine: $('aMachine').value.trim(),
+        Labels: $('aLabels').value.split(',').map((x) => x.trim()).filter(Boolean),
       });
     } catch (err) {
       fail(err);
@@ -1004,241 +1036,6 @@ async function base64(file) {
   for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
   return btoa(bin);
 }
-function createJob(target = '', dataset = '') {
-  if (role === 'tenant' && !can('compute')) return;
-  const profiles = [...new Set(data.Nodes.flatMap((n) => n.Profiles || []))].sort();
-  const quota = role === 'tenant' ? data.Account?.Quota : null;
-  sheet(
-    'Новая задача',
-    `<form id="jobForm" class="grid">
-<div class="segmented" role="radiogroup" aria-label="Тип">
-  <label title="Проверочный расчёт числа π"><input type="radio" name="kind" value="pi" ${dataset ? '' : 'checked'}>${icon('pi', 16)}Тест</label>
-  <label title="Подсчёт строк, содержащих заданный текст, без собственного кода"><input type="radio" name="kind" value="grep" ${dataset ? 'checked' : ''}>${icon('search', 16)}Поиск</label>
-  <label title="Загрузить программу, скрипт или zip-архив проекта"><input type="radio" name="kind" value="program">${icon('upload', 16)}Собственный код</label>
-  <label title="Программа, заранее установленная на устройстве"><input type="radio" name="kind" value="local">${icon('local', 16)}Профиль</label>
-  <label title="Модуль WebAssembly, работает на любом агенте"><input type="radio" name="kind" value="wasm">${icon('wasm', 16)}WASM</label>
-</div>
-<p class="hint" id="kindHint"></p>
-<label>Название<input id="fName" maxlength="120" placeholder="Например, обработка выборки"></label>
-<div id="piFields"><label>Число шагов<input id="fSteps" type="number" value="10000000" min="2" max="10000000000"></label></div>
-<div id="programFields" hidden style="display:grid;gap:16px"><label>Файл программы или zip с проектом, до 32 МиБ<input id="fCode" type="file"></label>
-<label>Команда запуска<input id="fCommand" placeholder="Например: python main.py" autocomplete="off" spellcheck="false"></label>
-<p class="hint">Для одного файла .py, .exe, .sh, .bat или .js команду можно не указывать. Команда выполняется в папке проекта. Программа получает строку входа в stdin и пишет ответ в stdout. Номер части лежит в CLUSTER_PART, временная папка — в CLUSTER_TMP. Запускается только на устройствах, где разрешён загружаемый код.</p></div>
-<div id="localFields" hidden><label>Профиль программы<input id="fProfile" list="profileList" autocomplete="off" placeholder="${esc(profiles[0] || 'stats')}"></label><datalist id="profileList">${profiles.map((p) => `<option value="${esc(p)}">`).join('')}</datalist></div>
-<label class="check" id="gpuRow" hidden><input type="checkbox" id="fGPU">Нужна видеокарта NVIDIA</label>
-<div id="wasmFields" hidden><label>Модуль WASI, до 8 МиБ<input id="fWasm" type="file" accept=".wasm"></label></div>
-<div id="grepFields" hidden class="cols"><label>Искомый текст<input id="fPattern" maxlength="1024" placeholder="Например: /me" autocomplete="off" spellcheck="false"></label><label>Считать<select id="fCount" style="width:100%"><option value="lines">Строки, содержащие текст</option><option value="matches">Все вхождения</option></select></label></div>
-<div id="inputFields" hidden style="display:grid;gap:12px">
-<div class="segmented" role="radiogroup" aria-label="Источник данных"><label><input type="radio" name="src" value="text" ${dataset ? '' : 'checked'}>Текст</label><label><input type="radio" name="src" value="file" ${dataset ? 'checked' : ''}>Файл из хранилища</label></div>
-<label id="textRow">Входные данные, stdin<textarea id="fInput" rows="4" placeholder="Текст или JSON. Для распределения: одна строка — одна часть."></textarea></label>
-<div id="fileRow" hidden><label>Файл<select id="fDataset" style="width:100%">${(data.Storage?.Files || []).map((x) => `<option value="${x.ID}" ${x.ID === dataset ? 'selected' : ''}>${esc(x.Name)}, ${gib(x.Size / 1048576)}, ${count(x.Chunks, 'кусок', 'куска', 'кусков')}</option>`).join('') || '<option value="">Хранилище пусто</option>'}</select></label>
-<p class="hint">Каждый кусок файла обрабатывается отдельной частью, по возможности на устройстве, где этот кусок хранится. Программа получает кусок в stdin; кусок всегда заканчивается на границе строки.</p></div>
-</div>
-<label>Выполнение<select id="fMode" style="width:100%">
-  <option value="auto">Автоматически</option>
-  <option value="single">Целиком на одном устройстве</option>
-  <option value="distributed">Распределённо, общий результат</option>
-  <option value="parallel" id="parallelOpt">Отдельной задачей на каждую строку</option>
-</select></label>
-<p class="hint" id="fHint"></p>
-<div id="groupFields" hidden class="cols"><label>Памяти на часть, МиБ<input id="fPart" type="number" min="128" value="256"></label><label id="partsRow">Число частей<input id="fParts" type="number" min="2" max="512" placeholder="Авто"></label><label id="mergeRow">Объединение<select id="fMerge" style="width:100%"><option value="json">Массив JSON</option><option value="lines">По строкам</option><option value="sum">Сумма чисел</option></select></label></div>
-<div class="cols"><label><span id="cpuLbl">CPU</span><input id="fCPU" type="number" min="1" max="4096" value="1" required></label><label><span id="memLbl">Память, МиБ</span><input id="fMem" type="number" min="128" value="512" required></label><label><span id="toLbl">Тайм-аут, с</span><input id="fTimeout" type="number" min="1" max="86400" value="300" required></label></div>
-<label>Устройство<select id="fTarget" style="width:100%"><option value="">Любое подходящее</option>${data.Nodes.map((n) => `<option value="${esc(n.Name)}">${esc(n.Name)}, свободно ${n.Free.CPU} CPU и ${mib(n.Free.MiB)}${n.Paused ? ', пауза' : ''}</option>`).join('')}</select></label>
-<details class="more"><summary>Диск, повторы и приоритет</summary><div class="cols"><label>Диск на запуск или часть, ГиБ<input id="fDisk" type="number" min="0" step="0.5" value="0"></label><label>Повторов при ошибке<input id="fRetries" type="number" min="0" max="10" value="0"></label><label>Приоритет, от −10 до 10<input id="fPriority" type="number" min="-10" max="10" value="0"></label></div><p class="hint">Диск — место для данных одного запуска. Main отправит задачу только на устройство, где оно есть. Для распределённой задачи место нужно каждой части.</p><p class="hint">Повтор запускается на другом устройстве, если оно есть. Задачи с большим приоритетом получают ресурсы первыми.</p></details>
-<p id="fFit" class="fit" role="status"></p>
-<div class="actions"><button type="button" class="close-form">Отмена</button><button class="primary">Поставить в очередь</button></div>
-</form>`,
-    { type: 'new' },
-  );
-  const f = $('jobForm');
-  if (quota) {
-    // Kinds and devices the user's limits allow.
-    if (!quota.Programs) for (const v of ['program', 'wasm']) f.querySelector(`input[name=kind][value=${v}]`).closest('label').hidden = true;
-    if (!quota.GPU) $('gpuRow').style.display = 'none'; // stays unchecked
-    f.insertAdjacentHTML('afterbegin', `<p class="hint">Задача выполняется в пределах лимитов учётной записи: ${lim(quota.CPU)} CPU и ${lim(quota.MiB, mib)} на все задачи и проекты одновременно, ${lim(quota.CPUHours)} CPU-часов за 24 часа.</p>`);
-  }
-  const kind = () => f.kind.value;
-  const fromFile = () => kind() !== 'pi' && f.src.value === 'file';
-  const chosen = () => (data.Storage?.Files || []).find((x) => x.ID === $('fDataset').value);
-  const group = () => {
-    const m = $('fMode').value;
-    return fromFile() || m === 'distributed' || (m === 'auto' && kind() !== 'pi' && lines().length > 1);
-  };
-  const lines = () => $('fInput').value.split(/\r?\n/).filter((s) => s.trim());
-  let retriesTouched = false,
-    budgetTouched = false,
-    mergeTouched = false;
-  $('fMerge').oninput = () => (mergeTouched = true);
-  $('fRetries').oninput = () => (retriesTouched = true);
-  $('fCPU').addEventListener('input', () => (budgetTouched = true));
-  $('fMem').addEventListener('input', () => (budgetTouched = true));
-  function sync() {
-    const k = kind(),
-      m = $('fMode').value,
-      pi = k === 'pi';
-    $('piFields').hidden = !pi;
-    $('localFields').hidden = k !== 'local';
-    $('programFields').hidden = k !== 'program';
-    $('gpuRow').hidden = k !== 'local' && k !== 'program';
-    $('wasmFields').hidden = k !== 'wasm';
-    $('grepFields').hidden = k !== 'grep';
-    const file = !pi && f.src.value === 'file';
-    $('textRow').hidden = file;
-    $('fileRow').hidden = !file;
-    $('fMode').closest('label').hidden = file;
-    if (k === 'grep' && !mergeTouched) $('fMerge').value = 'sum';
-    $('kindHint').textContent = {
-      pi: 'Проверочный расчёт числа π, позволяющий убедиться в распределении задач по устройствам.',
-      program: 'Собственная программа: exe-файл, скрипт или zip-архив проекта. Каждая строка входных данных может обрабатываться отдельной частью на разных устройствах.',
-      local: 'Программа, заранее описанная владельцем устройства в файле profiles.json.',
-      wasm: 'Модуль WebAssembly (WASI), выполняемый в изолированной среде на любом агенте.',
-      grep: 'Встроенная операция: подсчёт строк или вхождений заданного текста. Собственный код не требуется; результаты частей суммируются.',
-    }[k];
-    $('inputFields').hidden = pi;
-    $('parallelOpt').disabled = pi;
-    if (pi && m === 'parallel') $('fMode').value = 'auto';
-    const g = group() || (pi && m === 'distributed');
-    $('groupFields').hidden = !g;
-    $('partsRow').hidden = !pi;
-    $('mergeRow').hidden = pi;
-    $('fCPU').disabled = k === 'wasm' && !g;
-    if ($('fCPU').disabled) $('fCPU').value = 1;
-    $('cpuLbl').textContent = g ? 'CPU на всю группу' : 'CPU';
-    $('memLbl').textContent = g ? 'Памяти на группу, МиБ' : 'Память, МиБ';
-    $('toLbl').textContent = g ? 'Тайм-аут части, с' : 'Тайм-аут, с';
-    if (!retriesTouched) $('fRetries').value = g ? 2 : 0;
-    // For a group the CPU field is a budget; default to enough slots for all parts.
-    if (!budgetTouched && g && k !== 'pi') {
-      const per = +$('fPart').value || 256;
-      const free = data.Nodes.filter((n) => !n.Paused && (k !== 'program' || n.Code)).reduce((s, n) => s + n.Free.CPU, 0);
-      const cpu = Math.max(2, Math.min(fromFile() ? chosen()?.Chunks || 2 : lines().length, free || 2, 512));
-      $('fCPU').value = cpu;
-      $('fMem').value = cpu * per;
-    }
-    $('fHint').textContent = fromFile()
-      ? 'Части обрабатываются параллельно, результаты объединяются выбранным способом. Каждая часть использует 1 CPU.'
-      : m === 'parallel'
-        ? 'Каждая непустая строка образует отдельную задачу с собственным результатом.'
-        : g
-          ? pi
-            ? 'Main разделит интервал на части и суммирует их вклады. Каждая часть использует 1 CPU.'
-            : 'Каждая строка обрабатывается отдельно, результаты объединяются в исходном порядке. Каждая часть использует 1 CPU.'
-          : m === 'auto'
-            ? pi
-              ? 'Если задача не помещается на одном устройстве, Main разделит её автоматически (при запросе от 2 CPU и 256 МиБ).'
-              : 'Несколько строк входных данных будут распределены по устройствам.'
-            : 'Задача целиком выполняется на одном устройстве.';
-    fit();
-  }
-  function fit() {
-    const t = { Kind: kind(), CPU: +$('fCPU').value, MiB: +$('fMem').value, Profile: $('fProfile').value.trim(), GPU: !$('gpuRow').hidden && $('fGPU').checked, Target: $('fTarget').value, DiskMiB: Math.round((+$('fDisk').value || 0) * 1024) };
-    const nodes = data.Nodes.filter(
-      (n) =>
-        !n.Paused &&
-        (!t.Target || n.Name === t.Target) &&
-        (!t.GPU || n.GPUFree) &&
-        (t.Kind !== 'local' || n.Profiles?.includes(t.Profile)) &&
-        (t.Kind !== 'program' || n.Code) &&
-        (!t.DiskMiB || diskFree(n) >= t.DiskMiB),
-    );
-    const g = !$('groupFields').hidden;
-    const per = +$('fPart').value || 256;
-    const size = t.Kind === 'pi' ? +$('fParts').value || Math.min(512, Math.max(2, 2 * Math.min(t.CPU, Math.floor(t.MiB / per)))) : fromFile() ? chosen()?.Chunks || 0 : lines().length;
-    const slots = Math.min(size, t.CPU, Math.floor(t.MiB / per), nodes.reduce((s, n) => s + Math.min(32, n.Free.CPU, Math.floor(n.Free.MiB / per), t.GPU ? 1 : Infinity), 0));
-    let ok = true,
-      text;
-    if (t.Kind === 'local' && !t.Profile) [ok, text] = [false, 'Укажите профиль программы.'];
-    else if (t.Kind === 'program' && !data.Nodes.some((n) => n.Code))
-      [ok, text] = [false, 'Ни одно устройство не допускает выполнение загружаемого кода. При подключении устройства отметьте соответствующий параметр или запустите агент с флагом -allow-code.'];
-    else if (fromFile() && !chosen()) [ok, text] = [false, 'Выберите файл из хранилища или загрузите его на вкладке «Хранилище».'];
-    else if (g && !fromFile() && (size < 2 || size > 512)) [ok, text] = [false, 'Нужно от 2 до 512 частей.'];
-    else if (g && !slots) [ok, text] = [false, 'В настоящее время нет ресурсов даже для одной части. Группа будет ожидать в очереди.'];
-    else if (g) text = `${count(size, 'часть', 'части', 'частей')}, одновременно до ${slots}.`;
-    else if (!nodes.some((n) => t.CPU <= n.Free.CPU && t.MiB <= n.Free.MiB)) [ok, text] = [false, reason(t) + ' Задача будет ожидать в очереди.'];
-    else text = 'Задача может быть запущена немедленно.';
-    $('fFit').className = 'fit' + (ok ? '' : ' wait');
-    $('fFit').textContent = text;
-  }
-  sheetState.update = fit;
-  f.oninput = (e) => (e.target.name === 'kind' || e.target.name === 'src' || e.target.id === 'fDataset' || e.target.id === 'fMode' || e.target.id === 'fInput' ? sync() : fit());
-  f.querySelector('.close-form').onclick = () => closeLayer($('sheet'));
-  $('fTarget').value = target;
-  sync();
-  $('fName').focus();
-  f.onsubmit = async (e) => {
-    e.preventDefault();
-    const btn = f.querySelector('button.primary');
-    btn.disabled = true;
-    try {
-      const k = kind(),
-        g = !$('groupFields').hidden;
-      const t = {
-        Mode: $('fMode').value,
-        Kind: k,
-        CPU: +$('fCPU').value,
-        MiB: +$('fMem').value,
-        Target: $('fTarget').value,
-        Timeout: +$('fTimeout').value,
-        Name: $('fName').value.trim(),
-        Steps: +$('fSteps').value || 0,
-        Retries: +$('fRetries').value || 0,
-        DiskMiB: Math.round((+$('fDisk').value || 0) * 1024),
-        Priority: +$('fPriority').value || 0,
-        PartMiB: g ? +$('fPart').value : 0,
-        Parts: g && k === 'pi' ? +$('fParts').value || 0 : 0,
-        Merge: g && k !== 'pi' ? $('fMerge').value : '',
-      };
-      if (k === 'wasm') {
-        const file = $('fWasm').files[0];
-        if (!file || file.size > 8 << 20) throw Error('Выберите модуль .wasm до 8 МиБ');
-        t.Binary = await base64(file);
-        t.Name ||= file.name;
-      }
-      if (k === 'program') {
-        const file = $('fCode').files[0];
-        if (!file || file.size > 32 << 20) throw Error('Выберите программу или zip-архив до 32 МиБ');
-        t.Binary = await base64(file);
-        t.File = file.name;
-        t.Command = $('fCommand').value.trim();
-        t.GPU = $('fGPU').checked;
-        t.Name ||= file.name;
-      }
-      if (k === 'local') {
-        t.Profile = $('fProfile').value.trim();
-        if (!t.Profile) throw Error('Укажите профиль программы');
-        t.GPU = $('fGPU').checked;
-        t.Name ||= t.Profile;
-      }
-      if (k === 'grep') {
-        t.Pattern = $('fPattern').value;
-        if (!t.Pattern) throw Error('Укажите искомый текст');
-        t.Count = $('fCount').value;
-        t.Name ||= 'Поиск «' + t.Pattern + '»';
-      }
-      if (fromFile()) {
-        const file = chosen();
-        if (!file) throw Error('Выберите файл из хранилища');
-        Object.assign(t, { Dataset: file.ID, Mode: 'distributed', Merge: $('fMerge').value });
-        t.Name ||= file.Name;
-      } else if (k !== 'pi') {
-        const rows = lines();
-        if (g || t.Mode === 'parallel') {
-          if (rows.length < 2) throw Error('Требуется не менее двух непустых строк');
-          t.Batch = rows;
-        } else t.Input = $('fInput').value;
-      }
-      const job = await api('submit', t);
-      closeLayer($('sheet'));
-      toast(job.Plan ? `Задача поставлена, ${count(job.Plan.Parts, 'часть', 'части', 'частей')}` : t.Batch ? `Поставлено задач: ${t.Batch.length}` : 'Задача поставлена в очередь');
-      if (view !== 'home') go('jobs');
-    } catch (err) {
-      fail(err);
-    } finally {
-      btn.disabled = false;
-    }
-  };
-}
-
 /* Pairing a device: issue a key and hand out ready-to-run commands */
 function pair() {
   modal(
@@ -1489,6 +1286,11 @@ document.addEventListener('click', async (e) => {
       return render();
     }
     if (d.create !== undefined) return createJob(d.create || '');
+    if (d.sched) {
+      if (d.sched === 'schedule-delete' && !(await ask('Удалить расписание?', 'Задача больше не будет повторяться. Уже выполненные запуски сохранятся.', 'Удалить'))) return;
+      await act(d.sched, { ID: d.sid });
+      return toast({ 'schedule-pause': 'Расписание приостановлено', 'schedule-resume': 'Расписание возобновлено', 'schedule-delete': 'Расписание удалено' }[d.sched]);
+    }
     if (d.pair !== undefined) return pair();
     if (d.history) {
       closeLayer($('sheet'));

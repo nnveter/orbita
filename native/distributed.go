@@ -21,7 +21,10 @@ const maxParts = 512
 type Plan struct {
 	Mode           string
 	Parts, PartMiB int
-	Merge          string
+	// PartCPU is the CPU of one part (1 by default); the group's CPU and
+	// memory bound how many parts run at once.
+	PartCPU int `json:",omitempty"`
+	Merge   string
 }
 type Progress struct {
 	Completed, Running int
@@ -72,6 +75,12 @@ func (q *queue) submitGroup(a request, now time.Time) (Job, error) {
 	if p.PartMiB < 128 || p.PartMiB > t.MiB {
 		return Job{}, bad("Память на часть должна составлять от 128 МиБ до общего лимита памяти")
 	}
+	if p.PartCPU == 0 || t.Kind == "pi" || t.Kind == "wasm" {
+		p.PartCPU = 1
+	}
+	if p.PartCPU < 1 || p.PartCPU > t.CPU {
+		return Job{}, bad("CPU на часть — от 1 до общего лимита CPU")
+	}
 	if !t.Resources.valid() || len(t.Name) > 160 || t.Timeout < 1 || t.Timeout > 86400 {
 		return Job{}, bad("Проверьте параметры задачи")
 	}
@@ -86,8 +95,8 @@ func (q *queue) submitGroup(a request, now time.Time) (Job, error) {
 		if f == nil {
 			return Job{}, bad("Файл хранилища не найден")
 		}
-		if t.Kind != "local" && t.Kind != "wasm" && t.Kind != "program" && t.Kind != "grep" {
-			return Job{}, bad("Файл обрабатывают программы, профили, модули WebAssembly и поиск текста")
+		if t.Kind != "local" && t.Kind != "wasm" && t.Kind != "program" && t.Kind != "grep" && t.Kind != "image" {
+			return Job{}, bad("Файл обрабатывают программы, образы контейнеров, профили, модули WebAssembly и поиск текста")
 		}
 		chunks = f.Chunks
 		inputs = make([]string, len(chunks))
@@ -113,7 +122,7 @@ func (q *queue) submitGroup(a request, now time.Time) (Job, error) {
 			inputs[i] = fmt.Sprintf("%d %d %d", t.Steps, lo, hi)
 		}
 	} else {
-		if t.Kind != "local" && t.Kind != "wasm" && t.Kind != "program" && t.Kind != "grep" {
+		if t.Kind != "local" && t.Kind != "wasm" && t.Kind != "program" && t.Kind != "grep" && t.Kind != "image" {
 			return Job{}, bad("Тип задачи не поддерживает распределение")
 		}
 		if p.Merge == "" && t.Kind == "grep" {
@@ -148,7 +157,7 @@ func (q *queue) submitGroup(a request, now time.Time) (Job, error) {
 	db := q.database
 	db.Jobs = append(slices.Clone(db.Jobs), root)
 	part := t
-	part.Resources = Resources{1, p.PartMiB}
+	part.Resources = Resources{p.PartCPU, p.PartMiB}
 	if t.Kind == "pi" {
 		part.Kind = "wasm"
 		part.Module = digest(piKernel)
@@ -370,6 +379,9 @@ func (q *queue) changeGroup(root Job, a request, now time.Time) (any, error) {
 		}
 		cancelParts(db.Jobs, root.ID, now)
 	case "delete":
+		if q.scheduled(root.ID) {
+			return nil, bad("Задача служит образцом расписания; сначала удалите расписание")
+		}
 		if root.State == "pending" {
 			return nil, bad("Сначала отмените задачу")
 		}

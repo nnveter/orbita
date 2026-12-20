@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"runtime/debug"
+	"strings"
 	"time"
 )
 
@@ -111,6 +112,9 @@ func main() {
 				q.autoscale(now)
 				q.placeServices(now)
 				q.reconcileBuilds()
+				q.failBrokenDeps(now)
+				q.runSchedules(now)
+				q.sendNotifications()
 				q.pruneDeployments()
 				q.pruneLiveLogs(now)
 				q.Unlock()
@@ -154,7 +158,7 @@ func main() {
 	var name, target, profiles, profile, wasm, program, command, input, title string
 	var plan Plan
 	var gpu, allowCode, allowHosting, allowDocker, storage bool
-	var hostListen, hostPublic, hwid string
+	var hostListen, hostPublic, hwid, labels string
 	var timeout, retries, priority int
 	var wait time.Duration
 	var id string
@@ -170,6 +174,7 @@ func main() {
 		f.BoolVar(&allowCode, "allow-code", false, "run programs uploaded by the administrator (trusted clusters only)")
 		f.BoolVar(&allowHosting, "allow-hosting", false, "run long-lived services (web apps, sites) assigned by Main")
 		f.BoolVar(&storage, "storage", true, "keep chunks of files from the cluster storage in the work folder")
+		f.StringVar(&labels, "labels", "", "comma-separated labels of this device for task constraints, e.g. ssd,fast-net")
 		f.StringVar(&hwid, "hwid", "", "identity of the physical computer (default: detected); agents with the same one never keep the same data twice")
 		f.BoolVar(&allowDocker, "allow-docker", false, "build and run container projects with Docker (root-equivalent access)")
 		f.StringVar(&hostListen, "host-listen", "", "optional address for direct access from Main, e.g. :8790")
@@ -246,6 +251,14 @@ func main() {
 			log.Print("uploaded programs are allowed on this device (-allow-code)")
 		}
 		n.HWIDs = hardwareIDs(hwid)
+		for _, l := range strings.Split(labels, ",") {
+			if l = strings.TrimSpace(l); l != "" {
+				n.Labels = append(n.Labels, l)
+			}
+		}
+		if !validLabels(n.Labels) {
+			log.Fatal("labels: up to 16 of letters, digits, dots, dashes and underscores")
+		}
 		programs, err := configure(&n, profiles, gpu)
 		if err != nil {
 			log.Fatal(err)

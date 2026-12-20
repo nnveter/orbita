@@ -97,7 +97,7 @@ func execute(parent context.Context, j Job, programs map[string]Program, base, k
 	// Programs of whole tasks stream their output, so the panel shows it
 	// while they run. Parts of distributed tasks report only results.
 	var sink io.Writer = output
-	if j.Parent == "" && (j.Kind == "local" || j.Kind == "wasm" || j.Kind == "program") {
+	if j.Parent == "" && (j.Kind == "local" || j.Kind == "wasm" || j.Kind == "program" || j.Kind == "image") {
 		live := newLogStream(base, key, node, "job="+j.ID+"&kind=run")
 		defer live.Close()
 		sink = io.MultiWriter(output, live)
@@ -106,6 +106,12 @@ func execute(parent context.Context, j Job, programs map[string]Program, base, k
 	case "pi", "":
 		r.Pi = integrate(ctx, j.Task)
 		fmt.Fprintf(output, "%.15f", r.Pi)
+	case "image":
+		if !node.Code {
+			err = errors.New("агент не выполняет загружаемый код; требуется запуск с флагом -allow-code")
+			return
+		}
+		err = runImage(ctx, j, stdin, sink, node)
 	case "grep":
 		var n int64
 		if n, err = search(ctx, stdin, j.Pattern, j.Count == "matches"); err == nil {

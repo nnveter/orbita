@@ -117,7 +117,7 @@ func (a *request) readSubmit(q *queue, r *http.Request) error {
 	}
 	if mr != nil {
 		part, err := mr.NextPart()
-		if err != nil || part.FormName() != "input" || a.Input != "" || len(a.Batch) > 0 || a.Kind != "local" && a.Kind != "wasm" && a.Kind != "program" {
+		if err != nil || part.FormName() != "input" || a.Input != "" || len(a.Batch) > 0 || !takesInput(a.Kind) {
 			return bad("Ожидается один файл входных данных")
 		}
 		if a.Mode == "parallel" || a.Mode == "distributed" || a.Split {
@@ -133,7 +133,7 @@ func (a *request) readSubmit(q *queue, r *http.Request) error {
 		}
 		return nil
 	}
-	if a.Kind != "local" && a.Kind != "wasm" && a.Kind != "program" {
+	if !takesInput(a.Kind) {
 		if a.Input != "" || len(a.Batch) > 0 {
 			return bad("Расчёт числа π не принимает входных данных")
 		}
@@ -162,15 +162,33 @@ func (q *queue) serveInput(w http.ResponseWriter, r *http.Request, p Poll, key s
 	id := r.URL.Query().Get("id")
 	var f *os.File
 	// Called with q locked. Release before streaming the body.
+	var from string
 	if n := q.nodes[p.Session]; n.Name == p.Name && n.Key == key && q.leases[id].Owner == p.Session {
 		for _, j := range q.Jobs {
 			if j.ID == id && j.Stream != nil && j.State == "pending" {
 				f, _ = os.Open(q.inputPath(j.Stream))
 				break
 			}
+			if j.ID == id && j.InputFrom != "" && j.State == "pending" {
+				if d, ok := q.find(j.InputFrom); ok {
+					from = q.output(d)
+					if from == "" && d.Pi != 0 {
+						from = fmt.Sprintf("%.15f", d.Pi)
+					}
+					f = nil
+				}
+				id = "" // marks the result as found
+				break
+			}
 		}
 	}
 	q.Unlock()
+	if id == "" {
+		w.Header().Set("Content-Type", "application/octet-stream")
+		w.Header().Set("Content-Length", fmt.Sprint(len(from)))
+		io.WriteString(w, from)
+		return
+	}
 	if f == nil {
 		http.Error(w, "Нет активного задания", http.StatusForbidden)
 		return
@@ -217,7 +235,7 @@ func openInput(ctx context.Context, base, key string, n Node, j Job) (io.ReadClo
 		}
 		return resp.Body, nil
 	}
-	if j.Stream == nil {
+	if j.Stream == nil && j.InputFrom == "" {
 		return io.NopCloser(strings.NewReader(j.Input)), nil
 	}
 	b, err := json.Marshal(Poll{Node: n})
@@ -234,7 +252,7 @@ func openInput(ctx context.Context, base, key string, n Node, j Job) (io.ReadClo
 	if err != nil {
 		return nil, err
 	}
-	if resp.StatusCode != 200 || resp.ContentLength >= 0 && resp.ContentLength != j.Stream.Bytes {
+	if resp.StatusCode != 200 || j.Stream != nil && resp.ContentLength >= 0 && resp.ContentLength != j.Stream.Bytes {
 		resp.Body.Close()
 		return nil, fmt.Errorf("входные данные недоступны: %s", resp.Status)
 	}
@@ -281,4 +299,9 @@ func submitFile(base, key string, payload any, path string, out any) error {
 		return fmt.Errorf("submit: %s %s", resp.Status, msg)
 	}
 	return json.NewDecoder(resp.Body).Decode(out)
+}
+
+// takesInput reports kinds that read data from stdin.
+func takesInput(kind string) bool {
+	return kind == "local" || kind == "wasm" || kind == "program" || kind == "grep" || kind == "image"
 }

@@ -260,6 +260,9 @@ func baseEnv(j Job) []string {
 	env := []string{"PATH=" + os.Getenv("PATH"), "PYTHONIOENCODING=utf-8", "PYTHONUNBUFFERED=1",
 		"OMP_NUM_THREADS=" + fmt.Sprint(j.CPU), "OPENBLAS_NUM_THREADS=" + fmt.Sprint(j.CPU), "MKL_NUM_THREADS=" + fmt.Sprint(j.CPU),
 		"CLUSTER_CPU=" + fmt.Sprint(j.CPU), "CLUSTER_MEMORY_MIB=" + fmt.Sprint(j.MiB)}
+	for k, v := range j.Env {
+		env = append(env, k+"="+v)
+	}
 	if runtime.GOOS == "windows" {
 		for _, k := range []string{"SystemRoot", "SystemDrive", "PATHEXT", "COMSPEC", "USERPROFILE", "LOCALAPPDATA", "APPDATA", "NUMBER_OF_PROCESSORS"} {
 			if v := os.Getenv(k); v != "" {

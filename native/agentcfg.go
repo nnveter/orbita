@@ -21,6 +21,8 @@ type AgentSettings struct {
 	// Machine groups agents that run on one physical computer when their
 	// hardware IDs differ, e.g. an agent in Docker Desktop and one on Windows.
 	Machine string `json:",omitempty"`
+	// Labels set in the panel, added to the agent's own -labels.
+	Labels []string `json:",omitempty"`
 }
 
 // applyLimits is off in tests, which must not limit their own process.

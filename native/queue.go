@@ -75,6 +75,31 @@ type Task struct {
 	// containing the pattern, or all its occurrences.
 	Pattern string `json:",omitempty"`
 	Count   string `json:",omitempty"`
+	// Image runs an OCI container image ("image" tasks) with Args; Files
+	// are placed into the container, Workdir is its working folder.
+	Image   string     `json:",omitempty"`
+	Args    []string   `json:",omitempty"`
+	Files   []TaskFile `json:",omitempty"`
+	Workdir string     `json:",omitempty"`
+	// Env adds environment variables to programs and containers.
+	Env map[string]string `json:",omitempty"`
+	// After lists tasks that must finish successfully first.
+	After []string `json:",omitempty"`
+	// Notify receives a CloudEvents notification when the task ends.
+	Notify string `json:",omitempty"`
+	// Labels: the task runs only on devices with all of them.
+	Labels []string `json:",omitempty"`
+	// InputFrom feeds the result of a finished task as input (a reduce
+	// step after a distributed map).
+	InputFrom string `json:",omitempty"`
+}
+
+// TaskFile is a file placed into a container: inline content or a URL the
+// agent downloads.
+type TaskFile struct {
+	Path    string
+	Content string `json:",omitempty"`
+	URL     string `json:",omitempty"`
 }
 
 // relPath reports whether p is a safe relative folder inside a project.
@@ -112,6 +137,22 @@ func (t Task) valid() bool {
 	case "build":
 		return len(t.Module) == 64 && safeName.MatchString(t.Module) && len(t.Command) <= 4096 && !strings.ContainsRune(t.Command, 0) &&
 			relPath(t.Root) && relPath(t.ArtifactDir) && len(t.Deploy) <= 64 && len(t.BuildEnv) <= 64
+	case "image":
+		if !imageRef.MatchString(t.Image) || len(t.Args) > 256 || len(t.Files) > 32 || len(t.Workdir) > 256 || t.Workdir != "" && !strings.HasPrefix(t.Workdir, "/") {
+			return false
+		}
+		size := 0
+		for _, a := range t.Args {
+			size += len(a)
+		}
+		for _, f := range t.Files {
+			size += len(f.Content)
+			if !strings.HasPrefix(f.Path, "/") || len(f.Path) > 256 || strings.Contains(f.Path, "..") || strings.ContainsAny(f.Path, ":,\x00") ||
+				(f.Content == "") == (f.URL == "") || f.URL != "" && !strings.HasPrefix(f.URL, "https://") && !strings.HasPrefix(f.URL, "http://") {
+				return false
+			}
+		}
+		return size <= 1<<20 && t.Module == ""
 	case "grep":
 		return len(t.Pattern) >= 1 && len(t.Pattern) <= 1024 && !strings.ContainsAny(t.Pattern, "\n\r") && (t.Count == "" || t.Count == "lines" || t.Count == "matches") && !t.GPU && t.Module == "" &&
 			(t.Blob == "" || blobName.MatchString(t.Blob))
@@ -144,6 +185,8 @@ type Job struct {
 	Avoid     []string `json:",omitempty"`
 	LastError string   `json:",omitempty"`
 	Stored    bool     `json:",omitempty"`
+	// Notified: the CloudEvents notification was sent.
+	Notified bool `json:",omitempty"`
 }
 
 // root groups the parts of one distributed task for fair sharing.
@@ -163,6 +206,8 @@ type Node struct {
 	// HWIDs are hashes of the computer's identifiers: copies of data never
 	// share one physical computer.
 	HWIDs []string `json:",omitempty"`
+	// Labels describe the device for task constraints, e.g. ssd or fast-net.
+	Labels []string `json:",omitempty"`
 	Resources
 	Name, OS, Session string
 	Profiles          []string
@@ -220,6 +265,8 @@ type database struct {
 	Deployments []Deployment `json:",omitempty"`
 	Domains     []Domain     `json:",omitempty"`
 	Settings    Settings     `json:",omitzero"`
+	// Schedules repeat tasks by cron expressions.
+	Schedules []Schedule `json:",omitempty"`
 	// Storage: chunks by digest and the files made of them.
 	Blobs map[string]Blob `json:",omitempty"`
 	Files []StoredFile    `json:",omitempty"`
@@ -462,6 +509,7 @@ func (q *queue) settle(db *database, i int, r Result, worker string, now time.Ti
 // eligible reports whether node n could ever run j, ignoring current load.
 func (q *queue) eligible(j Job, n Node) bool {
 	return !q.Paused[n.Name] && (j.Stream == nil || n.InputStream) && (j.Blob == "" || n.ReadsBlobs) && (j.Target == "" || j.Target == n.Name) &&
+		(j.Kind != "image" || n.Code && slices.Contains(n.Builders, "image")) && (j.InputFrom == "" || n.ReadsBlobs) && q.hasLabels(j, n) &&
 		j.Resources.fits(n.Resources) && j.DiskMiB <= n.DiskMiB && (!j.GPU || n.GPU != "") && (j.Kind != "local" || slices.Contains(n.Profiles, j.Profile)) && (j.Kind != "program" && j.Kind != "build" || n.Code) &&
 		(j.OS == "" || j.OS == n.OS) && (!j.Shared || q.Shared[n.Name])
 }
@@ -539,7 +587,7 @@ func (q *queue) poll(p Poll, now time.Time, key string) ([]Job, error) {
 	limits := map[string]*limit{}
 	for _, j := range q.Jobs {
 		if j.Plan != nil && j.State == "pending" {
-			limits[j.ID] = &limit{left: min(j.CPU, j.MiB/j.Plan.PartMiB), busy: map[string]bool{}}
+			limits[j.ID] = &limit{left: min(j.CPU/max(1, j.Plan.PartCPU), j.MiB/j.Plan.PartMiB), busy: map[string]bool{}}
 		}
 	}
 	for _, part := range q.Jobs {
@@ -629,7 +677,7 @@ func (q *queue) poll(p Poll, now time.Time, key string) ([]Job, error) {
 	if !q.Paused[p.Name] {
 		var candidates []int
 		for i, j := range q.Jobs {
-			if j.Plan == nil && j.State == "pending" && q.leases[j.ID].Owner == "" && q.eligible(j, p.Node) {
+			if j.Plan == nil && j.State == "pending" && q.leases[j.ID].Owner == "" && q.eligible(j, p.Node) && q.depsState(j) == "done" {
 				candidates = append(candidates, i)
 			}
 		}
@@ -786,7 +834,8 @@ type nodeStatus struct {
 	// Shared devices run tasks and projects of invited users.
 	Shared bool `json:",omitempty"`
 	// Machine is the physical computer the device belongs to.
-	Machine string `json:",omitempty"`
+	Machine string   `json:",omitempty"`
+	Labels  []string `json:",omitempty"`
 }
 type summary struct {
 	Progress
@@ -801,7 +850,7 @@ func (q *queue) status() any {
 		n := &nodeStatus{Name: p.Name, OS: p.OS, GPU: p.GPU, Version: p.Version, Profiles: p.Profiles, Total: p.Resources, Free: p.Resources,
 			UsedCPU: p.UsedCPU, UsedMiB: p.UsedMiB, Seen: p.Seen.Unix(), Paused: q.Paused[p.Name], GPUFree: p.GPU != "", InputStream: p.InputStream, Code: p.Code, Hosting: p.Hosting,
 			DiskMiB: p.DiskMiB, FreeDiskMiB: p.FreeDiskMiB, DiskHeld: q.reservedDisk(session),
-			Capacity: p.Capacity, CapacityDiskMiB: p.CapacityDiskMiB, ConfigRev: p.ConfigRev, CanCode: p.CanCode, CanHosting: p.CanHosting, GPUName: p.GPUName, Builders: p.Builders, Shared: q.Shared[p.Name], Machine: q.machineOf(p.Name)}
+			Capacity: p.Capacity, CapacityDiskMiB: p.CapacityDiskMiB, ConfigRev: p.ConfigRev, CanCode: p.CanCode, CanHosting: p.CanHosting, GPUName: p.GPUName, Builders: p.Builders, Shared: q.Shared[p.Name], Machine: q.machineOf(p.Name), Labels: q.labelsOf(p.Node)}
 		nodes[session] = n
 		list = append(list, n)
 	}
@@ -869,7 +918,7 @@ func (q *queue) status() any {
 	}
 	sort.Strings(keys)
 	return map[string]any{"Nodes": list, "Jobs": jobs, "Keys": keys, "Version": version, "Now": time.Now().UnixMilli(), "Since": q.started.Unix(), "History": q.history, "Hosting": q.hostingView(nil),
-		"Agents": q.Agents, "MainDisk": mainDisk(q.file), "InDocker": inDocker, "Storage": q.storageView(nil)}
+		"Agents": q.Agents, "MainDisk": mainDisk(q.file), "InDocker": inDocker, "Storage": q.storageView(nil), "Schedules": q.Schedules}
 }
 
 // inDocker tells the panel whether Main itself runs in a container, which
