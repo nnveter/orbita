@@ -155,7 +155,7 @@ func TestDistributedStorage(t *testing.T) {
 	if err := call(s.URL, "storage/delete", "admin", map[string]string{"ID": f.ID}, &ok); err != nil {
 		t.Fatal(err)
 	}
-	q.repairStorage(time.Now().Add(time.Hour))
+	q.repairStorage(time.Now()) // at once, without the grace period of uploads
 	if entries, _ := os.ReadDir(dirA); len(entries) != 0 {
 		t.Fatal("chunks of a deleted file stay on a device", len(entries))
 	}
@@ -226,5 +226,47 @@ func TestSearchCountsLinesAndMatches(t *testing.T) {
 	}
 	if n, _ := search(context.Background(), strings.NewReader(in), "/me", true); n != 4 {
 		t.Fatal("matches", n)
+	}
+}
+
+// Agents on one computer never keep two copies of a chunk; fewer copies
+// wanted are trimmed.
+func TestCopiesGoToDifferentComputers(t *testing.T) {
+	q, _ := newQueue(t)
+	s := httptest.NewServer(q.api("admin", "worker"))
+	defer s.Close()
+	a, b, c := storageNode("a"), storageNode("b"), storageNode("c")
+	a.HWIDs, b.HWIDs, c.HWIDs = []string{"pc1"}, []string{"pc1", "vm1"}, []string{"pc2"}
+	stop := keepOnline(t, s.URL, a, b, c)
+	defer close(stop)
+	for _, n := range []Node{a, b, c} {
+		st := startStorage(s.URL, "worker", n, t.TempDir())
+		defer st.stop()
+	}
+	waitStores(t, q, "a", "b", "c")
+	req, _ := http.NewRequest("POST", s.URL+"/storage/upload?name=x.txt&replicas=3", strings.NewReader("line\n"))
+	req.Header.Set("Authorization", "Bearer admin")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil || resp.StatusCode != 200 {
+		t.Fatal(err, resp.Status)
+	}
+	resp.Body.Close()
+	q.Lock()
+	f := q.Files[0]
+	h := q.Blobs[f.Chunks[0]].Holders
+	m := q.machines()
+	q.Unlock()
+	if len(h) != 2 || m[h[0]] == m[h[1]] || !slices.Contains(h, "c") {
+		t.Fatal("three copies wanted, but only two computers exist: one copy each", h, m)
+	}
+	var ok bool
+	if err := call(s.URL, "storage/update", "admin", map[string]any{"ID": f.ID, "Name": "renamed.txt", "Replicas": 1}, &ok); err != nil {
+		t.Fatal(err)
+	}
+	q.repairStorage(time.Now())
+	q.Lock()
+	defer q.Unlock()
+	if n := len(q.Blobs[f.Chunks[0]].Holders); n != 1 || q.Files[0].Name != "renamed.txt" {
+		t.Fatal("settings of a stored file", n, q.Files[0].Name)
 	}
 }

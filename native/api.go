@@ -122,7 +122,7 @@ func (q *queue) action(a request, now time.Time) (any, error) {
 			db.Agents = map[string]AgentSettings{}
 		}
 		old := db.Agents[a.Name]
-		next := AgentSettings{Rev: old.Rev + 1, Updated: now.Unix(), Profiles: old.Profiles}
+		next := AgentSettings{Rev: old.Rev + 1, Updated: now.Unix(), Profiles: old.Profiles, Machine: old.Machine}
 		switch a.Action {
 		case "configure":
 			s := a.Agent
@@ -134,7 +134,11 @@ func (q *queue) action(a request, now time.Time) (any, error) {
 					return nil, bad("Переключатели: on, off или пусто")
 				}
 			}
+			if len(s.Machine) > 64 || strings.ContainsAny(s.Machine, "<>\"'&\x00\n\r") {
+				return nil, bad("Название компьютера — до 64 символов")
+			}
 			next.CPU, next.MiB, next.DiskMiB, next.Code, next.Hosting, next.GPU = s.CPU, s.MiB, s.DiskMiB, s.Code, s.Hosting, s.GPU
+			next.Machine = strings.TrimSpace(s.Machine)
 		case "reload-profiles":
 			next = old
 			next.Rev, next.Updated = old.Rev+1, now.Unix()

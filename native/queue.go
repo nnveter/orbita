@@ -160,6 +160,9 @@ type Node struct {
 	// read chunks as input.
 	Storage    bool `json:",omitempty"`
 	ReadsBlobs bool `json:",omitempty"`
+	// HWIDs are hashes of the computer's identifiers: copies of data never
+	// share one physical computer.
+	HWIDs []string `json:",omitempty"`
 	Resources
 	Name, OS, Session string
 	Profiles          []string
@@ -256,12 +259,14 @@ type queue struct {
 	traffic   map[string]*serviceTraffic
 	stores    map[string]chan net.Conn // idle storage connections per agent
 	uploading map[string]int           // chunks of uploads in progress
-	mainIPs   []string                 // IPv4 addresses of the public host of Main
-	lastHit   map[string]time.Time     // last request per service, for sleeping
-	artifacts map[string]artifactRef
-	gh        *github
-	seal      *sealer
-	domain    string // optional wildcard domain for services
+	// lastMachine remembers the computer of devices seen since Main started.
+	lastMachine map[string]string
+	mainIPs     []string             // IPv4 addresses of the public host of Main
+	lastHit     map[string]time.Time // last request per service, for sleeping
+	artifacts   map[string]artifactRef
+	gh          *github
+	seal        *sealer
+	domain      string // optional wildcard domain for services
 }
 
 func digest(b []byte) string { return fmt.Sprintf("%x", sha256.Sum256(b)) }
@@ -780,6 +785,8 @@ type nodeStatus struct {
 	Builders                     []string
 	// Shared devices run tasks and projects of invited users.
 	Shared bool `json:",omitempty"`
+	// Machine is the physical computer the device belongs to.
+	Machine string `json:",omitempty"`
 }
 type summary struct {
 	Progress
@@ -794,7 +801,7 @@ func (q *queue) status() any {
 		n := &nodeStatus{Name: p.Name, OS: p.OS, GPU: p.GPU, Version: p.Version, Profiles: p.Profiles, Total: p.Resources, Free: p.Resources,
 			UsedCPU: p.UsedCPU, UsedMiB: p.UsedMiB, Seen: p.Seen.Unix(), Paused: q.Paused[p.Name], GPUFree: p.GPU != "", InputStream: p.InputStream, Code: p.Code, Hosting: p.Hosting,
 			DiskMiB: p.DiskMiB, FreeDiskMiB: p.FreeDiskMiB, DiskHeld: q.reservedDisk(session),
-			Capacity: p.Capacity, CapacityDiskMiB: p.CapacityDiskMiB, ConfigRev: p.ConfigRev, CanCode: p.CanCode, CanHosting: p.CanHosting, GPUName: p.GPUName, Builders: p.Builders, Shared: q.Shared[p.Name]}
+			Capacity: p.Capacity, CapacityDiskMiB: p.CapacityDiskMiB, ConfigRev: p.ConfigRev, CanCode: p.CanCode, CanHosting: p.CanHosting, GPUName: p.GPUName, Builders: p.Builders, Shared: q.Shared[p.Name], Machine: q.machineOf(p.Name)}
 		nodes[session] = n
 		list = append(list, n)
 	}

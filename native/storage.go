@@ -45,6 +45,7 @@ const (
 	mainHolder      = "@main" // Main holds a chunk only until a device takes it
 	defaultReplicas = 2
 	minChunkMiB     = 64
+	maxCopies       = 10
 	storeIdle       = 2 // idle connections an agent keeps for storage
 )
 
@@ -55,6 +56,9 @@ type Blob struct {
 	Size    int64
 	Holders []string `json:",omitempty"`
 	Created int64
+	// Freed marks chunks of a deleted file: they go without the grace
+	// period that protects chunks of uploads in progress.
+	Freed bool `json:",omitempty"`
 }
 
 // StoredFile is a file in storage: its chunks in order.
@@ -197,25 +201,62 @@ func writeFrame(w io.Writer, b []byte) error {
 
 // holder is a device chosen to keep a chunk.
 type holder struct {
-	session, name string
-	free          int
+	session, name, machine string
+	free                   int
+}
+
+// machineOf names the physical computer of a device: the administrator's
+// label, else the hardware ID the agent reports, else the device itself.
+// Called with q locked.
+func (q *queue) machineOf(name string) string {
+	if m, ok := q.machines()[name]; ok {
+		if q.lastMachine == nil {
+			q.lastMachine = map[string]string{}
+		}
+		q.lastMachine[name] = m
+		return m
+	}
+	if m := q.lastMachine[name]; m != "" {
+		return m // offline now: remember where it was
+	}
+	if m := q.Agents[name].Machine; m != "" {
+		return "label:" + m
+	}
+	return "device:" + name
 }
 
 // storageHolders lists devices that may keep chunks of an owner, most free
-// space first. Called with q locked.
+// space first, at most one per physical computer and none on a computer of
+// exclude. Called with q locked.
 func (q *queue) storageHolders(owner string, needMiB int, exclude []string) []holder {
+	used := map[string]bool{}
+	for _, n := range exclude {
+		if n != mainHolder {
+			used[q.machineOf(n)] = true
+		}
+	}
 	var out []holder
 	for session, p := range q.nodes {
 		if !p.Storage || q.Paused[p.Name] || slices.Contains(exclude, p.Name) || owner != "" && !q.Shared[p.Name] {
 			continue
 		}
 		free := min(p.DiskMiB-q.reservedDisk(session), p.FreeDiskMiB-1024)
-		if free >= needMiB {
-			out = append(out, holder{session, p.Name, free})
+		if m := q.machineOf(p.Name); free >= needMiB && !used[m] {
+			out = append(out, holder{session, p.Name, m, free})
 		}
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].free > out[j].free })
-	return out
+	sort.Slice(out, func(i, j int) bool {
+		return out[i].free > out[j].free || out[i].free == out[j].free && out[i].name < out[j].name
+	})
+	// One device per computer: the one with the most room.
+	seen := map[string]bool{}
+	return slices.DeleteFunc(out, func(h holder) bool {
+		if seen[h.machine] {
+			return true
+		}
+		seen[h.machine] = true
+		return false
+	})
 }
 
 func (q *queue) mainBlob(digest string) string {
@@ -451,6 +492,7 @@ func (q *queue) upload(ctx context.Context, body io.Reader, f StoredFile, chunk 
 				b.Holders = append(b.Holders, n)
 			}
 		}
+		b.Freed = false // in use again
 		db.Blobs[digest] = b
 		err := q.save(db)
 		q.Unlock()
@@ -693,18 +735,28 @@ func (q *queue) repairStorage(now time.Time) {
 	for d, b := range q.Blobs {
 		need, used := refs[d]
 		if !used {
-			if q.uploading[d] == 0 && now.Unix()-b.Created > 600 {
+			if q.uploading[d] == 0 && (b.Freed || now.Unix()-b.Created > 600) {
 				jobs = append(jobs, job{digest: d, drop: b.Holders, forget: true})
 			}
 			continue
 		}
 		var live, onMain int
+		machines := map[string]bool{}
+		var twins []string // a second copy on a computer that already has one
 		for _, h := range b.Holders {
 			if h == mainHolder {
 				onMain = 1
 			} else if online[h] {
-				live++
+				if m := q.machineOf(h); machines[m] {
+					twins = append(twins, h)
+				} else {
+					machines[m] = true
+					live++
+				}
 			}
+		}
+		if len(twins) > 0 {
+			jobs = append(jobs, job{digest: d, drop: twins})
 		}
 		// Main never keeps a chunk that a device keeps.
 		if onMain == 1 && live > 0 {
@@ -714,8 +766,20 @@ func (q *queue) repairStorage(now time.Time) {
 		case live < need.replicas && live+onMain > 0:
 			jobs = append(jobs, job{digest: d, owner: need.owner, copy: true})
 		case live > need.replicas:
-			// A device came back: drop the extra copy from the fullest one.
-			jobs = append(jobs, job{digest: d, drop: []string{b.Holders[len(b.Holders)-1]}})
+			// Fewer copies wanted, or a device came back: drop the extras.
+			var extra []string
+			kept := 0
+			for _, h := range b.Holders {
+				if h == mainHolder || !online[h] || slices.Contains(twins, h) {
+					continue
+				}
+				if kept < need.replicas {
+					kept++
+				} else {
+					extra = append(extra, h)
+				}
+			}
+			jobs = append(jobs, job{digest: d, drop: extra})
 		}
 	}
 	q.Unlock()
@@ -863,10 +927,22 @@ func (q *queue) storageView(owner *string) map[string]any {
 	out := map[string]any{"Files": files}
 	if owner == nil {
 		stored := q.storedBy()
+		files := map[string]int{}
+		for _, f := range q.Files {
+			on := map[string]bool{}
+			for _, c := range f.Chunks {
+				for _, h := range q.Blobs[c].Holders {
+					on[h] = true
+				}
+			}
+			for h := range on {
+				files[h]++
+			}
+		}
 		devices := []map[string]any{}
 		for _, p := range q.nodes {
 			if p.Storage {
-				devices = append(devices, map[string]any{"Name": p.Name, "StoredMiB": stored[p.Name], "DiskMiB": p.DiskMiB, "Shared": q.Shared[p.Name]})
+				devices = append(devices, map[string]any{"Name": p.Name, "StoredMiB": stored[p.Name], "DiskMiB": p.DiskMiB, "Shared": q.Shared[p.Name], "Files": files[p.Name], "Machine": q.machineOf(p.Name)})
 			}
 		}
 		sort.Slice(devices, func(i, j int) bool { return devices[i]["Name"].(string) < devices[j]["Name"].(string) })
@@ -920,6 +996,76 @@ func (q *queue) storageAPI(w http.ResponseWriter, r *http.Request, admin string)
 		out := q.storageView(owner)
 		q.Unlock()
 		writeReply(w, out, nil)
+	case "file":
+		var a struct{ ID string }
+		if readJSON(r, &a) != nil {
+			http.Error(w, "Некорректный запрос", 400)
+			return
+		}
+		q.Lock()
+		out, err := q.fileDetail(a.ID, owner)
+		q.Unlock()
+		writeReply(w, out, err)
+	case "preview":
+		var a struct{ ID string }
+		if readJSON(r, &a) != nil {
+			http.Error(w, "Некорректный запрос", 400)
+			return
+		}
+		q.Lock()
+		f := q.storedFile(a.ID)
+		first := ""
+		if f != nil && (owner == nil || f.Owner == *owner) && len(f.Chunks) > 0 {
+			first = f.Chunks[0]
+		}
+		q.Unlock()
+		if first == "" {
+			writeReply(w, nil, bad("Файл не найден"))
+			return
+		}
+		rd, _, err := q.openBlob(first, "", 0, 64<<10)
+		if err != nil {
+			writeReply(w, nil, bad(err.Error()))
+			return
+		}
+		data, _ := io.ReadAll(rd)
+		rd.Close()
+		writeReply(w, map[string]any{"Text": strings.ToValidUTF8(string(data), "�"), "Binary": looksBinary(data)}, nil)
+	case "update":
+		var a struct {
+			ID, Name string
+			Replicas int
+		}
+		if readJSON(r, &a) != nil {
+			http.Error(w, "Некорректный запрос", 400)
+			return
+		}
+		a.Name = strings.TrimSpace(a.Name)
+		if a.Name == "" || len(a.Name) > 200 || strings.ContainsAny(a.Name, "\x00\n\r/\\") || a.Replicas < 1 || a.Replicas > maxCopies {
+			writeReply(w, nil, bad(fmt.Sprintf("Имя до 200 символов без косой черты, копий от 1 до %d", maxCopies)))
+			return
+		}
+		q.Lock()
+		f := q.storedFile(a.ID)
+		if f == nil || owner != nil && f.Owner != *owner {
+			q.Unlock()
+			writeReply(w, nil, bad("Файл не найден"))
+			return
+		}
+		db := q.database
+		db.Files = slices.Clone(q.Files)
+		for i := range db.Files {
+			if db.Files[i].ID == a.ID {
+				db.Files[i].Name, db.Files[i].Replicas = a.Name, a.Replicas
+			}
+		}
+		err := q.save(db)
+		q.Unlock()
+		if err == nil {
+			q.record(r, "storage-update", a.ID, a.Name, fmt.Sprintf("копий %d", a.Replicas))
+			q.kickStorage()
+		}
+		writeReply(w, true, err)
 	case "delete", "link":
 		var a struct{ ID string }
 		if readJSON(r, &a) != nil {
@@ -947,6 +1093,14 @@ func (q *queue) storageAPI(w http.ResponseWriter, r *http.Request, admin string)
 		}
 		db := q.database
 		db.Files = slices.DeleteFunc(slices.Clone(q.Files), func(x StoredFile) bool { return x.ID == a.ID })
+		// Chunks no other file uses are deleted from devices at once.
+		db.Blobs = maps.Clone(q.Blobs)
+		for _, c := range f.Chunks {
+			if b, ok := db.Blobs[c]; ok && !slices.ContainsFunc(db.Files, func(x StoredFile) bool { return slices.Contains(x.Chunks, c) }) {
+				b.Freed = true
+				db.Blobs[c] = b
+			}
+		}
 		err := q.save(db)
 		q.Unlock()
 		if err == nil {
@@ -979,8 +1133,8 @@ func (q *queue) receiveUpload(w http.ResponseWriter, r *http.Request, owner *str
 		replicas = defaultReplicas
 	}
 	chunkMiB, _ := strconv.Atoi(query.Get("chunk"))
-	if replicas < 1 || replicas > 3 || chunkMiB < 0 || chunkMiB > 4096 {
-		writeReply(w, nil, bad("Копий от 1 до 3, кусок до 4096 МиБ"))
+	if replicas < 1 || replicas > maxCopies || chunkMiB < 0 || chunkMiB > 4096 {
+		writeReply(w, nil, bad(fmt.Sprintf("Копий от 1 до %d, кусок до 4096 МиБ", maxCopies)))
 		return
 	}
 	limit := int64(1) << 62
@@ -1393,6 +1547,7 @@ func (q *queue) putBlob(r io.Reader, owner string, limit int64) (string, int64, 
 			b.Holders = append(b.Holders, n)
 		}
 	}
+	b.Freed = false
 	db.Blobs[d] = b
 	return d, size, q.save(db)
 }
@@ -1592,4 +1747,80 @@ func (q *queue) storageLoop() {
 		}
 		q.repairStorage(time.Now())
 	}
+}
+
+// looksBinary tells text from binary data for the preview.
+func looksBinary(b []byte) bool {
+	n := min(len(b), 8192)
+	for _, c := range b[:n] {
+		if c == 0 {
+			return true
+		}
+	}
+	return false
+}
+
+type chunkView struct {
+	Index   int
+	Digest  string
+	Size    int64
+	Devices []chunkCopy
+}
+
+type chunkCopy struct {
+	Device, Machine string
+	Online          bool
+}
+
+// fileDetail lists a file's chunks and where their copies lie, with the
+// physical computer of each device. Called with q locked.
+func (q *queue) fileDetail(id string, owner *string) (any, error) {
+	f := q.storedFile(id)
+	if f == nil || owner != nil && f.Owner != *owner {
+		return nil, bad("Файл не найден")
+	}
+	online := map[string]bool{}
+	for _, p := range q.nodes {
+		if p.Storage {
+			online[p.Name] = true
+		}
+	}
+	machines := q.machines()
+	label := map[string]string{}
+	devices := map[string]int{}
+	chunks := make([]chunkView, len(f.Chunks))
+	for i, c := range f.Chunks {
+		v := chunkView{Index: i + 1, Digest: c, Size: f.Sizes[i]}
+		for _, h := range q.Blobs[c].Holders {
+			cp := chunkCopy{Device: h, Online: h == mainHolder || online[h]}
+			if h == mainHolder {
+				cp.Device, cp.Machine = "Main (временно)", "Main"
+			} else {
+				m := machines[h]
+				if m == "" {
+					m = q.machineOf(h)
+				}
+				if label[m] == "" {
+					label[m] = fmt.Sprintf("Компьютер %d", len(label)+1)
+				}
+				cp.Machine = label[m]
+				devices[h]++
+			}
+			v.Devices = append(v.Devices, cp)
+		}
+		chunks[i] = v
+	}
+	var perDevice []map[string]any
+	for name, n := range devices {
+		perDevice = append(perDevice, map[string]any{"Device": name, "Chunks": n, "Online": online[name]})
+	}
+	sort.Slice(perDevice, func(i, j int) bool { return perDevice[i]["Device"].(string) < perDevice[j]["Device"].(string) })
+	view := q.storageView(owner)["Files"].([]fileView)
+	var fv fileView
+	for _, x := range view {
+		if x.ID == id {
+			fv = x
+		}
+	}
+	return map[string]any{"File": fv, "Chunks": chunks, "Devices": perDevice, "MaxCopies": maxCopies}, nil
 }

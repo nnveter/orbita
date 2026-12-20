@@ -426,6 +426,9 @@ func (q *queue) bestHost(s *Service, taken []*replica, now time.Time, skip strin
 			continue
 		}
 		score := q.routeCost(session) + float64(free.MiB-s.MiB)/32
+		if slices.ContainsFunc(taken, func(r *replica) bool { return q.machineOf(q.nodes[r.Session].Name) == q.machineOf(p.Name) }) {
+			score += 1e6 // another computer if there is one
+		}
 		if best == "" || score < bestScore || score == bestScore && session < best {
 			best, bestScore = session, score
 		}

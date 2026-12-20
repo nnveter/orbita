@@ -438,6 +438,14 @@ function render() {
 }
 const rank = (j) => ({ running: 0, pending: 1 })[j.State] ?? 2;
 const ownerName = (id) => data.Hosting?.Tenants?.find((t) => t.ID === id)?.Name || 'пользователь';
+// machineText names a device's physical computer and the agents sharing it.
+function machineText(n) {
+  const label = n.Machine?.startsWith('label:') ? n.Machine.slice(6) : '';
+  const peers = data.Nodes.filter((x) => x.Name !== n.Name && x.Machine && x.Machine === n.Machine).map((x) => x.Name);
+  if (label) return label + (peers.length ? ` (вместе с ${peers.join(', ')})` : '');
+  if (peers.length) return 'общий с ' + peers.join(', ');
+  return n.Machine?.startsWith('hwid:') ? 'отдельный, определён по оборудованию' : 'не определён';
+}
 function chips(c, home) {
   const list = home ? ['running', 'pending', 'failed', 'done'] : ['', 'running', 'pending', 'done', 'failed', 'cancelled'];
   return list
@@ -726,6 +734,7 @@ function renderNodes() {
     <span>Профили <b>${esc((n.Profiles || []).join(', ')) || 'нет'}</b></span>
     <span>Собственный код <b>${n.Code ? 'разрешён' : 'запрещён'}</b></span>
     <span>Агент <b>${esc(n.Version || 'до 1.3')}</b>${n.Version !== data.Version ? ' <span class="warnTag">обновите</span>' : ''}</span>
+    <span>Компьютер <b>${esc(machineText(n))}</b></span>
   </div></div>
   <div class="ops">
     <button data-do="${n.Paused ? 'resume' : 'pause'}" data-name="${esc(n.Name)}" data-focus="p-${esc(n.Name)}" title="${n.Paused ? 'Снова выдавать задачи этому устройству' : 'Не выдавать новые задачи, текущие доработают'}">${icon(n.Paused ? 'play' : 'pause', 16)}${n.Paused ? 'Возобновить' : 'Пауза'}</button>
@@ -952,6 +961,8 @@ function agentSettings(name) {
 <label>Диск, ГиБ${n.CapacityDiskMiB ? ', до ' + Math.floor(n.CapacityDiskMiB / 1024) : ''}<input id="aDisk" type="number" min="0" step="1" ${n.CapacityDiskMiB ? `max="${Math.floor(n.CapacityDiskMiB / 1024)}"` : 'disabled'} value="${s.DiskMiB ? Math.round(s.DiskMiB / 1024) : ''}" placeholder="${Math.round((n.DiskMiB || 0) / 1024)}"></label></div>
 <div class="cols">${sw('aCode', 'Собственный код', n.CanCode, s.Code, 'агент запущен без -allow-code')}${sw('aHosting', 'Хостинг', n.CanHosting, s.Hosting, 'агент запущен без -allow-hosting')}${sw('aGPU', 'Видеокарта', !!n.GPUName, s.GPU, 'видеокарта не включена при запуске')}</div>
 <p class="hint">Включение собственного кода и хостинга возможно только в пределах разрешений, заданных владельцем устройства при запуске агента. При отключении хостинга копии сервисов переносятся на другие устройства.</p>
+<label>Физический компьютер<input id="aMachine" maxlength="64" value="${esc(s.Machine || '')}" placeholder="${esc(machineText(n))}"></label>
+<p class="hint">Агенты одного компьютера определяются автоматически по идентификатору оборудования. Если автоматическое определение невозможно, например для агента в Docker Desktop, укажите одинаковое название у всех агентов этого компьютера: копии данных хранилища не размещаются на одном компьютере дважды.</p>
 <div class="actions"><button type="button" data-agent-action="reload-profiles">${icon('repeat', 16)}Перечитать профили</button><button type="button" data-agent-action="configure-reset">Как при запуске</button><button class="primary">Применить</button></div></form>`,
   );
   const f = $('agentForm');
@@ -970,6 +981,7 @@ function agentSettings(name) {
         Code: $('aCode').value,
         Hosting: $('aHosting').value,
         GPU: $('aGPU').value,
+        Machine: $('aMachine').value.trim(),
       });
     } catch (err) {
       fail(err);
@@ -1329,7 +1341,7 @@ function pairingCommands(o, key) {
   // One line: it pastes the same into PowerShell, cmd and POSIX shells.
   const docker = [
     `docker run -d --name orbita-${o.name.toLowerCase()} --restart unless-stopped${joined ? ' --network container:orbita-main' : local ? ' --add-host=host.docker.internal:host-gateway' : ''}${o.port && !joined ? ` -p ${o.port}:${o.port}` : ''}${limits}${o.gpu ? ' --gpus all' : ''}`,
-    `--read-only --tmpfs /tmp:exec,size=2g -v orbita-${o.name.toLowerCase()}-data:/data --cap-drop=ALL --security-opt=no-new-privileges`,
+    `--read-only --tmpfs /tmp:exec,size=2g -v orbita-${o.name.toLowerCase()}-data:/data -v /etc/machine-id:/etc/host-machine-id:ro --cap-drop=ALL --security-opt=no-new-privileges`,
     `-e CLUSTER_WORKER_TOKEN=${key}`,
     `local/cluster-node:${data.Version || '1.3'} ${args(dockerServer)} -profiles /opt/orbita/docker.json`,
   ].join(' ');

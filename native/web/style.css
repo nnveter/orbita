@@ -2510,3 +2510,39 @@ table.files {
 .accessCard[hidden] {
   display: none !important;
 }
+
+tr[data-fopen] {
+  cursor: pointer;
+  &:hover td {
+    background: color-mix(in srgb, var(--accent) 4%, transparent);
+  }
+}
+.toolbar {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+  & .search {
+    flex: 1;
+    min-width: 200px;
+  }
+}
+pre.preview {
+  max-height: 40vh;
+  min-height: 0;
+}
+.copy {
+  display: inline-block;
+  font-size: 12px;
+  padding: 1px 8px;
+  margin: 2px 4px 2px 0;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--ok, #1a7f4b) 12%, transparent);
+  &.off {
+    background: color-mix(in srgb, var(--bad) 12%, transparent);
+    text-decoration: line-through;
+  }
+}
+table.chunks td {
+  padding: 6px 8px;
+}

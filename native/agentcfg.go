@@ -18,6 +18,9 @@ type AgentSettings struct {
 	Code, Hosting, GPU string `json:",omitempty"` // "", "on" or "off"
 	Profiles           int    `json:",omitempty"` // bump to reload profiles
 	Updated            int64  `json:",omitempty"`
+	// Machine groups agents that run on one physical computer when their
+	// hardware IDs differ, e.g. an agent in Docker Desktop and one on Windows.
+	Machine string `json:",omitempty"`
 }
 
 // applyLimits is off in tests, which must not limit their own process.
