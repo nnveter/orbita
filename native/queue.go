@@ -292,6 +292,8 @@ type loadPoint struct {
 	CPU, MiB         int
 	UsedCPU, UsedMiB float64
 	Running, Pending int
+	// Disk offered to the cluster and taken by tasks, copies and stored data.
+	DiskMiB, UsedDiskMiB int `json:",omitempty"`
 }
 
 const historySize = 240 // 20 minutes at one sample per 5 seconds
@@ -807,11 +809,13 @@ func (q *queue) poll(p Poll, now time.Time, key string) ([]Job, error) {
 func (q *queue) recordLoad(now time.Time) {
 	var s loadPoint
 	s.T = now.Unix()
-	for _, p := range q.nodes {
+	for session, p := range q.nodes {
 		s.CPU += p.CPU
 		s.MiB += p.MiB
 		s.UsedCPU += p.UsedCPU
 		s.UsedMiB += p.UsedMiB
+		s.DiskMiB += p.DiskMiB
+		s.UsedDiskMiB += q.reservedDisk(session)
 	}
 	for _, j := range q.Jobs {
 		if j.State != "pending" || j.Plan != nil {

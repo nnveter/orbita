@@ -500,6 +500,7 @@ let hover = null;
 const series = {
   cpu: { pick: (h) => h.UsedCPU, max: (h) => h.CPU, fmt: (v) => nf(v) + ' CPU' },
   mem: { pick: (h) => h.UsedMiB, max: (h) => h.MiB, fmt: (v) => mib(v) },
+  disk: { pick: (h) => h.UsedDiskMiB || 0, max: (h) => h.DiskMiB || 0, fmt: (v) => gib(v) },
   run: { pick: (h) => h.Running, max: () => 1, fmt: (v) => count(v, 'запуск', 'запуска', 'запусков') + ' в работе' },
 };
 function spark(points, max, key) {
@@ -528,9 +529,23 @@ function kpis(c) {
   const pts = (k) => h.map((x) => ({ v: series[k].pick(x), t: x.T }));
   const peak = (k) => Math.max(0, ...h.map(series[k].max));
   const [mv, mu] = mib(memUsed).split(' ');
+  // Disk: what tasks, project copies and stored chunks take of the space
+  // the devices offer; the volumes' real free space is shown too.
+  const diskTotal = data.Nodes.reduce((s, n) => s + (n.DiskMiB || 0), 0);
+  const diskUsed = data.Nodes.reduce((s, n) => s + (n.DiskHeld || 0), 0);
+  // Agents of one computer share its disks: count each computer once.
+  const perMachine = new Map();
+  for (const n of data.Nodes) perMachine.set(n.Machine || n.Name, Math.max(perMachine.get(n.Machine || n.Name) || 0, n.FreeDiskMiB || 0));
+  const volFree = [...perMachine.values()].reduce((s, v) => s + v, 0);
+  const stored = (data.Storage?.Devices || []).reduce((s, d) => s + (d.StoredMiB || 0), 0);
+  const [dv, du] = gib(diskUsed).split(' ');
+  const diskNote = diskTotal
+    ? `${stored ? `хранилище ${gib(stored)}, ` : ''}свободно на дисках ${gib(volFree)}`
+    : 'Устройства не сообщают сведения о диске';
   return [
     tile('cpu', 'Нагрузка процессоров', nf(t.usedCPU), `из ${nf(t.cpu, 0)} CPU`, t.cpu ? `${pct}%, свободно для задач ${nf(t.freeCPU, 0)} CPU` : 'Нет устройств', spark(pts('cpu'), peak('cpu'), 'cpu')),
     tile('mem', 'Память агентов', mv, `${mu} из ${mib(t.mem)}`, 'Фактическое потребление на устройствах', spark(pts('mem'), peak('mem'), 'mem')),
+    tile('disk', 'Диск', dv, `${du} из ${gib(diskTotal)}`, diskNote, spark(pts('disk'), peak('disk'), 'disk')),
     tile('run', 'Задачи', String(c.running), plural(c.running, 'выполняется', 'выполняются', 'выполняются'), c.pending ? `В очереди ещё ${c.pending}` : 'Очередь пуста', spark(pts('run'), 1, 'run')),
     tile(
       'hour',
