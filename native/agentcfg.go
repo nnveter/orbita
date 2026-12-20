@@ -23,6 +23,8 @@ type AgentSettings struct {
 	Machine string `json:",omitempty"`
 	// Labels set in the panel, added to the agent's own -labels.
 	Labels []string `json:",omitempty"`
+	// Drain: chunks of the storage leave this device before it goes away.
+	Drain bool `json:",omitempty"`
 }
 
 // applyLimits is off in tests, which must not limit their own process.

@@ -14,6 +14,7 @@ package main
 import (
 	"bufio"
 	"context"
+	"crypto/cipher"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/tls"
@@ -56,6 +57,8 @@ type Blob struct {
 	Size    int64
 	Holders []string `json:",omitempty"`
 	Created int64
+	// IV of an encrypted chunk (AES-256-CTR with the storage key).
+	IV string `json:",omitempty"`
 	// Freed marks chunks of a deleted file: they go without the grace
 	// period that protects chunks of uploads in progress.
 	Freed bool `json:",omitempty"`
@@ -63,12 +66,19 @@ type Blob struct {
 
 // StoredFile is a file in storage: its chunks in order.
 type StoredFile struct {
-	ID, Name, Owner string
+	ID, Name, Owner string // Name is the full path, e.g. logs/2026/access.log
 	Size            int64
 	Chunks          []string
 	Sizes           []int64
 	Replicas        int
 	Created         int64
+	// Deleted: in the trash since; Superseded: an earlier version since.
+	Deleted    int64 `json:",omitempty"`
+	Superseded int64 `json:",omitempty"`
+	// Encrypted chunks are unreadable for owners of devices.
+	Encrypted bool `json:",omitempty"`
+	// Raw: chunks do not end at line breaks (S3 multipart uploads).
+	Raw bool `json:",omitempty"`
 }
 
 func (q *queue) storedFile(id string) *StoredFile {
@@ -237,7 +247,7 @@ func (q *queue) storageHolders(owner string, needMiB int, exclude []string) []ho
 	}
 	var out []holder
 	for session, p := range q.nodes {
-		if !p.Storage || q.Paused[p.Name] || slices.Contains(exclude, p.Name) || owner != "" && !q.Shared[p.Name] {
+		if !p.Storage || q.Paused[p.Name] || q.Agents[p.Name].Drain || slices.Contains(exclude, p.Name) || owner != "" && !q.Shared[p.Name] {
 			continue
 		}
 		free := min(p.DiskMiB-q.reservedDisk(session), p.FreeDiskMiB-1024)
@@ -373,12 +383,23 @@ func chunkSize(total int64, requested int) int64 {
 // upload reads a file and stores it chunk by chunk. A chunk ends at the
 // first line break after the chunk size, so no line is split between parts.
 func (q *queue) upload(ctx context.Context, body io.Reader, f StoredFile, chunk int64, limit int64) (StoredFile, error) {
+	return q.uploadWith(ctx, body, f, chunk, limit, nil)
+}
+
+// uploadWith also reports every stored chunk to progress (resumable
+// sessions) and, when progress is set, leaves committing the file to the
+// caller.
+func (q *queue) uploadWith(ctx context.Context, body io.Reader, f StoredFile, chunk int64, limit int64, progress func(StoredFile) error) (StoredFile, error) {
 	buf := make([]byte, 1<<20)
 	var pending []byte
 	eof := false
 	q.Lock()
 	if q.uploading == nil {
 		q.uploading = map[string]int{}
+	}
+	var key []byte
+	if f.Encrypted {
+		key = q.storageKey()
 	}
 	q.Unlock()
 	var mine []string
@@ -401,7 +422,19 @@ func (q *queue) upload(ctx context.Context, body io.Reader, f StoredFile, chunk 
 		}
 		h := sha256.New()
 		var size int64
+		var iv []byte
+		var enc cipher.Stream
+		if key != nil {
+			iv = make([]byte, 16)
+			rand.Read(iv)
+			enc = ctrAt(key, iv, 0)
+		}
 		put := func(b []byte) {
+			if enc != nil {
+				c := make([]byte, len(b))
+				enc.XORKeyStream(c, b)
+				b = c
+			}
 			h.Write(b)
 			size += int64(len(b))
 			for _, s := range sinks {
@@ -487,6 +520,9 @@ func (q *queue) upload(ctx context.Context, body io.Reader, f StoredFile, chunk 
 		if b.Created == 0 {
 			b = Blob{Size: size, Created: time.Now().Unix()}
 		}
+		if iv != nil {
+			b.IV = hex.EncodeToString(iv)
+		}
 		for _, n := range holders {
 			if !slices.Contains(b.Holders, n) {
 				b.Holders = append(b.Holders, n)
@@ -505,6 +541,14 @@ func (q *queue) upload(ctx context.Context, body io.Reader, f StoredFile, chunk 
 		if len(f.Chunks) > maxParts {
 			return f, bad(fmt.Sprintf("Файл делится более чем на %d кусков; увеличьте размер куска", maxParts))
 		}
+		if progress != nil {
+			if err := progress(f); err != nil {
+				return f, err
+			}
+		}
+	}
+	if progress != nil {
+		return f, nil
 	}
 	if f.Size == 0 {
 		return f, bad("Файл пуст")
@@ -512,7 +556,7 @@ func (q *queue) upload(ctx context.Context, body io.Reader, f StoredFile, chunk 
 	q.Lock()
 	defer q.Unlock()
 	db := q.database
-	db.Files = append(slices.Clone(q.Files), f)
+	q.commitFile(&db, f)
 	return f, q.save(db)
 }
 
@@ -701,6 +745,13 @@ func (q *queue) referenced() map[string]blobNeed {
 		}
 	}
 	q.moduleRefs(out)
+	for _, s := range q.Uploads {
+		for _, c := range s.Chunks {
+			n := out[c]
+			n.replicas = max(n.replicas, s.Replicas)
+			out[c] = n
+		}
+	}
 	return out
 }
 
@@ -725,11 +776,16 @@ func (q *queue) repairStorage(now time.Time) {
 	var jobs []job
 	q.Lock()
 	q.adoptBuffered()
+	q.expireStorage(now)
 	refs := q.referenced()
 	online := map[string]bool{mainHolder: true}
+	draining := map[string]bool{}
 	for _, p := range q.nodes {
 		if p.Storage {
 			online[p.Name] = true
+		}
+		if q.Agents[p.Name].Drain {
+			draining[p.Name] = true
 		}
 	}
 	for d, b := range q.Blobs {
@@ -742,10 +798,13 @@ func (q *queue) repairStorage(now time.Time) {
 		}
 		var live, onMain int
 		machines := map[string]bool{}
-		var twins []string // a second copy on a computer that already has one
+		var twins []string   // a second copy on a computer that already has one
+		var drained []string // copies on devices being freed
 		for _, h := range b.Holders {
 			if h == mainHolder {
 				onMain = 1
+			} else if draining[h] {
+				drained = append(drained, h)
 			} else if online[h] {
 				if m := q.machineOf(h); machines[m] {
 					twins = append(twins, h)
@@ -762,8 +821,12 @@ func (q *queue) repairStorage(now time.Time) {
 		if onMain == 1 && live > 0 {
 			jobs = append(jobs, job{digest: d, drop: []string{mainHolder}})
 		}
+		// A device being freed loses its copy once others hold enough.
+		if len(drained) > 0 && live >= need.replicas {
+			jobs = append(jobs, job{digest: d, drop: drained})
+		}
 		switch {
-		case live < need.replicas && live+onMain > 0:
+		case live < need.replicas && live+onMain+len(drained) > 0:
 			jobs = append(jobs, job{digest: d, owner: need.owner, copy: true})
 		case live > need.replicas:
 			// Fewer copies wanted, or a device came back: drop the extras.
@@ -782,7 +845,20 @@ func (q *queue) repairStorage(now time.Time) {
 			jobs = append(jobs, job{digest: d, drop: extra})
 		}
 	}
+	balanceFrom, balance := "", []string(nil)
+	if len(jobs) == 0 {
+		balanceFrom, balance = q.balanceJobs(refs)
+	}
 	q.Unlock()
+	for _, d := range balance {
+		q.Lock()
+		owner := refs[d].owner
+		q.Unlock()
+		if err := q.copyBlob(d, owner); err == nil {
+			q.deleteOn(balanceFrom, d)
+			q.dropHolder(d, balanceFrom)
+		}
+	}
 	copies := 0
 	for _, j := range jobs {
 		if j.copy {
@@ -872,327 +948,6 @@ func (q *queue) reconcileHolder(session string) {
 }
 
 /* Main: HTTP API for files */
-
-type fileView struct {
-	ID, Name, Owner, OwnerName string
-	Size                       int64
-	Chunks, Replicas           int
-	// Available is the share of chunks with a copy online; Copies is the
-	// smallest number of copies online over all chunks.
-	Available float64
-	Copies    int
-	OnMain    int
-	Created   int64
-}
-
-// storageView lists files for the panel. Called with q locked.
-func (q *queue) storageView(owner *string) map[string]any {
-	online := map[string]bool{}
-	for _, p := range q.nodes {
-		if p.Storage {
-			online[p.Name] = true
-		}
-	}
-	files := []fileView{}
-	for _, f := range q.Files {
-		if owner != nil && f.Owner != *owner {
-			continue
-		}
-		v := fileView{ID: f.ID, Name: f.Name, Owner: f.Owner, Size: f.Size, Chunks: len(f.Chunks), Replicas: f.Replicas, Created: f.Created, Copies: 1 << 30}
-		if t := q.tenant(f.Owner); t != nil {
-			v.OwnerName = t.Name
-		}
-		avail := 0
-		for _, c := range f.Chunks {
-			live := 0
-			for _, h := range q.Blobs[c].Holders {
-				if h == mainHolder {
-					v.OnMain++
-					live++
-				} else if online[h] {
-					live++
-				}
-			}
-			if live > 0 {
-				avail++
-			}
-			v.Copies = min(v.Copies, live)
-		}
-		if len(f.Chunks) > 0 {
-			v.Available = float64(avail) / float64(len(f.Chunks))
-		}
-		files = append(files, v)
-	}
-	sort.Slice(files, func(i, j int) bool { return files[i].Created > files[j].Created })
-	out := map[string]any{"Files": files}
-	if owner == nil {
-		stored := q.storedBy()
-		files := map[string]int{}
-		for _, f := range q.Files {
-			on := map[string]bool{}
-			for _, c := range f.Chunks {
-				for _, h := range q.Blobs[c].Holders {
-					on[h] = true
-				}
-			}
-			for h := range on {
-				files[h]++
-			}
-		}
-		devices := []map[string]any{}
-		for _, p := range q.nodes {
-			if p.Storage {
-				devices = append(devices, map[string]any{"Name": p.Name, "StoredMiB": stored[p.Name], "DiskMiB": p.DiskMiB, "Shared": q.Shared[p.Name], "Files": files[p.Name], "Machine": q.machineOf(p.Name)})
-			}
-		}
-		sort.Slice(devices, func(i, j int) bool { return devices[i]["Name"].(string) < devices[j]["Name"].(string) })
-		out["Devices"] = devices
-		out["OnMainMiB"] = stored[mainHolder]
-	}
-	return out
-}
-
-// downloads holds short-lived links, so a browser can stream a large file.
-var downloads sync.Map // token -> download
-
-type download struct {
-	file    string
-	owner   *string
-	expires time.Time
-}
-
-// storageAPI serves /storage/* for the administrator and users.
-func (q *queue) storageAPI(w http.ResponseWriter, r *http.Request, admin string) {
-	path := strings.TrimPrefix(r.URL.Path, "/storage/")
-	if path == "download" && r.Method == "GET" {
-		v, ok := downloads.Load(r.URL.Query().Get("token"))
-		d, _ := v.(download)
-		if !ok || time.Now().After(d.expires) {
-			http.Error(w, "Ссылка недействительна или устарела", http.StatusNotFound)
-			return
-		}
-		q.serveFile(w, r, d.file)
-		return
-	}
-	q.Lock()
-	who := q.who(r, admin)
-	var owner *string
-	if who.tenant != nil {
-		id := who.tenant.ID
-		owner = &id
-	}
-	allowed := who.admin || who.tenant != nil && !who.tenant.Suspended && who.tenant.can(accessCompute)
-	q.Unlock()
-	if !allowed {
-		q.deny(r)
-		http.Error(w, "Хранилище недоступно для этого ключа", http.StatusUnauthorized)
-		return
-	}
-	switch path {
-	case "upload":
-		q.receiveUpload(w, r, owner)
-	case "files":
-		q.Lock()
-		out := q.storageView(owner)
-		q.Unlock()
-		writeReply(w, out, nil)
-	case "file":
-		var a struct{ ID string }
-		if readJSON(r, &a) != nil {
-			http.Error(w, "Некорректный запрос", 400)
-			return
-		}
-		q.Lock()
-		out, err := q.fileDetail(a.ID, owner)
-		q.Unlock()
-		writeReply(w, out, err)
-	case "preview":
-		var a struct{ ID string }
-		if readJSON(r, &a) != nil {
-			http.Error(w, "Некорректный запрос", 400)
-			return
-		}
-		q.Lock()
-		f := q.storedFile(a.ID)
-		first := ""
-		if f != nil && (owner == nil || f.Owner == *owner) && len(f.Chunks) > 0 {
-			first = f.Chunks[0]
-		}
-		q.Unlock()
-		if first == "" {
-			writeReply(w, nil, bad("Файл не найден"))
-			return
-		}
-		rd, _, err := q.openBlob(first, "", 0, 64<<10)
-		if err != nil {
-			writeReply(w, nil, bad(err.Error()))
-			return
-		}
-		data, _ := io.ReadAll(rd)
-		rd.Close()
-		writeReply(w, map[string]any{"Text": strings.ToValidUTF8(string(data), "�"), "Binary": looksBinary(data)}, nil)
-	case "update":
-		var a struct {
-			ID, Name string
-			Replicas int
-		}
-		if readJSON(r, &a) != nil {
-			http.Error(w, "Некорректный запрос", 400)
-			return
-		}
-		a.Name = strings.TrimSpace(a.Name)
-		if a.Name == "" || len(a.Name) > 200 || strings.ContainsAny(a.Name, "\x00\n\r/\\") || a.Replicas < 1 || a.Replicas > maxCopies {
-			writeReply(w, nil, bad(fmt.Sprintf("Имя до 200 символов без косой черты, копий от 1 до %d", maxCopies)))
-			return
-		}
-		q.Lock()
-		f := q.storedFile(a.ID)
-		if f == nil || owner != nil && f.Owner != *owner {
-			q.Unlock()
-			writeReply(w, nil, bad("Файл не найден"))
-			return
-		}
-		db := q.database
-		db.Files = slices.Clone(q.Files)
-		for i := range db.Files {
-			if db.Files[i].ID == a.ID {
-				db.Files[i].Name, db.Files[i].Replicas = a.Name, a.Replicas
-			}
-		}
-		err := q.save(db)
-		q.Unlock()
-		if err == nil {
-			q.record(r, "storage-update", a.ID, a.Name, fmt.Sprintf("копий %d", a.Replicas))
-			q.kickStorage()
-		}
-		writeReply(w, true, err)
-	case "delete", "link":
-		var a struct{ ID string }
-		if readJSON(r, &a) != nil {
-			http.Error(w, "Некорректный запрос", 400)
-			return
-		}
-		q.Lock()
-		f := q.storedFile(a.ID)
-		if f == nil || owner != nil && f.Owner != *owner {
-			q.Unlock()
-			writeReply(w, nil, bad("Файл не найден"))
-			return
-		}
-		if path == "link" {
-			q.Unlock()
-			token := rand.Text() + rand.Text()
-			downloads.Store(token, download{file: a.ID, owner: owner, expires: time.Now().Add(15 * time.Minute)})
-			writeReply(w, map[string]string{"URL": "/storage/download?token=" + token}, nil)
-			return
-		}
-		if slices.ContainsFunc(q.Jobs, func(j Job) bool { return j.Dataset == a.ID && j.State == "pending" }) {
-			q.Unlock()
-			writeReply(w, nil, bad("Файл используется выполняющейся задачей"))
-			return
-		}
-		db := q.database
-		db.Files = slices.DeleteFunc(slices.Clone(q.Files), func(x StoredFile) bool { return x.ID == a.ID })
-		// Chunks no other file uses are deleted from devices at once.
-		db.Blobs = maps.Clone(q.Blobs)
-		for _, c := range f.Chunks {
-			if b, ok := db.Blobs[c]; ok && !slices.ContainsFunc(db.Files, func(x StoredFile) bool { return slices.Contains(x.Chunks, c) }) {
-				b.Freed = true
-				db.Blobs[c] = b
-			}
-		}
-		err := q.save(db)
-		q.Unlock()
-		if err == nil {
-			q.record(r, "storage-delete", a.ID, f.Name, "")
-			q.kickStorage()
-		}
-		writeReply(w, true, err)
-	default:
-		http.NotFound(w, r)
-	}
-}
-
-func readJSON(r *http.Request, v any) error {
-	return json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(v)
-}
-
-func (q *queue) receiveUpload(w http.ResponseWriter, r *http.Request, owner *string) {
-	if r.Method != "POST" {
-		http.NotFound(w, r)
-		return
-	}
-	query := r.URL.Query()
-	name := strings.TrimSpace(query.Get("name"))
-	if name == "" || len(name) > 200 || strings.ContainsAny(name, "\x00\n\r/\\") {
-		writeReply(w, nil, bad("Укажите имя файла до 200 символов без косой черты"))
-		return
-	}
-	replicas, _ := strconv.Atoi(query.Get("replicas"))
-	if replicas == 0 {
-		replicas = defaultReplicas
-	}
-	chunkMiB, _ := strconv.Atoi(query.Get("chunk"))
-	if replicas < 1 || replicas > maxCopies || chunkMiB < 0 || chunkMiB > 4096 {
-		writeReply(w, nil, bad(fmt.Sprintf("Копий от 1 до %d, кусок до 4096 МиБ", maxCopies)))
-		return
-	}
-	limit := int64(1) << 62
-	f := StoredFile{ID: rand.Text(), Name: name, Replicas: replicas, Created: time.Now().Unix()}
-	if owner != nil {
-		f.Owner = *owner
-		q.Lock()
-		t := q.tenant(*owner)
-		if t != nil && t.StorageMiB != Unlimited {
-			limit = int64(t.StorageMiB)<<20 - q.storageUsage(*owner)
-		}
-		q.Unlock()
-		if limit <= 0 || r.ContentLength > limit {
-			writeReply(w, nil, bad("Превышен лимит хранилища учётной записи"))
-			return
-		}
-	}
-	rc := http.NewResponseController(w)
-	rc.SetReadDeadline(time.Time{})
-	rc.SetWriteDeadline(time.Time{})
-	out, err := q.upload(r.Context(), r.Body, f, chunkSize(r.ContentLength, chunkMiB), limit)
-	if err == nil {
-		q.record(r, "storage-upload", out.ID, out.Name, fmt.Sprintf("%d МиБ, кусков %d", out.Size>>20, len(out.Chunks)))
-		q.kickStorage()
-	}
-	writeReply(w, out, err)
-}
-
-// serveFile streams a whole file chunk by chunk.
-func (q *queue) serveFile(w http.ResponseWriter, r *http.Request, id string) {
-	q.Lock()
-	f := q.storedFile(id)
-	var file StoredFile
-	if f != nil {
-		file = *f
-	}
-	q.Unlock()
-	if f == nil {
-		http.NotFound(w, r)
-		return
-	}
-	http.NewResponseController(w).SetWriteDeadline(time.Time{})
-	w.Header().Set("Content-Type", "application/octet-stream")
-	w.Header().Set("Content-Length", strconv.FormatInt(file.Size, 10))
-	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename*=UTF-8''%s", url.PathEscape(file.Name)))
-	for _, c := range file.Chunks {
-		rd, _, err := q.openBlob(c, "", 0, 0)
-		if err != nil {
-			log.Printf("storage: download of %s stopped: %v", file.Name, err)
-			return // the client sees a short body
-		}
-		_, err = io.Copy(w, rd)
-		rd.Close()
-		if err != nil {
-			return
-		}
-	}
-}
 
 // serveBlob streams the chunk of a task part to the agent running it.
 func (q *queue) serveBlob(w http.ResponseWriter, r *http.Request, p Poll, key string) {
@@ -1361,6 +1116,12 @@ func (s *storer) serve(line string, r *bufio.Reader, w io.Writer) bool {
 		file.Seek(off, io.SeekStart)
 		fmt.Fprintf(w, "OK %d\n", n)
 		io.Copy(w, io.LimitReader(file, n))
+	case "VERIFY":
+		if len(f) == 2 && blobName.MatchString(f[1]) {
+			fmt.Fprintf(w, "%s\n", s.verify(f[1]))
+		} else {
+			io.WriteString(w, "BAD\n")
+		}
 	case "DEL":
 		if len(f) == 2 && blobName.MatchString(f[1]) {
 			os.Remove(filepath.Join(s.dir, f[1]))
@@ -1740,10 +1501,14 @@ func (q *queue) kickStorage() {
 func (q *queue) storageLoop() {
 	tick := time.NewTicker(time.Minute)
 	defer tick.Stop()
+	rounds := 0
 	for {
 		select {
 		case <-storageKick:
 		case <-tick.C:
+			if rounds++; rounds%10 == 0 {
+				q.scrub(time.Now(), 200) // integrity of a share of the copies
+			}
 		}
 		q.repairStorage(time.Now())
 	}
@@ -1758,69 +1523,4 @@ func looksBinary(b []byte) bool {
 		}
 	}
 	return false
-}
-
-type chunkView struct {
-	Index   int
-	Digest  string
-	Size    int64
-	Devices []chunkCopy
-}
-
-type chunkCopy struct {
-	Device, Machine string
-	Online          bool
-}
-
-// fileDetail lists a file's chunks and where their copies lie, with the
-// physical computer of each device. Called with q locked.
-func (q *queue) fileDetail(id string, owner *string) (any, error) {
-	f := q.storedFile(id)
-	if f == nil || owner != nil && f.Owner != *owner {
-		return nil, bad("Файл не найден")
-	}
-	online := map[string]bool{}
-	for _, p := range q.nodes {
-		if p.Storage {
-			online[p.Name] = true
-		}
-	}
-	machines := q.machines()
-	label := map[string]string{}
-	devices := map[string]int{}
-	chunks := make([]chunkView, len(f.Chunks))
-	for i, c := range f.Chunks {
-		v := chunkView{Index: i + 1, Digest: c, Size: f.Sizes[i]}
-		for _, h := range q.Blobs[c].Holders {
-			cp := chunkCopy{Device: h, Online: h == mainHolder || online[h]}
-			if h == mainHolder {
-				cp.Device, cp.Machine = "Main (временно)", "Main"
-			} else {
-				m := machines[h]
-				if m == "" {
-					m = q.machineOf(h)
-				}
-				if label[m] == "" {
-					label[m] = fmt.Sprintf("Компьютер %d", len(label)+1)
-				}
-				cp.Machine = label[m]
-				devices[h]++
-			}
-			v.Devices = append(v.Devices, cp)
-		}
-		chunks[i] = v
-	}
-	var perDevice []map[string]any
-	for name, n := range devices {
-		perDevice = append(perDevice, map[string]any{"Device": name, "Chunks": n, "Online": online[name]})
-	}
-	sort.Slice(perDevice, func(i, j int) bool { return perDevice[i]["Device"].(string) < perDevice[j]["Device"].(string) })
-	view := q.storageView(owner)["Files"].([]fileView)
-	var fv fileView
-	for _, x := range view {
-		if x.ID == id {
-			fv = x
-		}
-	}
-	return map[string]any{"File": fv, "Chunks": chunks, "Devices": perDevice, "MaxCopies": maxCopies}, nil
 }

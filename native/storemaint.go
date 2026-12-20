@@ -1,0 +1,368 @@
+package main
+
+// Upkeep of the storage: integrity checks of chunks on devices, draining a
+// device before it leaves, balancing devices, and importing files from a
+// URL straight onto a device.
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"maps"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"slices"
+	"sort"
+	"strings"
+	"time"
+)
+
+// scrubInfo tells how the last integrity check went.
+type scrubInfo struct {
+	Checked, Bad int
+	Last         int64
+	cursor       int
+}
+
+/* Integrity */
+
+// verifyOn asks a device whether its copy of a chunk is intact.
+func (q *queue) verifyOn(session, digest string) (bool, error) {
+	c, err := q.storeConn(session, 5*time.Second)
+	if err != nil {
+		return false, err
+	}
+	defer c.Close()
+	c.SetDeadline(time.Now().Add(10 * time.Minute))
+	fmt.Fprintf(c, "VERIFY %s\n", digest)
+	line, err := readLine(c)
+	if err != nil {
+		return false, err
+	}
+	return line == "OK", nil
+}
+
+// scrub checks up to limit copies, continuing where the last pass ended; a
+// damaged or missing copy is deleted and the repair pass restores it.
+func (q *queue) scrub(now time.Time, limit int) {
+	type check struct{ digest, name, session string }
+	q.Lock()
+	digests := slices.Sorted(maps.Keys(q.Blobs))
+	start := q.scrubState.cursor
+	var todo []check
+	for k := 0; k < len(digests) && len(todo) < limit; k++ {
+		d := digests[(start+k)%len(digests)]
+		for _, h := range q.Blobs[d].Holders {
+			for session, p := range q.nodes {
+				if p.Name == h && p.Storage {
+					todo = append(todo, check{d, h, session})
+				}
+			}
+		}
+		q.scrubState.cursor = (start + k + 1) % max(1, len(digests))
+	}
+	q.Unlock()
+	bad := 0
+	for _, c := range todo {
+		ok, err := q.verifyOn(c.session, c.digest)
+		if err != nil {
+			continue
+		}
+		if !ok {
+			bad++
+			log.Printf("storage: copy of %s… on %s is damaged or missing; restoring", c.digest[:12], c.name)
+			q.deleteOn(c.name, c.digest)
+			q.dropHolder(c.digest, c.name)
+		}
+	}
+	q.Lock()
+	q.scrubState.Checked += len(todo)
+	q.scrubState.Bad += bad
+	q.scrubState.Last = now.Unix()
+	q.Unlock()
+	if bad > 0 {
+		q.kickStorage()
+	}
+}
+
+// verify answers VERIFY on the agent: the copy matches its name.
+func (s *storer) verify(digest string) string {
+	f, err := os.Open(filepath.Join(s.dir, digest))
+	if err != nil {
+		return "MISSING"
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return "BAD"
+	}
+	if hex.EncodeToString(h.Sum(nil)) != digest {
+		return "BAD"
+	}
+	return "OK"
+}
+
+/* Draining and balancing */
+
+func (q *queue) setDrain(name string, on bool) (any, error) {
+	if !safeName.MatchString(name) {
+		return nil, bad("Некорректное имя устройства")
+	}
+	db := q.database
+	db.Agents = maps.Clone(q.Agents)
+	if db.Agents == nil {
+		db.Agents = map[string]AgentSettings{}
+	}
+	a := db.Agents[name]
+	a.Drain = on
+	db.Agents[name] = a
+	err := q.save(db)
+	q.kickStorage()
+	return true, err
+}
+
+// balanceJobs moves a few chunks from the fullest device to the emptiest
+// when their fill differs by more than a fifth. Called with q locked.
+func (q *queue) balanceJobs(refs map[string]blobNeed) (from string, digests []string) {
+	type dev struct {
+		name string
+		fill float64
+	}
+	stored := q.storedBy()
+	var devs []dev
+	for session, p := range q.nodes {
+		if p.Storage && p.DiskMiB > 0 && !q.Agents[p.Name].Drain && !q.Paused[p.Name] {
+			_ = session
+			devs = append(devs, dev{p.Name, float64(stored[p.Name]) / float64(p.DiskMiB)})
+		}
+	}
+	if len(devs) < 2 {
+		return "", nil
+	}
+	sort.Slice(devs, func(i, j int) bool { return devs[i].fill > devs[j].fill })
+	full, empty := devs[0], devs[len(devs)-1]
+	if full.fill-empty.fill < 0.2 || q.machineOf(full.name) == q.machineOf(empty.name) {
+		return "", nil
+	}
+	for d, b := range q.Blobs {
+		if len(digests) >= 4 {
+			break
+		}
+		need, used := refs[d]
+		if !used || !slices.Contains(b.Holders, full.name) || slices.Contains(b.Holders, empty.name) || need.owner != "" && !q.Shared[empty.name] {
+			continue
+		}
+		// The emptiest computer must not hold this chunk already.
+		if slices.ContainsFunc(b.Holders, func(h string) bool { return q.machineOf(h) == q.machineOf(empty.name) }) {
+			continue
+		}
+		digests = append(digests, d)
+	}
+	return full.name, digests
+}
+
+/* Import from a URL onto a device */
+
+// importURL queues a fetch task: a storage device downloads the file and
+// keeps its chunks; Main records them. Called with q locked.
+func (q *queue) importURL(a fsRequest, viewer *string, now time.Time) (any, error) {
+	u, err := url.Parse(a.Name)
+	if err != nil || u.Host == "" || u.Scheme != "https" && u.Scheme != "http" {
+		return nil, bad("Укажите адрес http:// или https://")
+	}
+	name, ok := cleanStorePath(a.Path)
+	if !ok || name == "" {
+		name = strings.TrimSuffix(pathBase(u.Path), "/")
+		if name == "" || name == "." {
+			name = u.Host
+		}
+		if dir, ok := cleanStorePath(a.To); ok && dir != "" {
+			name = dir + "/" + name
+		}
+	}
+	owner, _ := q.ownerFor(name, viewer)
+	if !q.writable(owner, name, viewer) {
+		return nil, bad("Нет доступа к папке")
+	}
+	if viewer != nil && privateHost(u.Hostname()) {
+		return nil, bad("Загрузка с внутренних адресов недоступна пользователям")
+	}
+	replicas := a.Replicas
+	if replicas == 0 {
+		replicas = q.folderReplicas(owner, name)
+	}
+	t := Task{Kind: "fetch", Name: "Загрузка " + name, Input: a.Name, Resources: Resources{1, 128}, Timeout: 86400, Retries: 2,
+		Owner: owner, Shared: owner != "", Root: name, Priority: 5}
+	db := q.database
+	j := Job{Task: t, ID: rand.Text(), Created: now.Unix(), State: "pending", Index: replicas} // Index carries the copies
+	db.Jobs = append(slices.Clone(q.Jobs), j)
+	return j, q.save(db)
+}
+
+func pathBase(p string) string {
+	if i := strings.LastIndex(strings.TrimSuffix(p, "/"), "/"); i >= 0 {
+		return strings.TrimSuffix(p, "/")[i+1:]
+	}
+	return strings.TrimSuffix(p, "/")
+}
+
+// fetchInto downloads a URL into chunks kept by this agent, cutting at line
+// breaks like an upload, and reports them to Main.
+func fetchInto(ctx context.Context, j Job, base, key string, node Node, out io.Writer) error {
+	if blobDir == "" {
+		return errors.New("хранение на устройстве отключено")
+	}
+	req, err := http.NewRequestWithContext(ctx, "GET", j.Input, nil)
+	if err != nil {
+		return err
+	}
+	resp, err := (&http.Client{}).Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		return fmt.Errorf("источник ответил %s", resp.Status)
+	}
+	chunk := chunkSize(resp.ContentLength, 0)
+	type part struct {
+		Digest string
+		Size   int64
+	}
+	var parts []part
+	br := bufio.NewReaderSize(resp.Body, 1<<20)
+	for {
+		tmp, err := os.CreateTemp(blobDir, ".put-*")
+		if err != nil {
+			return err
+		}
+		h := sha256.New()
+		w := io.MultiWriter(tmp, h)
+		n, err := io.CopyN(w, br, chunk)
+		if err == nil {
+			// Finish the line so no line is split between chunks.
+			line, lerr := br.ReadSlice('\n')
+			for lerr == bufio.ErrBufferFull && len(line) > 0 {
+				w.Write(line)
+				n += int64(len(line))
+				line, lerr = br.ReadSlice('\n')
+			}
+			w.Write(line)
+			n += int64(len(line))
+			if lerr != nil && lerr != io.EOF {
+				err = lerr
+			}
+		} else if err == io.EOF {
+			err = nil
+		}
+		tmp.Close()
+		if err != nil {
+			os.Remove(tmp.Name())
+			return err
+		}
+		if n == 0 {
+			os.Remove(tmp.Name())
+			break
+		}
+		d := hex.EncodeToString(h.Sum(nil))
+		if err := os.Rename(tmp.Name(), filepath.Join(blobDir, d)); err != nil {
+			return err
+		}
+		parts = append(parts, part{d, n})
+		fmt.Fprintf(out, "кусок %d: %.1f МиБ\n", len(parts), float64(n)/(1<<20))
+		if len(parts) > maxParts {
+			return errors.New("файл делится более чем на 512 кусков")
+		}
+		if _, err := br.Peek(1); err == io.EOF {
+			break
+		}
+	}
+	body, _ := json.Marshal(parts)
+	req, err = http.NewRequestWithContext(ctx, "POST", base+"/storage/imported?job="+url.QueryEscape(j.ID), bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Bearer "+key)
+	req.Header.Set("X-Orbita-Name", node.Name)
+	req.Header.Set("X-Orbita-Session", node.Session)
+	r2, err := streamClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer r2.Body.Close()
+	if r2.StatusCode != 200 {
+		msg, _ := io.ReadAll(io.LimitReader(r2.Body, 300))
+		return errors.New(strings.TrimSpace(string(msg)))
+	}
+	return nil
+}
+
+// receiveImported records the chunks a device fetched for a task.
+func (q *queue) receiveImported(w http.ResponseWriter, r *http.Request, key string) {
+	var parts []struct {
+		Digest string
+		Size   int64
+	}
+	if json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&parts) != nil || len(parts) == 0 || len(parts) > maxParts {
+		http.Error(w, "Некорректный список кусков", 400)
+		return
+	}
+	session := r.Header.Get("X-Orbita-Session")
+	q.Lock()
+	defer q.Unlock()
+	j, ok := q.find(r.URL.Query().Get("job"))
+	p := q.nodes[session]
+	if !ok || j.Kind != "fetch" || j.State != "pending" || q.leases[j.ID].Owner != session || p.Key != key {
+		http.Error(w, "Нет такой задачи", http.StatusForbidden)
+		return
+	}
+	f := StoredFile{ID: rand.Text(), Name: j.Root, Owner: j.Owner, Replicas: max(1, j.Index), Created: time.Now().Unix()}
+	var total int64
+	for _, x := range parts {
+		if !blobName.MatchString(x.Digest) || x.Size <= 0 {
+			http.Error(w, "Некорректный кусок", 400)
+			return
+		}
+		total += x.Size
+	}
+	if total > q.storageLimit(j.Owner) {
+		http.Error(w, "Превышен лимит хранилища учётной записи", 400)
+		return
+	}
+	db := q.database
+	db.Blobs = maps.Clone(q.Blobs)
+	if db.Blobs == nil {
+		db.Blobs = map[string]Blob{}
+	}
+	for _, x := range parts {
+		b := db.Blobs[x.Digest]
+		if b.Created == 0 {
+			b = Blob{Size: x.Size, Created: time.Now().Unix()}
+		}
+		if !slices.Contains(b.Holders, p.Name) {
+			b.Holders = append(slices.Clone(b.Holders), p.Name)
+		}
+		b.Freed = false
+		db.Blobs[x.Digest] = b
+		f.Chunks = append(f.Chunks, x.Digest)
+		f.Sizes = append(f.Sizes, x.Size)
+		f.Size += x.Size
+	}
+	q.commitFile(&db, f)
+	if err := q.save(db); err != nil {
+		http.Error(w, err.Error(), 500)
+		return
+	}
+	q.kickStorage()
+	writeReply(w, map[string]string{"File": f.ID}, nil)
+}

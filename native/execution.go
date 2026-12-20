@@ -139,6 +139,8 @@ func execute(parent context.Context, j Job, programs map[string]Program, base, k
 			return
 		}
 		err = runImage(ctx, j, stdin, sink, node, outDir)
+	case "fetch":
+		err = fetchInto(ctx, j, base, key, node, sink)
 	case "grep":
 		var n int64
 		if n, err = search(ctx, stdin, j.Pattern, j.Count == "matches"); err == nil {

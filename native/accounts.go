@@ -148,8 +148,8 @@ func (q *queue) checkTask(t *Tenant, a *request, now time.Time) error {
 	a.Owner, a.Shared = t.ID, true
 	a.Root, a.ArtifactDir, a.Deploy, a.BuildEnv = "", "", "", nil
 	if a.Dataset != "" {
-		if f := q.storedFile(a.Dataset); f == nil || f.Owner != t.ID {
-			return bad("Файл хранилища не найден")
+		if _, err := q.datasetFiles(a.Dataset, t.ID); err != nil {
+			return err
 		}
 	}
 	switch a.Kind {

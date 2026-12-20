@@ -341,6 +341,11 @@ func (q *queue) api(admin, worker string) http.Handler {
 			q.hostingAPI(w, r, admin, worker)
 			return
 		}
+		if strings.HasPrefix(r.URL.Path, "/share/") {
+			w.Header().Set("Cache-Control", "no-store")
+			q.sharePage(w, r)
+			return
+		}
 		if strings.HasPrefix(r.URL.Path, "/mesh/") {
 			w.Header().Set("Cache-Control", "no-store")
 			q.meshAPI(w, r)
@@ -357,6 +362,8 @@ func (q *queue) api(admin, worker string) http.Handler {
 				q.hostingAgent(w, r, "storage-tunnel", worker)
 			} else if r.URL.Path == "/storage/output" {
 				q.hostingAgent(w, r, "storage-output", worker)
+			} else if r.URL.Path == "/storage/imported" {
+				q.hostingAgent(w, r, "storage-imported", worker)
 			} else {
 				q.storageAPI(w, r, admin)
 			}

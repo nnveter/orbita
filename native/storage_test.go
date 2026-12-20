@@ -97,7 +97,11 @@ func TestDistributedStorage(t *testing.T) {
 		t.Fatal(err)
 	}
 	if code, got := get(t, s.URL+link["URL"]); code != 200 || got != log.String() {
-		t.Fatal("download differs", code, len(got))
+		i := 0
+		for i < len(got) && i < log.Len() && got[i] == log.String()[i] {
+			i++
+		}
+		t.Fatal("download differs", code, len(got), log.Len(), "first difference at", i)
 	}
 
 	// Count lines with /me, one part per chunk, on the devices.

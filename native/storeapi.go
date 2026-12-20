@@ -1,0 +1,742 @@
+package main
+
+// HTTP API of the storage for the panel and the CLI, and public links.
+
+import (
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"html"
+	"io"
+	"net/http"
+	"path"
+	"slices"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+type fileView struct {
+	ID, Name, Owner, OwnerName string
+	Size                       int64
+	Chunks, Replicas           int
+	// Available is the share of chunks with a copy online; Copies is the
+	// smallest number of copies online over all chunks.
+	Available float64
+	Copies    int
+	OnMain    int
+	Created   int64
+	Deleted   int64 `json:",omitempty"`
+	Encrypted bool  `json:",omitempty"`
+	Raw       bool  `json:",omitempty"`
+	// Shared: the file belongs to another user who shared its folder.
+	Shared  bool `json:",omitempty"`
+	Version int  `json:",omitempty"` // number of earlier versions
+}
+
+type folderView struct {
+	Path, Owner string
+	Replicas    int  `json:",omitempty"`
+	Shared      bool `json:",omitempty"`
+}
+
+type grantView struct {
+	Grant
+	OwnerName, ToName string
+}
+
+type shareView struct {
+	ID, Label, File, Folder string
+	Expires, Created        int64
+	Password                bool
+	Downloads               int
+}
+
+// storageView lists files, folders, the trash, shared folders and links for
+// the panel. Called with q locked.
+func (q *queue) storageView(owner *string) map[string]any {
+	online := map[string]bool{}
+	for _, p := range q.nodes {
+		if p.Storage {
+			online[p.Name] = true
+		}
+	}
+	versions := map[string]int{}
+	for _, f := range q.Files {
+		if f.Superseded > 0 {
+			versions[f.Owner+"\x00"+f.Name]++
+		}
+	}
+	files := []fileView{}
+	for _, f := range q.Files {
+		if f.Superseded > 0 || !q.visible(f, owner) {
+			continue
+		}
+		v := fileView{ID: f.ID, Name: f.Name, Owner: f.Owner, Size: f.Size, Chunks: len(f.Chunks), Replicas: f.Replicas, Created: f.Created, Copies: 1 << 30,
+			Deleted: f.Deleted, Encrypted: f.Encrypted, Raw: f.Raw, Shared: owner != nil && f.Owner != *owner, Version: versions[f.Owner+"\x00"+f.Name]}
+		if t := q.tenant(f.Owner); t != nil {
+			v.OwnerName = t.Name
+		}
+		avail := 0
+		for _, c := range f.Chunks {
+			live := 0
+			for _, h := range q.Blobs[c].Holders {
+				if h == mainHolder {
+					v.OnMain++
+					live++
+				} else if online[h] {
+					live++
+				}
+			}
+			if live > 0 {
+				avail++
+			}
+			v.Copies = min(v.Copies, live)
+		}
+		if len(f.Chunks) == 0 {
+			v.Copies, v.Available = f.Replicas, 1
+		} else {
+			v.Available = float64(avail) / float64(len(f.Chunks))
+		}
+		files = append(files, v)
+	}
+	sort.Slice(files, func(i, j int) bool { return files[i].Created > files[j].Created })
+	folders := []folderView{}
+	for _, f := range q.Folders {
+		if owner == nil || f.Owner == *owner || q.granted(f.Owner, f.Path, *owner, false) {
+			folders = append(folders, folderView{Path: f.Path, Owner: f.Owner, Replicas: f.Replicas, Shared: owner != nil && f.Owner != *owner})
+		}
+	}
+	grants := []grantView{}
+	for _, g := range q.Grants {
+		if owner == nil || g.Owner == *owner || g.To == *owner {
+			grants = append(grants, grantView{g, q.tenantName0(g.Owner), q.tenantName0(g.To)})
+		}
+	}
+	shares := []shareView{}
+	for _, s := range q.Shares {
+		if owner == nil || s.Owner == *owner {
+			label := s.Folder
+			if f := q.storedFile(s.File); f != nil {
+				label = f.Name
+			}
+			shares = append(shares, shareView{s.ID, label, s.File, s.Folder, s.Expires, s.Created, s.Password != "", s.Downloads})
+		}
+	}
+	out := map[string]any{"Files": files, "Folders": folders, "Grants": grants, "Shares": shares, "MaxCopies": maxCopies, "TrashDays": int(trashKeep.Hours() / 24)}
+	if owner == nil {
+		stored := q.storedBy()
+		perDevice := map[string]int{}
+		for _, f := range q.Files {
+			on := map[string]bool{}
+			for _, c := range f.Chunks {
+				for _, h := range q.Blobs[c].Holders {
+					on[h] = true
+				}
+			}
+			for h := range on {
+				perDevice[h]++
+			}
+		}
+		devices := []map[string]any{}
+		for _, p := range q.nodes {
+			if p.Storage {
+				devices = append(devices, map[string]any{"Name": p.Name, "StoredMiB": stored[p.Name], "DiskMiB": p.DiskMiB, "Shared": q.Shared[p.Name],
+					"Files": perDevice[p.Name], "Machine": q.machineOf(p.Name), "Draining": q.Agents[p.Name].Drain})
+			}
+		}
+		sort.Slice(devices, func(i, j int) bool { return devices[i]["Name"].(string) < devices[j]["Name"].(string) })
+		out["Devices"] = devices
+		out["OnMainMiB"] = stored[mainHolder]
+		out["Scrub"] = q.scrubState
+	}
+	return out
+}
+
+// tenantName0 names a user; the administrator owns files with no owner.
+func (q *queue) tenantName0(id string) string {
+	if id == "" {
+		return "администратор"
+	}
+	if t := q.tenant(id); t != nil {
+		return t.Name
+	}
+	return id
+}
+
+// downloads holds short-lived links, so a browser can stream a large file.
+var downloads sync.Map // token -> download
+
+type download struct {
+	file, folder string
+	owner        *string
+	expires      time.Time
+}
+
+func readJSON(r *http.Request, v any) error {
+	return json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(v)
+}
+
+// ownerFor picks the owner of a new file at p: the viewer, or the owner of
+// a folder shared with the viewer for writing. Called with q locked.
+func (q *queue) ownerFor(p string, viewer *string) (string, bool) {
+	if viewer == nil {
+		return "", true
+	}
+	for _, g := range q.Grants {
+		if g.To == *viewer && g.Write && under(p, g.Path) {
+			return g.Owner, true
+		}
+	}
+	return *viewer, true
+}
+
+// storageLimit is the room left for files of owner. Called with q locked.
+func (q *queue) storageLimit(owner string) int64 {
+	if owner == "" {
+		return 1 << 62
+	}
+	t := q.tenant(owner)
+	if t == nil {
+		return 0
+	}
+	if t.StorageMiB == Unlimited {
+		return 1 << 62
+	}
+	return int64(t.StorageMiB)<<20 - q.storageUsage(owner)
+}
+
+// storageAPI serves /storage/* for the administrator and users.
+func (q *queue) storageAPI(w http.ResponseWriter, r *http.Request, admin string) {
+	route := strings.TrimPrefix(r.URL.Path, "/storage/")
+	if route == "download" && r.Method == "GET" {
+		v, ok := downloads.Load(r.URL.Query().Get("token"))
+		d, _ := v.(download)
+		if !ok || time.Now().After(d.expires) {
+			http.Error(w, "Ссылка недействительна или устарела", http.StatusNotFound)
+			return
+		}
+		if d.file == "" {
+			q.serveFolderZip(w, d.folder, d.owner)
+			return
+		}
+		q.Lock()
+		f := q.storedFile(d.file)
+		var file StoredFile
+		if f != nil {
+			file = *f
+		}
+		q.Unlock()
+		if f == nil {
+			http.NotFound(w, r)
+			return
+		}
+		q.serveStored(w, r, file, r.URL.Query().Get("inline") == "1")
+		return
+	}
+	q.Lock()
+	who := q.who(r, admin)
+	var owner *string
+	if who.tenant != nil {
+		id := who.tenant.ID
+		owner = &id
+	}
+	allowed := who.admin || who.tenant != nil && !who.tenant.Suspended && who.tenant.can(accessCompute)
+	q.Unlock()
+	if !allowed {
+		q.deny(r)
+		http.Error(w, "Хранилище недоступно для этого ключа", http.StatusUnauthorized)
+		return
+	}
+	if route == "upload" {
+		q.receiveUpload(w, r, owner)
+		return
+	}
+	var a fsRequest
+	if r.Method != "POST" || readJSON(r, &a) != nil {
+		http.Error(w, "Некорректный запрос", 400)
+		return
+	}
+	if a.ID != "" && len(a.IDs) == 0 {
+		a.IDs = []string{a.ID}
+	}
+	q.Lock()
+	defer q.Unlock()
+	now := time.Now()
+	fileFor := func(id string) (*StoredFile, error) {
+		f := q.storedFile(id)
+		if f == nil || !q.visible(*f, owner) {
+			return nil, bad("Файл не найден")
+		}
+		return f, nil
+	}
+	var out any
+	var err error
+	switch route {
+	case "files":
+		out = q.storageView(owner)
+	case "fs":
+		out, err = q.fsAction(a, owner, now)
+		if err == nil {
+			q.kickStorage()
+			go q.record(r, "storage-"+a.Action, strings.Join(a.IDs, ","), strings.Join(a.Folders, ","), a.To)
+		}
+	case "file":
+		out, err = q.fileDetail(a.Folder+firstID(a.IDs), owner)
+	case "preview":
+		var f *StoredFile
+		if f, err = fileFor(firstID(a.IDs)); err == nil {
+			file := *f
+			q.Unlock()
+			text, binary, e := q.previewText(file, a.Offset)
+			q.Lock()
+			out, err = map[string]any{"Text": text, "Binary": binary, "Offset": a.Offset, "Size": file.Size}, e
+		}
+	case "update":
+		var f *StoredFile
+		if f, err = fileFor(firstID(a.IDs)); err == nil {
+			if !q.writable(f.Owner, f.Name, owner) || a.Replicas < 1 || a.Replicas > maxCopies {
+				err = bad(fmt.Sprintf("Копий от 1 до %d", maxCopies))
+				break
+			}
+			db := q.database
+			db.Files = slices.Clone(q.Files)
+			for i := range db.Files {
+				if db.Files[i].ID == f.ID {
+					db.Files[i].Replicas = a.Replicas
+					if name, ok := cleanStorePath(a.Name); ok && name != "" && name != f.Name {
+						if q.liveFile(db.Files, f.Owner, name) >= 0 {
+							err = bad("Файл с таким именем уже есть")
+							break
+						}
+						db.Files[i].Name = name
+					}
+				}
+			}
+			if err != nil {
+				break
+			}
+			out, err = true, q.save(db)
+			q.kickStorage()
+		}
+	case "link":
+		d := download{owner: owner, expires: now.Add(time.Hour)}
+		if len(a.IDs) > 0 {
+			var f *StoredFile
+			if f, err = fileFor(a.IDs[0]); err != nil {
+				break
+			}
+			d.file = f.ID
+		} else {
+			p, ok := cleanStorePath(a.Folder)
+			if !ok {
+				err = bad("Некорректная папка")
+				break
+			}
+			d.folder = p
+		}
+		token := rand.Text() + rand.Text()
+		downloads.Store(token, d)
+		out = map[string]string{"URL": "/storage/download?token=" + token}
+	case "delete":
+		// Older clients: delete for good, bypassing the trash.
+		if _, err = q.fsAction(fsRequest{Action: "delete", IDs: a.IDs}, owner, now); err == nil {
+			out, err = q.fsAction(fsRequest{Action: "purge", IDs: a.IDs}, owner, now)
+			q.kickStorage()
+		}
+	case "session":
+		out, err = q.startSession(a, owner, now)
+	case "session-state":
+		i := slices.IndexFunc(q.Uploads, func(s UploadSession) bool { return s.ID == a.Name && (owner == nil || s.Owner == *owner) })
+		if i < 0 {
+			err = bad("Загрузка не найдена или устарела")
+			break
+		}
+		out = map[string]any{"ID": q.Uploads[i].ID, "Committed": q.Uploads[i].committed(), "Size": q.Uploads[i].Size}
+	case "share-create":
+		out, err = q.createShare(a, owner, now)
+	case "share-delete":
+		db := q.database
+		db.Shares = slices.DeleteFunc(slices.Clone(q.Shares), func(s Share) bool { return s.ID == a.Name && (owner == nil || s.Owner == *owner) })
+		out, err = true, q.save(db)
+	case "grant":
+		out, err = q.createGrant(a, owner, now)
+	case "grant-delete":
+		db := q.database
+		db.Grants = slices.DeleteFunc(slices.Clone(q.Grants), func(g Grant) bool {
+			return g.ID == a.Name && (owner == nil || g.Owner == *owner || g.To == *owner)
+		})
+		out, err = true, q.save(db)
+	case "drain":
+		if owner != nil {
+			err = bad("Только для администратора")
+			break
+		}
+		out, err = q.setDrain(a.Name, a.Replicas != 0)
+	case "scrub":
+		if owner != nil {
+			err = bad("Только для администратора")
+			break
+		}
+		go q.scrub(time.Now(), 1<<30)
+		out = true
+	case "import":
+		out, err = q.importURL(a, owner, now)
+	default:
+		http.NotFound(w, r)
+		return
+	}
+	writeReply(w, out, err)
+}
+
+func firstID(ids []string) string {
+	if len(ids) > 0 {
+		return ids[0]
+	}
+	return ""
+}
+
+// startSession opens a resumable upload. Called with q locked.
+func (q *queue) startSession(a fsRequest, viewer *string, now time.Time) (any, error) {
+	name, ok := cleanStorePath(a.Path)
+	if !ok || name == "" || a.Size < 0 {
+		return nil, bad("Укажите путь файла без .. и пустых частей")
+	}
+	owner, _ := q.ownerFor(name, viewer)
+	if !q.writable(owner, name, viewer) {
+		return nil, bad("Нет доступа к папке")
+	}
+	if a.Size > q.storageLimit(owner) {
+		return nil, bad("Превышен лимит хранилища учётной записи")
+	}
+	replicas := a.Replicas
+	if replicas == 0 {
+		replicas = q.folderReplicas(owner, name)
+	}
+	if replicas < 1 || replicas > maxCopies {
+		return nil, bad(fmt.Sprintf("Копий от 1 до %d", maxCopies))
+	}
+	s := UploadSession{ID: rand.Text(), Name: name, Owner: owner, Size: a.Size, Replicas: replicas, Created: now.Unix()}
+	db := q.database
+	db.Uploads = append(slices.Clone(q.Uploads), s)
+	return map[string]any{"ID": s.ID, "Committed": 0, "Size": s.Size}, q.save(db)
+}
+
+// receiveUpload stores a file: in one request, or in a resumable session
+// that continues from the last stored chunk after a break.
+func (q *queue) receiveUpload(w http.ResponseWriter, r *http.Request, viewer *string) {
+	if r.Method != "POST" {
+		http.NotFound(w, r)
+		return
+	}
+	query := r.URL.Query()
+	rc := http.NewResponseController(w)
+	rc.SetReadDeadline(time.Time{})
+	rc.SetWriteDeadline(time.Time{})
+	chunkMiB, _ := strconv.Atoi(query.Get("chunk"))
+	encrypt := query.Get("encrypt") == "1"
+	var f StoredFile
+	var session *UploadSession
+	q.Lock()
+	if id := query.Get("session"); id != "" {
+		i := slices.IndexFunc(q.Uploads, func(s UploadSession) bool {
+			return s.ID == id && (viewer == nil || s.Owner == *viewer || q.writable(s.Owner, s.Name, viewer))
+		})
+		if i < 0 {
+			q.Unlock()
+			writeReply(w, nil, bad("Загрузка не найдена или устарела; начните заново"))
+			return
+		}
+		s := q.Uploads[i]
+		session = &s
+		offset, _ := strconv.ParseInt(query.Get("offset"), 10, 64)
+		if offset != s.committed() {
+			q.Unlock()
+			writeReply(w, nil, bad(fmt.Sprintf("Продолжите загрузку с байта %d", s.committed())))
+			return
+		}
+		f = StoredFile{ID: s.ID, Name: s.Name, Owner: s.Owner, Replicas: s.Replicas, Created: s.Created, Chunks: slices.Clone(s.Chunks), Sizes: slices.Clone(s.Sizes), Size: s.committed(), Encrypted: encrypt}
+	} else {
+		name, ok := cleanStorePath(query.Get("name"))
+		if !ok || name == "" {
+			q.Unlock()
+			writeReply(w, nil, bad("Укажите путь файла без .. и пустых частей"))
+			return
+		}
+		owner, _ := q.ownerFor(name, viewer)
+		if !q.writable(owner, name, viewer) {
+			q.Unlock()
+			writeReply(w, nil, bad("Нет доступа к папке"))
+			return
+		}
+		replicas, _ := strconv.Atoi(query.Get("replicas"))
+		if replicas == 0 {
+			replicas = q.folderReplicas(owner, name)
+		}
+		if replicas < 1 || replicas > maxCopies || chunkMiB < 0 || chunkMiB > 4096 {
+			q.Unlock()
+			writeReply(w, nil, bad(fmt.Sprintf("Копий от 1 до %d, кусок до 4096 МиБ", maxCopies)))
+			return
+		}
+		f = StoredFile{ID: rand.Text(), Name: name, Owner: owner, Replicas: replicas, Created: time.Now().Unix(), Encrypted: encrypt}
+	}
+	limit := q.storageLimit(f.Owner)
+	q.Unlock()
+	if limit <= 0 || r.ContentLength > limit {
+		writeReply(w, nil, bad("Превышен лимит хранилища учётной записи"))
+		return
+	}
+	total := r.ContentLength
+	if session != nil && session.Size > 0 {
+		total = session.Size
+	}
+	var progress func(StoredFile) error
+	if session != nil {
+		progress = func(cur StoredFile) error {
+			q.Lock()
+			defer q.Unlock()
+			db := q.database
+			db.Uploads = slices.Clone(q.Uploads)
+			for i := range db.Uploads {
+				if db.Uploads[i].ID == session.ID {
+					db.Uploads[i].Chunks, db.Uploads[i].Sizes = slices.Clone(cur.Chunks), slices.Clone(cur.Sizes)
+				}
+			}
+			return q.save(db)
+		}
+	}
+	out, err := q.uploadWith(r.Context(), r.Body, f, chunkSize(total, chunkMiB), limit, progress)
+	if err == nil && session != nil {
+		// The session ends: the file joins the tree.
+		q.Lock()
+		db := q.database
+		db.Uploads = slices.DeleteFunc(slices.Clone(q.Uploads), func(s UploadSession) bool { return s.ID == session.ID })
+		out.ID = rand.Text()
+		q.commitFile(&db, out)
+		err = q.save(db)
+		q.Unlock()
+	}
+	if err == nil {
+		q.record(r, "storage-upload", out.ID, out.Name, fmt.Sprintf("%d МиБ, кусков %d", out.Size>>20, len(out.Chunks)))
+		q.kickStorage()
+	}
+	writeReply(w, out, err)
+}
+
+/* Public links and shared folders */
+
+func (q *queue) createShare(a fsRequest, owner *string, now time.Time) (any, error) {
+	s := Share{ID: rand.Text(), Created: now.Unix()}
+	if owner != nil {
+		s.Owner = *owner
+	}
+	if len(a.IDs) > 0 {
+		f := q.storedFile(a.IDs[0])
+		if f == nil || !q.writable(f.Owner, f.Name, owner) {
+			return nil, bad("Файл не найден")
+		}
+		s.File = f.ID
+	} else {
+		p, ok := cleanStorePath(a.Folder)
+		if !ok {
+			return nil, bad("Некорректная папка")
+		}
+		s.Folder = p
+	}
+	if a.Replicas < 0 || a.Replicas > 365 {
+		return nil, bad("Срок действия ссылки — до 365 дней; 0 — бессрочно")
+	}
+	if a.Replicas > 0 {
+		s.Expires = now.Add(time.Duration(a.Replicas) * 24 * time.Hour).Unix()
+	}
+	if a.Name != "" {
+		s.Password = secretHash("password:" + a.Name)
+	}
+	secret := rand.Text() + rand.Text()
+	s.Hash = secretHash(secret)
+	db := q.database
+	db.Shares = append(slices.Clone(q.Shares), s)
+	return map[string]string{"URL": "/share/" + secret, "ID": s.ID}, q.save(db)
+}
+
+func (q *queue) createGrant(a fsRequest, owner *string, now time.Time) (any, error) {
+	p, ok := cleanStorePath(a.Folder)
+	if !ok || p == "" {
+		return nil, bad("Выберите папку")
+	}
+	to := ""
+	for _, t := range q.Tenants {
+		if t.ID == a.To || strings.EqualFold(t.Name, a.To) {
+			to = t.ID
+		}
+	}
+	me := ""
+	if owner != nil {
+		me = *owner
+	}
+	if to == "" || to == me {
+		return nil, bad("Пользователь не найден")
+	}
+	g := Grant{ID: rand.Text(), Owner: me, Path: p, To: to, Write: a.Replicas == 1, Created: now.Unix()}
+	db := q.database
+	db.Grants = append(slices.DeleteFunc(slices.Clone(q.Grants), func(x Grant) bool { return x.Owner == me && x.Path == p && x.To == to }), g)
+	return g, q.save(db)
+}
+
+// sharePage serves /share/{secret}[/...]: a file, or a folder listing with
+// downloads, behind an optional password.
+func (q *queue) sharePage(w http.ResponseWriter, r *http.Request) {
+	rest := strings.TrimPrefix(r.URL.Path, "/share/")
+	secret, sub, _ := strings.Cut(rest, "/")
+	now := time.Now()
+	q.Lock()
+	s := q.share(secret, now)
+	var sh Share
+	if s != nil {
+		sh = *s
+	}
+	q.Unlock()
+	if s == nil {
+		page(w, http.StatusNotFound, "Ссылка недействительна", "Ссылка не существует или срок её действия истёк.")
+		return
+	}
+	pass := r.URL.Query().Get("p")
+	if sh.Password != "" && secretHash("password:"+pass) != sh.Password {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		fmt.Fprintf(w, `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Пароль</title><style>body{font:16px/1.5 system-ui;max-width:28rem;margin:15vh auto;padding:0 20px}input,button{font:inherit;padding:8px 12px}</style><h1>Файл защищён паролем</h1><form><input type="password" name="p" placeholder="Пароль" autofocus> <button>Открыть</button></form>`)
+		return
+	}
+	q.Lock()
+	var files []StoredFile
+	for _, f := range q.Files {
+		if f.live() && (sh.File == f.ID || sh.File == "" && f.Owner == sh.Owner && under(f.Name, sh.Folder)) {
+			files = append(files, f)
+		}
+	}
+	q.countShare(sh.ID)
+	q.Unlock()
+	if sh.File != "" || strings.HasPrefix(sub, "f/") {
+		id := strings.TrimPrefix(sub, "f/")
+		for _, f := range files {
+			if sh.File == f.ID || f.ID == id {
+				q.serveStored(w, r, f, r.URL.Query().Get("inline") == "1")
+				return
+			}
+		}
+		http.NotFound(w, r)
+		return
+	}
+	if sub == "zip" {
+		o := sh.Owner
+		q.serveFolderZip(w, sh.Folder, &o)
+		return
+	}
+	suffix := ""
+	if pass != "" {
+		suffix = "?p=" + urlPathEscape(pass)
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'")
+	fmt.Fprintf(w, `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>%s</title><style>body{font:15px/1.5 system-ui;max-width:48rem;margin:6vh auto;padding:0 20px;color:#15171c}a{color:#3d3bf3}td{padding:6px 12px 6px 0;border-bottom:1px solid #e4e6ea}small{color:#646a76}</style><h1>%s</h1><p><a href="/share/%s/zip%s">Скачать всё одним архивом</a></p><table>`,
+		html.EscapeString(shareLabel(sh)), html.EscapeString(shareLabel(sh)), secret, suffix)
+	sort.Slice(files, func(i, j int) bool { return files[i].Name < files[j].Name })
+	for _, f := range files {
+		rel := strings.TrimPrefix(strings.TrimPrefix(f.Name, sh.Folder), "/")
+		fmt.Fprintf(w, `<tr><td><a href="/share/%s/f/%s%s">%s</a></td><td><small>%.1f МиБ</small></td></tr>`, secret, f.ID, suffix, html.EscapeString(rel), float64(f.Size)/(1<<20))
+	}
+	fmt.Fprint(w, `</table>`)
+}
+
+func (q *queue) countShare(id string) {
+	db := q.database
+	db.Shares = slices.Clone(q.Shares)
+	for i := range db.Shares {
+		if db.Shares[i].ID == id {
+			db.Shares[i].Downloads++
+		}
+	}
+	q.save(db)
+}
+
+type chunkView struct {
+	Index   int
+	Digest  string
+	Size    int64
+	Devices []chunkCopy
+}
+
+type chunkCopy struct {
+	Device, Machine string
+	Online          bool
+}
+
+type versionView struct {
+	ID                  string
+	Size                int64
+	Created, Superseded int64
+}
+
+// fileDetail lists a file's chunks with their copies, its earlier versions
+// and its access. Called with q locked.
+func (q *queue) fileDetail(id string, owner *string) (any, error) {
+	f := q.storedFile(id)
+	if f == nil || !q.visible(*f, owner) {
+		return nil, bad("Файл не найден")
+	}
+	online := map[string]bool{}
+	for _, p := range q.nodes {
+		if p.Storage {
+			online[p.Name] = true
+		}
+	}
+	machines := q.machines()
+	label := map[string]string{}
+	devices := map[string]int{}
+	chunks := make([]chunkView, len(f.Chunks))
+	for i, c := range f.Chunks {
+		v := chunkView{Index: i + 1, Digest: c, Size: f.Sizes[i]}
+		for _, h := range q.Blobs[c].Holders {
+			cp := chunkCopy{Device: h, Online: h == mainHolder || online[h]}
+			if h == mainHolder {
+				cp.Device, cp.Machine = "Main (временно)", "Main"
+			} else {
+				m := machines[h]
+				if m == "" {
+					m = q.machineOf(h)
+				}
+				if label[m] == "" {
+					label[m] = fmt.Sprintf("Компьютер %d", len(label)+1)
+				}
+				cp.Machine = label[m]
+				devices[h]++
+			}
+			v.Devices = append(v.Devices, cp)
+		}
+		chunks[i] = v
+	}
+	var perDevice []map[string]any
+	for name, n := range devices {
+		perDevice = append(perDevice, map[string]any{"Device": name, "Chunks": n, "Online": online[name]})
+	}
+	sort.Slice(perDevice, func(i, j int) bool { return perDevice[i]["Device"].(string) < perDevice[j]["Device"].(string) })
+	var versions []versionView
+	for _, x := range q.Files {
+		if x.Superseded > 0 && x.Owner == f.Owner && x.Name == f.Name {
+			versions = append(versions, versionView{x.ID, x.Size, x.Created, x.Superseded})
+		}
+	}
+	sort.Slice(versions, func(i, j int) bool { return versions[i].Created > versions[j].Created })
+	var fv fileView
+	for _, x := range q.storageView(owner)["Files"].([]fileView) {
+		if x.ID == id {
+			fv = x
+		}
+	}
+	return map[string]any{"File": fv, "Chunks": chunks, "Devices": perDevice, "MaxCopies": maxCopies, "Versions": versions,
+		"Writable": q.writable(f.Owner, f.Name, owner), "Type": strings.TrimPrefix(path.Ext(f.Name), ".")}, nil
+}
+
+var _ = hex.EncodeToString

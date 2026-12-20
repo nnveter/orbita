@@ -3,6 +3,7 @@ package main
 import (
 	"crypto/rand"
 	_ "embed"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"math"
@@ -93,16 +94,25 @@ func (q *queue) submitGroup(a request, now time.Time) (Job, error) {
 	}
 	inputs := a.Batch
 	var chunks []string
+	var encrypted []bool
 	if t.Dataset != "" {
 		// One part per chunk of a stored file; a part reads its chunk.
-		f := q.storedFile(t.Dataset)
-		if f == nil {
-			return Job{}, bad("Файл хранилища не найден")
+		files, err := q.datasetFiles(t.Dataset, t.Owner)
+		if err != nil {
+			return Job{}, err
 		}
 		if t.Kind != "local" && t.Kind != "wasm" && t.Kind != "program" && t.Kind != "grep" && t.Kind != "image" {
 			return Job{}, bad("Файл обрабатывают программы, образы контейнеров, профили, модули WebAssembly и поиск текста")
 		}
-		chunks = f.Chunks
+		for _, f := range files {
+			for _, c := range f.Chunks {
+				chunks = append(chunks, c)
+				encrypted = append(encrypted, f.Encrypted)
+			}
+		}
+		if len(chunks) == 0 {
+			return Job{}, bad("В выбранной папке нет файлов")
+		}
 		inputs = make([]string, len(chunks))
 		if p.Merge == "" && t.Kind == "grep" {
 			p.Merge = "sum"
@@ -177,6 +187,10 @@ func (q *queue) submitGroup(a request, now time.Time) (Job, error) {
 		a.assignInput(&part, i, input)
 		if chunks != nil {
 			part.Input, part.Stream, part.Blob = "", nil, chunks[i]
+			part.BlobKey, part.BlobIV = "", ""
+			if encrypted[i] {
+				part.BlobKey, part.BlobIV = hex.EncodeToString(q.storageKey()), q.Blobs[chunks[i]].IV
+			}
 		}
 		if part.Stream != nil {
 			db.Jobs[len(q.Jobs)].InputBytes += part.Stream.Bytes
@@ -417,4 +431,33 @@ func (q *queue) changeGroup(root Job, a request, now time.Time) (any, error) {
 		}
 	}
 	return true, nil
+}
+
+// datasetFiles resolves the input of a task over storage: a file, or a
+// folder written as "folder:PATH" with every file under it in path order.
+// Called with q locked.
+func (q *queue) datasetFiles(id, owner string) ([]StoredFile, error) {
+	viewer := &owner
+	if owner == "" {
+		viewer = nil
+	}
+	if p, ok := strings.CutPrefix(id, "folder:"); ok {
+		p, ok = cleanStorePath(p)
+		if !ok {
+			return nil, bad("Некорректная папка")
+		}
+		var out []StoredFile
+		for _, f := range q.Files {
+			if f.live() && under(f.Name, p) && q.visible(f, viewer) {
+				out = append(out, f)
+			}
+		}
+		sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+		return out, nil
+	}
+	f := q.storedFile(id)
+	if f == nil || !f.live() || !q.visible(*f, viewer) {
+		return nil, bad("Файл хранилища не найден")
+	}
+	return []StoredFile{*f}, nil
 }

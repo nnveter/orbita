@@ -178,6 +178,9 @@ func (q *queue) receiveOutput(w http.ResponseWriter, r *http.Request, key string
 	if folder == "" {
 		folder = root.ID
 	}
+	if root.OutputDir != "" {
+		folder = root.OutputDir
+	}
 	stored := folder + "/" + name
 	if j.Parent != "" {
 		stored = fmt.Sprintf("%s/part-%04d/%s", folder, j.Index, name)

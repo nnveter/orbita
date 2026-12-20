@@ -1327,6 +1327,9 @@ func (q *queue) hostingAdmin(a hostingAdmin, now time.Time) (any, error) {
 		})
 		db.Domains = slices.DeleteFunc(slices.Clone(q.Domains), func(d Domain) bool { return d.Owner == a.ID })
 		db.Files = slices.DeleteFunc(slices.Clone(q.Files), func(f StoredFile) bool { return f.Owner == a.ID })
+		db.Folders = slices.DeleteFunc(slices.Clone(q.Folders), func(f Folder) bool { return f.Owner == a.ID })
+		db.Grants = slices.DeleteFunc(slices.Clone(q.Grants), func(g Grant) bool { return g.Owner == a.ID || g.To == a.ID })
+		db.Shares = slices.DeleteFunc(slices.Clone(q.Shares), func(s Share) bool { return s.Owner == a.ID })
 		db.Services = slices.DeleteFunc(slices.Clone(q.Services), func(s Service) bool {
 			if s.Owner == a.ID {
 				modules = append(modules, s.Module)
@@ -1783,6 +1786,8 @@ func (q *queue) hostingAgent(w http.ResponseWriter, r *http.Request, path, worke
 		q.storageTunnel(w, r, h)
 	case "storage-output":
 		q.receiveOutput(w, r, h)
+	case "storage-imported":
+		q.receiveImported(w, r, h)
 	case "buildlog":
 		q.receiveBuildLog(w, r, h)
 	case "artifact":

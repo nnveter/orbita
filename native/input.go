@@ -212,7 +212,7 @@ func openInput(ctx context.Context, base, key string, n Node, j Job) (io.ReadClo
 		// A chunk kept here is read from disk; otherwise Main relays it from
 		// a device that keeps it.
 		if f, ok := openLocalBlob(j.Blob); ok {
-			return f, nil
+			return agentDecryptor(j, f), nil
 		}
 		b, err := json.Marshal(Poll{Node: n})
 		if err != nil {
@@ -233,7 +233,7 @@ func openInput(ctx context.Context, base, key string, n Node, j Job) (io.ReadClo
 			resp.Body.Close()
 			return nil, fmt.Errorf("кусок файла недоступен: %s", strings.TrimSpace(string(msg)))
 		}
-		return resp.Body, nil
+		return agentDecryptor(j, resp.Body), nil
 	}
 	if j.Stream == nil && j.InputFrom == "" {
 		return io.NopCloser(strings.NewReader(j.Input)), nil

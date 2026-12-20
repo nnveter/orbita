@@ -94,6 +94,11 @@ type Task struct {
 	InputFrom string `json:",omitempty"`
 	// OutPaths are files inside a container to keep as outputs (TES).
 	OutPaths []string `json:",omitempty"`
+	// OutputDir is the storage folder for output files.
+	OutputDir string `json:",omitempty"`
+	// BlobKey and BlobIV decrypt the chunk of a part of an encrypted file.
+	BlobKey string `json:",omitempty"`
+	BlobIV  string `json:",omitempty"`
 	// MeshToken and MeshParts let parts of a group talk through Main.
 	MeshToken string `json:",omitempty"`
 	MeshParts int    `json:",omitempty"`
@@ -158,6 +163,8 @@ func (t Task) valid() bool {
 			}
 		}
 		return size <= 1<<20 && t.Module == ""
+	case "fetch":
+		return strings.HasPrefix(t.Input, "http") && len(t.Input) <= 2000 && t.Root != "" && !t.GPU
 	case "grep":
 		return len(t.Pattern) >= 1 && len(t.Pattern) <= 1024 && !strings.ContainsAny(t.Pattern, "\n\r") && (t.Count == "" || t.Count == "lines" || t.Count == "matches") && !t.GPU && t.Module == "" &&
 			(t.Blob == "" || blobName.MatchString(t.Blob))
@@ -276,9 +283,16 @@ type database struct {
 	Settings    Settings     `json:",omitzero"`
 	// Schedules repeat tasks by cron expressions.
 	Schedules []Schedule `json:",omitempty"`
-	// Storage: chunks by digest and the files made of them.
-	Blobs map[string]Blob `json:",omitempty"`
-	Files []StoredFile    `json:",omitempty"`
+	// Storage: chunks by digest and the files made of them, folders,
+	// resumable uploads, shared folders, public links and the key that
+	// encrypts chunks on devices.
+	Folders    []Folder        `json:",omitempty"`
+	Uploads    []UploadSession `json:",omitempty"`
+	Grants     []Grant         `json:",omitempty"`
+	Shares     []Share         `json:",omitempty"`
+	StorageKey string          `json:",omitempty"`
+	Blobs      map[string]Blob `json:",omitempty"`
+	Files      []StoredFile    `json:",omitempty"`
 }
 type counters struct {
 	Polls, Results, Failed, Retried, Timeouts, Submitted, Saves, Speculated uint64
@@ -311,12 +325,13 @@ type queue struct {
 	auditMu sync.Mutex
 	denied  time.Time
 	// Hosting state that is rebuilt from agents after a restart.
-	replicas  map[string]*replica
-	hosts     map[string]*hostInfo
-	avoid     map[string]time.Time // service/device pairs to skip after a failure
-	traffic   map[string]*serviceTraffic
-	stores    map[string]chan net.Conn // idle storage connections per agent
-	uploading map[string]int           // chunks of uploads in progress
+	replicas   map[string]*replica
+	hosts      map[string]*hostInfo
+	avoid      map[string]time.Time // service/device pairs to skip after a failure
+	traffic    map[string]*serviceTraffic
+	stores     map[string]chan net.Conn // idle storage connections per agent
+	uploading  map[string]int           // chunks of uploads in progress
+	scrubState scrubInfo
 	// lastMachine remembers the computer of devices seen since Main started.
 	lastMachine map[string]string
 	mainIPs     []string             // IPv4 addresses of the public host of Main
@@ -520,7 +535,7 @@ func (q *queue) settleOne(db *database, i int, r Result, worker string, now time
 // eligible reports whether node n could ever run j, ignoring current load.
 func (q *queue) eligible(j Job, n Node) bool {
 	return !q.Paused[n.Name] && (j.Stream == nil || n.InputStream) && (j.Blob == "" || n.ReadsBlobs) && (j.Target == "" || j.Target == n.Name) &&
-		(j.Kind != "image" || n.Code && slices.Contains(n.Builders, "image")) && (j.InputFrom == "" || n.ReadsBlobs) && q.hasLabels(j, n) &&
+		(j.Kind != "image" || n.Code && slices.Contains(n.Builders, "image")) && (j.Kind != "fetch" || n.Storage && !q.Agents[n.Name].Drain) && (j.InputFrom == "" || n.ReadsBlobs) && q.hasLabels(j, n) &&
 		j.Resources.fits(n.Resources) && j.DiskMiB <= n.DiskMiB && (!j.GPU || n.GPU != "") && (j.Kind != "local" || slices.Contains(n.Profiles, j.Profile)) && (j.Kind != "program" && j.Kind != "build" || n.Code) &&
 		(j.OS == "" || j.OS == n.OS) && (!j.Shared || q.Shared[n.Name])
 }
