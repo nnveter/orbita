@@ -139,7 +139,19 @@ type counters struct {
 	SaveSeconds                                                 float64
 	SavedBytes                                                  int
 }
+
+// loadPoint is one point of the cluster load history shown on the overview.
+type loadPoint struct {
+	T                int64
+	CPU, MiB         int
+	UsedCPU, UsedMiB float64
+	Running, Pending int
+}
+
+const historySize = 240 // 20 minutes at one sample per 5 seconds
+
 type queue struct {
+	history []loadPoint
 	sync.Mutex
 	file string
 	database
@@ -544,6 +556,32 @@ func (q *queue) poll(p Poll, now time.Time, key string) ([]Job, error) {
 	return assigned, nil
 }
 
+// recordLoad appends a load point. Called with q locked.
+func (q *queue) recordLoad(now time.Time) {
+	var s loadPoint
+	s.T = now.Unix()
+	for _, p := range q.nodes {
+		s.CPU += p.CPU
+		s.MiB += p.MiB
+		s.UsedCPU += p.UsedCPU
+		s.UsedMiB += p.UsedMiB
+	}
+	for _, j := range q.Jobs {
+		if j.State != "pending" || j.Plan != nil {
+			continue
+		}
+		if _, ok := q.leases[j.ID]; ok {
+			s.Running++
+		} else {
+			s.Pending++
+		}
+	}
+	q.history = append(q.history, s)
+	if len(q.history) > historySize {
+		q.history = slices.Clone(q.history[len(q.history)-historySize:])
+	}
+}
+
 // sameAssignment tells a long poll that nothing new happened for the agent.
 func sameAssignment(jobs []Job, active []string) bool {
 	if len(jobs) != len(active) {
@@ -642,5 +680,5 @@ func (q *queue) status() any {
 		keys = append(keys, k)
 	}
 	sort.Strings(keys)
-	return map[string]any{"Nodes": list, "Jobs": jobs, "Keys": keys, "Version": version, "Now": time.Now().UnixMilli(), "Since": q.started.Unix()}
+	return map[string]any{"Nodes": list, "Jobs": jobs, "Keys": keys, "Version": version, "Now": time.Now().UnixMilli(), "Since": q.started.Unix(), "History": q.history}
 }

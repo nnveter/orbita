@@ -332,3 +332,22 @@ func TestPurgeRemovesFinishedOnly(t *testing.T) {
 		t.Fatal("purge left the output file")
 	}
 }
+
+func TestLoadHistory(t *testing.T) {
+	q, _ := newQueue(t)
+	add(t, q, Task{Resources: Resources{1, 256}, Kind: "local", Profile: "stats"})
+	now := time.Now()
+	n := node("a", 4)
+	n.UsedCPU = 1.5
+	q.poll(Poll{Node: n}, now, "k")
+	for i := 0; i < historySize+10; i++ {
+		q.recordLoad(now)
+	}
+	if len(q.history) != historySize {
+		t.Fatal("history must be bounded", len(q.history))
+	}
+	s := q.history[len(q.history)-1]
+	if s.CPU != 4 || s.UsedCPU != 1.5 || s.Running != 1 || s.Pending != 0 {
+		t.Fatal("sample", s)
+	}
+}

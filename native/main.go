@@ -96,6 +96,14 @@ func main() {
 		if err != nil {
 			log.Fatal(err)
 		}
+		go func() {
+			for now := range time.Tick(5 * time.Second) {
+				q.Lock()
+				q.expire(now)
+				q.recordLoad(now)
+				q.Unlock()
+			}
+		}()
 		s := &http.Server{Addr: *addr, Handler: q.api(admin, worker), ReadTimeout: 10 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second}
 		log.Printf("main %s listening on %s", version, *addr)
 		log.Fatal(s.ListenAndServe())

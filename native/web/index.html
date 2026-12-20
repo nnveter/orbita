@@ -39,7 +39,7 @@
           <a href="#log"><span data-icon="journal"></span><b>Журнал</b></a>
         </nav>
         <div class="railFoot">
-          <button id="live" class="ghost live" title="Состояние связи с Main"><i></i><span>Подключение</span></button>
+          <button id="live" class="ghost live" title="Состояние связи с Main"><i></i><span>Подключение…</span></button>
           <div class="railTools">
             <button id="theme" class="ghost icon" aria-label="Сменить тему" title="Сменить тему"></button>
             <button id="help" class="ghost icon" aria-label="Справка" title="Справка (?)" data-icon="help"></button>
@@ -55,21 +55,33 @@
             <p id="lede" class="lede"></p>
           </div>
           <div class="actions">
-            <button id="add"><span data-icon="link"></span>Подключить устройство</button>
+            <button id="add" aria-label="Подключить устройство" title="Подключить устройство"><span data-icon="link"></span><span class="txt">Подключить устройство</span></button>
             <button id="new" class="primary"><span data-icon="plus"></span>Новая задача<kbd>N</kbd></button>
           </div>
         </header>
         <div id="offline" role="status" hidden></div>
 
         <section id="view-home" class="view">
-          <div class="block">
-            <div class="head"><h2>Загрузка устройств</h2><a class="more" href="#nodes">Все устройства</a></div>
-            <div id="lanes" class="lanes"></div>
+          <div id="start" class="start" hidden></div>
+          <div id="kpis" class="kpis" aria-live="off"></div>
+          <div class="split">
+            <div class="block">
+              <div class="head"><h2>Устройства</h2><a class="more" href="#nodes">Подробнее</a></div>
+              <div id="lanes" class="lanes"></div>
+              <p class="legend">Каждая ячейка — один CPU. Цвет показывает, какая задача его занимает, тонкая линия под ячейками — реальную нагрузку. Нажмите на цветной участок, чтобы открыть задачу.</p>
+            </div>
+            <div class="block">
+              <div class="head"><h2>Требует внимания</h2></div>
+              <div id="attention" class="attention"></div>
+            </div>
           </div>
           <div class="block">
-            <div class="head"><h2>Задачи</h2><a class="more" href="#jobs">Все задачи</a></div>
-            <div id="homeStates" class="chips"></div>
-            <div class="tableWrap" role="region" aria-label="Последние задачи" tabindex="0"><table class="jobs"><thead><tr><th>Задача</th><th>Статус</th><th>Устройство</th><th>Ресурсы</th><th>Время</th></tr></thead><tbody id="homeJobs"></tbody></table></div>
+            <div class="head"><h2>Выполняется сейчас</h2><a class="more" href="#jobs">Все задачи</a></div>
+            <div id="active" class="feed"></div>
+          </div>
+          <div class="block">
+            <div class="head"><h2>Недавно завершены</h2><a class="more" href="#jobs" data-status="done">История</a></div>
+            <div id="recent" class="feed"></div>
           </div>
         </section>
 

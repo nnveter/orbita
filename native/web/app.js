@@ -29,7 +29,8 @@ const hue = (id) => {
   let h = 0;
   for (const c of String(id)) h = (h * 31 + c.charCodeAt(0)) >>> 0;
   // Hand-picked hues that stay legible in both themes.
-  return [268, 205, 160, 300, 235, 28, 330, 185, 250, 140][h % 10];
+  // Reds, greens and ambers are left to statuses.
+  return [268, 222, 196, 300, 245, 325, 182, 285][h % 8];
 };
 let skew = 0;
 const now = () => Date.now() + skew;
@@ -265,7 +266,7 @@ function apply(d) {
     $('token').value = '';
     seen = new Set(d.Jobs.map((j) => j.ID));
   }
-  setLive(true, 'В сети');
+  setLive(true, 'Обновляется вживую');
   render();
   for (const j of d.Jobs) seen.add(j.ID);
   refreshSheet();
@@ -357,7 +358,13 @@ function lede() {
   const t = totals(),
     c = tally(),
     n = data.Nodes.length;
-  if (view === 'home' || view === 'nodes') {
+  if (view === 'home') {
+    if (!n) return 'Подключите первое устройство, чтобы запускать задачи.';
+    const failed = data.Jobs.filter((j) => j.State === 'failed' && now() / 1000 - j.Finished < 86400).length;
+    const work = c.running ? `выполняется ${count(c.running, 'задача', 'задачи', 'задач')}` : 'задач в работе нет';
+    return `${count(n, 'устройство', 'устройства', 'устройств')} в сети, ${work}${c.pending ? `, ${c.pending} в очереди` : ''}.${failed ? ` <b class="badText">${count(failed, 'ошибка', 'ошибки', 'ошибок')} за сутки.</b>` : ''}`;
+  }
+  if (view === 'nodes') {
     if (!n) return 'Нет подключённых устройств. Подключите компьютер, чтобы запускать задачи.';
     return `${count(n, 'устройство', 'устройства', 'устройств')} в сети: <b>${nf(t.cpu, 0)} CPU</b> и <b>${mib(t.mem)}</b>. Сейчас нагрузка ${nf(t.usedCPU)} CPU, свободно для новых задач ${nf(t.freeCPU, 0)} CPU.`;
   }
@@ -371,12 +378,7 @@ function render() {
   $('navJobs').textContent = c.running + c.pending || '';
   $('navNodes').textContent = data.Nodes.length || '';
   $('lede').innerHTML = lede();
-  if (view === 'home') {
-    put($('lanes'), lanes(data.Nodes));
-    put($('homeStates'), chips(c, true));
-    const recent = [...data.Jobs].reverse().sort((a, b) => rank(a) - rank(b)).slice(0, 8);
-    put($('homeJobs'), rows(recent, false));
-  }
+  if (view === 'home') renderHome(c);
   if (view === 'jobs') renderJobs(c);
   if (view === 'nodes') renderNodes();
   markSelected();
@@ -398,7 +400,7 @@ function track(total, parts, used, unit, ticks) {
   const segs = parts
     .map((p) => {
       const w = total ? Math.min(100 - x, (p.v / total) * 100) : 0;
-      const html = `<span class="seg${p.gpu ? ' gpu' : ''}" style="left:${x}%;width:${w}%;--h:${hue(p.id)}" title="${esc(p.name)}: ${p.label}"></span>`;
+      const html = `<span class="seg${p.gpu ? ' gpu' : ''}" data-open="${p.id}" style="left:${x}%;width:${w}%;--h:${hue(p.id)}" title="${esc(p.name)}: ${p.label}. Нажмите, чтобы открыть"></span>`;
       x += w;
       return html;
     })
@@ -422,12 +424,171 @@ function lanes(ns) {
   return ns
     .map(
       (n) => `<div class="lane" data-node="${esc(n.Name)}" role="button" tabindex="0" data-focus="lane-${esc(n.Name)}" aria-label="${esc(n.Name)}">
-  <div class="who"><b><i class="dot ${nodeState(n)}"></i>${esc(n.Name)}</b><small>${esc(osName(n.OS))}, ${nodeLabel(n).toLowerCase()}</small></div>
+  <div class="who" title="${esc(n.Name)}"><b><i class="dot ${nodeState(n)}"></i><span>${esc(n.Name)}</span></b><small>${esc(osName(n.OS))}, ${nodeLabel(n).toLowerCase()}</small></div>
   ${meters(n)}
   <div class="nums"><b>${nf(n.UsedCPU)} / ${n.Total.CPU} CPU</b><span>${mib(n.UsedMiB)} / ${mib(n.Total.MiB)}</span></div>
 </div>`,
     )
     .join('');
+}
+
+/* Overview */
+const historyLen = 240;
+let hover = null;
+const series = {
+  cpu: { pick: (h) => h.UsedCPU, max: (h) => h.CPU, fmt: (v) => nf(v) + ' CPU' },
+  mem: { pick: (h) => h.UsedMiB, max: (h) => h.MiB, fmt: (v) => mib(v) },
+  run: { pick: (h) => h.Running, max: () => 1, fmt: (v) => count(v, 'запуск', 'запуска', 'запусков') + ' в работе' },
+};
+function spark(points, max, key) {
+  const W = 240,
+    H = 44;
+  if (points.length < 2)
+    return `<svg class="spark" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" aria-hidden="true"><line class="base" x1="0" y1="${H - 1}" x2="${W}" y2="${H - 1}" vector-effect="non-scaling-stroke"/></svg>`;
+  const top = Math.max(max, ...points.map((p) => p.v), 1e-9);
+  const step = W / (historyLen - 1);
+  const off = (historyLen - points.length) * step;
+  const xy = points.map((p, i) => [off + i * step, H - 2 - (p.v / top) * (H - 6)]);
+  const line = xy.map(([x, y], i) => (i ? 'L' : 'M') + x.toFixed(1) + ' ' + y.toFixed(1)).join('');
+  const [lx, ly] = xy.at(-1);
+  return `<svg class="spark" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" data-spark="${key}" role="img" aria-label="График за последние 20 минут"><line class="base" x1="0" y1="${H - 1}" x2="${W}" y2="${H - 1}" vector-effect="non-scaling-stroke"/><path class="area" d="${line}L${lx.toFixed(1)} ${H}L${off.toFixed(1)} ${H}Z"/><path class="line" d="${line}" vector-effect="non-scaling-stroke"/><line class="now" x1="${lx.toFixed(1)}" x2="${lx.toFixed(1)}" y1="${ly.toFixed(1)}" y2="${ly.toFixed(1)}" vector-effect="non-scaling-stroke"/></svg>`;
+}
+function kpis(c) {
+  const t = totals(),
+    h = data.History || [];
+  const pct = t.cpu ? Math.round((100 * t.usedCPU) / t.cpu) : 0;
+  const memUsed = data.Nodes.reduce((s, n) => s + n.UsedMiB, 0);
+  const hour = data.Jobs.filter((j) => j.Finished && now() / 1000 - j.Finished < 3600);
+  const done = hour.filter((j) => j.State === 'done').length,
+    failed = hour.filter((j) => j.State === 'failed').length;
+  const tile = (key, label, value, unit, note, chart) =>
+    `<div class="kpi" data-kpi="${key}"><span class="label">${label}</span><div class="value"><b>${value}</b>${unit ? `<span>${unit}</span>` : ''}</div><span class="note">${note}</span>${chart || ''}${chart?.startsWith('<svg') ? '<span class="axis" aria-hidden="true"><span>20 мин назад</span><span>сейчас</span></span>' : ''}</div>`;
+  const pts = (k) => h.map((x) => ({ v: series[k].pick(x), t: x.T }));
+  const peak = (k) => Math.max(0, ...h.map(series[k].max));
+  const [mv, mu] = mib(memUsed).split(' ');
+  return [
+    tile('cpu', 'Нагрузка процессоров', nf(t.usedCPU), `из ${nf(t.cpu, 0)} CPU`, t.cpu ? `${pct}%, свободно для задач ${nf(t.freeCPU, 0)} CPU` : 'Нет устройств', spark(pts('cpu'), peak('cpu'), 'cpu')),
+    tile('mem', 'Память агентов', mv, `${mu} из ${mib(t.mem)}`, 'Измерено на устройствах', spark(pts('mem'), peak('mem'), 'mem')),
+    tile('run', 'Задачи', String(c.running), plural(c.running, 'выполняется', 'выполняются', 'выполняются'), c.pending ? `В очереди ещё ${c.pending}` : 'Очередь пуста', spark(pts('run'), 1, 'run')),
+    tile(
+      'hour',
+      'За последний час',
+      String(done),
+      plural(done, 'готова', 'готовы', 'готово'),
+      failed ? `<span class="badText">${count(failed, 'ошибка', 'ошибки', 'ошибок')}</span>` : 'Без ошибок',
+      `<div class="ratio" role="img" aria-label="Готово ${done}, ошибок ${failed}">${done + failed ? `<i class="ok" style="flex:${done}"></i><i class="bad" style="flex:${failed}"></i>` : '<i></i>'}</div>`,
+    ),
+  ].join('');
+}
+// The probe shows the value under the pointer and survives live re-renders.
+function showHover() {
+  if (!hover) return;
+  const el = document.querySelector(`[data-kpi="${hover.key}"]`);
+  const h = data.History || [];
+  if (!el || h.length < 2) return;
+  const start = historyLen - h.length;
+  const i = Math.max(0, Math.min(h.length - 1, Math.round(hover.f * (historyLen - 1)) - start));
+  const p = h[i];
+  const s = series[hover.key];
+  el.querySelector('.note').textContent = new Date(p.T * 1000).toLocaleTimeString('ru-RU') + ', ' + s.fmt(s.pick(p));
+  const x = ((start + i) / (historyLen - 1)) * 240;
+  el.querySelector('svg').insertAdjacentHTML('beforeend', `<line class="probe" x1="${x}" x2="${x}" y1="0" y2="44" vector-effect="non-scaling-stroke"/>`);
+}
+$('kpis').addEventListener('pointermove', (e) => {
+  const svg = e.target.closest('svg[data-spark]');
+  if (!svg) return;
+  const r = svg.getBoundingClientRect();
+  hover = { key: svg.dataset.spark, f: (e.clientX - r.left) / r.width };
+  $('kpis')._html = null;
+  render();
+});
+$('kpis').addEventListener('pointerleave', () => {
+  hover = null;
+  $('kpis')._html = null;
+  render();
+});
+
+function attention() {
+  const items = [];
+  const add = (level, title, text, attrs, action) => items.push({ level, title, text, attrs, action });
+  const day = data.Jobs.filter((j) => j.State === 'failed' && now() / 1000 - j.Finished < 86400).sort((a, b) => b.Finished - a.Finished);
+  for (const j of day.slice(0, 3)) add('bad', 'Ошибка: ' + jobName(j), (j.Error || '').split('\n')[0], `data-open="${j.ID}"`, 'Открыть');
+  if (day.length > 3) add('bad', `Ещё ${count(day.length - 3, 'ошибка', 'ошибки', 'ошибок')} за сутки`, '', 'data-status="failed"', 'Показать');
+  for (const j of data.Jobs.filter((j) => j.State === 'pending' && !j.Running)) {
+    const w = why(groupNeed(j));
+    if (w.blocked) add('warn', 'Не запустится: ' + jobName(j), w.text, `data-open="${j.ID}"`, 'Открыть');
+  }
+  for (const n of data.Nodes.filter((n) => n.Paused))
+    add('warn', `${n.Name} на паузе`, 'Новые задачи на это устройство не выдаются.', `data-do="resume" data-name="${esc(n.Name)}"`, 'Возобновить');
+  for (const n of data.Nodes.filter((n) => n.Version !== data.Version))
+    add('info', `Агент ${n.Name} устарел`, `Версия ${n.Version || 'до 1.3'}, у Main ${data.Version}. Обновите агент на устройстве.`, `data-node="${esc(n.Name)}"`, 'Подробнее');
+  for (const k of data.Keys.filter((k) => !data.Nodes.some((n) => n.Name === k)))
+    add('info', `${k} не в сети`, 'Ключ выпущен, но устройство сейчас не подключено.', 'data-go="nodes"', 'Устройства');
+  if (!items.length)
+    return `<div class="calm">${icon('check', 20)}<div><b>Всё в порядке</b><span>Ошибок, пауз и заблокированных задач нет.</span></div></div>`;
+  return items
+    .slice(0, 7)
+    .map(
+      (i) =>
+        `<div class="alert ${i.level}"><i aria-hidden="true"></i><div><b>${esc(i.title)}</b>${i.text ? `<span>${esc(i.text)}</span>` : ''}</div><button ${i.attrs}>${i.action}</button></div>`,
+    )
+    .join('');
+}
+function eta(j) {
+  if (!j.Plan || j.Completed < 3 || j.Completed >= j.Plan.Parts) return '';
+  const spent = now() / 1000 - j.Created;
+  const left = ((j.Plan.Parts - j.Completed) * spent) / j.Completed;
+  return left < 60 ? 'меньше минуты' : 'около ' + span(Math.round(left / 60) * 60);
+}
+function feedRow(j, live) {
+  const pct = j.Plan ? Math.floor((100 * j.Completed) / j.Plan.Parts) : null;
+  const kind = live ? `<span class="kind tint" style="--h:${hue(j.ID)}">` : '<span class="kind">';
+  const right = live
+    ? `<span class="t">${elapsed(j)}</span>${eta(j) ? `<small>осталось ${eta(j)}</small>` : ''}`
+    : `<span class="t">${j.State === 'done' || j.State === 'failed' ? ms(j.DurationMS) : '—'}</span><small title="${stamp(j.Finished)}">${ago(j.Finished)}</small>`;
+  const progress =
+    pct != null && live
+      ? `<span class="progress wide" aria-hidden="true"><i style="width:${pct}%"></i></span><small>${pct}%, ${j.Completed} из ${j.Plan.Parts}${live && j.Running ? `, в работе ${j.Running}` : ''}</small>`
+      : `<small>${j.Plan ? count(j.Plan.Parts, 'часть', 'части', 'частей') + ', ' : ''}${j.CPU} CPU, ${mib(j.MiB)}${j.GPU ? ', GPU' : ''}</small>`;
+  return `<div class="item" data-open="${j.ID}" role="button" tabindex="0" data-focus="f-${j.ID}">
+  ${kind}${icon(kindIcon(j), 16)}</span>
+  <div class="what"><b>${esc(jobName(j))}${j.Priority ? ` <span class="prio ${j.Priority > 0 ? 'up' : 'low'}" title="Приоритет">${j.Priority > 0 ? '+' : '−'}${Math.abs(j.Priority)}</span>` : ''}</b><small>${live ? '' : `<span class="state ${j.State}">${states[j.State]}</span> `}${where(j)}</small></div>
+  <div class="how">${progress}</div>
+  <div class="when">${right}</div>
+</div>`;
+}
+function startGuide() {
+  const steps = [
+    [data.Nodes.length > 0, 'Подключите устройство', 'Выпустите ключ и запустите агент на компьютере, который будет считать.', '<button class="primary" data-pair>Подключить устройство</button>'],
+    [data.Jobs.length > 0, 'Запустите тестовую задачу', 'Расчёт π проверит, что устройства получают работу.', '<button data-create>Новая задача</button>'],
+    [data.Jobs.some((j) => j.State === 'done'), 'Посмотрите результат', 'Откройте готовую задачу, чтобы увидеть ответ.', ''],
+  ];
+  return `<h2>Начало работы</h2><ol>${steps
+    .map(
+      ([ok, t, d, b], i) =>
+        `<li class="${ok ? 'ok' : ''}"><span class="n">${ok ? icon('check', 16) : i + 1}</span><div><b>${t}</b><span>${d}</span></div>${ok ? '' : b}</li>`,
+    )
+    .join('')}</ol>`;
+}
+function renderHome(c) {
+  const fresh = !data.Nodes.length || !data.Jobs.some((j) => j.State === 'done');
+  $('start').hidden = !fresh;
+  if (fresh) put($('start'), startGuide());
+  put($('kpis'), kpis(c));
+  showHover();
+  put($('lanes'), lanes(data.Nodes));
+  put($('attention'), attention());
+  const active = data.Jobs.filter((j) => j.State === 'running').sort((a, b) => (b.Priority || 0) - (a.Priority || 0) || a.Created - b.Created);
+  put(
+    $('active'),
+    (active.map((j) => feedRow(j, true)).join('') ||
+      `<p class="quiet">Сейчас ничего не выполняется. <button class="link" data-create>Запустить задачу</button></p>`) +
+      (c.pending ? `<button class="ghost queued" data-status="pending">${count(c.pending, 'задача ждёт', 'задачи ждут', 'задач ждут')} в очереди</button>` : ''),
+  );
+  const done = data.Jobs.filter((j) => j.Finished && ['done', 'failed', 'cancelled'].includes(j.State))
+    .sort((a, b) => b.Finished - a.Finished)
+    .slice(0, 6);
+  put($('recent'), done.map((j) => feedRow(j, false)).join('') || '<p class="quiet">Завершённых задач пока нет.</p>');
 }
 
 function where(j) {
@@ -441,6 +602,10 @@ function stateCell(j) {
     html += `<span class="progress" aria-hidden="true"><i style="width:${pct}%"></i></span><span class="sub">${j.Completed} из ${j.Plan.Parts}${j.Running ? `, в работе ${j.Running}` : ''}</span>`;
   } else if (j.Attempts && (j.State === 'pending' || j.State === 'running'))
     html += `<span class="sub">Попытка ${j.Attempts + 1} из ${j.Retries + 1}</span>`;
+  if (j.State === 'pending' && !j.Running) {
+    const w = why(groupNeed(j));
+    html += `<span class="sub${w.blocked ? ' warnText' : ''}">${esc(w.short)}</span>`;
+  }
   return html;
 }
 const prio = (p) => (p > 0 ? `<span class="prio up">+${p}</span>` : p < 0 ? `<span class="prio low">−${-p}</span>` : '<span class="muted">—</span>');
@@ -502,8 +667,8 @@ function renderNodes() {
     <span>Агент <b>${esc(n.Version || 'до 1.3')}</b>${n.Version !== data.Version ? ' <span class="warnTag">обновите</span>' : ''}</span>
   </div></div>
   <div class="ops">
-    <button class="ghost icon" data-do="${n.Paused ? 'resume' : 'pause'}" data-name="${esc(n.Name)}" data-focus="p-${esc(n.Name)}" title="${n.Paused ? 'Возобновить выдачу задач' : 'Приостановить выдачу задач'}" aria-label="${n.Paused ? 'Возобновить' : 'Пауза'} ${esc(n.Name)}">${icon(n.Paused ? 'play' : 'pause')}</button>
-    <button class="ghost icon" data-node="${esc(n.Name)}" title="Подробнее" aria-label="Подробнее о ${esc(n.Name)}">${icon('chevron')}</button>
+    <button data-do="${n.Paused ? 'resume' : 'pause'}" data-name="${esc(n.Name)}" data-focus="p-${esc(n.Name)}" title="${n.Paused ? 'Снова выдавать задачи этому устройству' : 'Не выдавать новые задачи, текущие доработают'}">${icon(n.Paused ? 'play' : 'pause', 16)}${n.Paused ? 'Возобновить' : 'Пауза'}</button>
+    <button class="ghost" data-node="${esc(n.Name)}">Подробнее</button>
   </div>
 </div>`,
         ).join('')
@@ -543,19 +708,27 @@ async function loadAudit() {
 }
 
 /* Task details in the side sheet, refreshed live */
-function reason(j) {
+// why explains a queued task. blocked means it cannot start without a change.
+function why(j) {
+  const r = (text, short, blocked = false) => ({ text, short, blocked });
   let c = data.Nodes.filter((n) => !j.Target || j.Target === n.Name);
-  if (!c.length) return j.Target ? `Устройство ${j.Target} не в сети.` : 'Нет подключённых устройств.';
-  if (c.every((n) => n.Paused)) return 'Выдача задач приостановлена на всех подходящих устройствах.';
+  if (!c.length)
+    return j.Target ? r(`Устройство ${j.Target} не в сети.`, `${j.Target} не в сети`, true) : r('Нет подключённых устройств.', 'Нет устройств', true);
+  if (c.every((n) => n.Paused)) return r('Выдача задач приостановлена на всех подходящих устройствах.', 'Устройства на паузе', true);
   c = c.filter((n) => !n.Paused);
-  if (j.Kind === 'local' && !c.some((n) => n.Profiles?.includes(j.Profile))) return `Ни на одном устройстве нет профиля ${j.Profile}.`;
+  if (j.Kind === 'local' && !c.some((n) => n.Profiles?.includes(j.Profile)))
+    return r(`Ни на одном устройстве нет профиля ${j.Profile}.`, `Нет профиля ${j.Profile}`, true);
   if (j.Kind === 'local') c = c.filter((n) => n.Profiles?.includes(j.Profile));
-  if (j.GPU && !c.some((n) => n.GPU)) return 'Нет устройства с видеокартой.';
-  if (j.GPU && !c.some((n) => n.GPUFree)) return 'Видеокарта занята другой задачей.';
-  if (!c.some((n) => n.Total.CPU >= j.CPU && n.Total.MiB >= j.MiB)) return 'Задача больше любого устройства целиком. Уменьшите лимиты или разделите её.';
-  if (!c.some((n) => n.Free.CPU >= j.CPU && n.Free.MiB >= j.MiB)) return 'Подходящие устройства заняты. Задача начнётся, когда освободятся ресурсы.';
-  return 'Ждёт следующего опроса устройства.';
+  if (j.GPU && !c.some((n) => n.GPU)) return r('Нет устройства с видеокартой.', 'Нет видеокарты', true);
+  if (j.GPU && !c.some((n) => n.GPUFree)) return r('Видеокарта занята другой задачей.', 'Видеокарта занята');
+  if (!c.some((n) => n.Total.CPU >= j.CPU && n.Total.MiB >= j.MiB))
+    return r('Задача больше любого устройства. Уменьшите лимиты или выберите распределённый режим.', 'Больше любого устройства', true);
+  if (!c.some((n) => n.Free.CPU >= j.CPU && n.Free.MiB >= j.MiB))
+    return r('Подходящие устройства заняты. Задача начнётся, когда освободятся ресурсы.', 'Ждёт свободных ресурсов');
+  return r('Ждёт следующего обращения устройства.', 'Сейчас начнётся');
 }
+const groupNeed = (j) => (j.Plan ? { ...j, CPU: 1, MiB: j.Plan.PartMiB } : j);
+const reason = (j) => why(j).text;
 const jobStamp = (j) => j && [j.State, j.Completed, j.Running, j.Worker, j.Attempts, j.Priority, j.Finished].join(':');
 let detailBusy = false;
 async function openJob(id, keep = false) {
@@ -581,10 +754,10 @@ async function openJob(id, keep = false) {
         if (p.State === 'running') v.running++;
         per.set(p.Worker, v);
       }
-      html += `<div class="bigProgress"><div class="line"><strong>${pct}%</strong><span class="muted">${j.Completed} из ${j.Plan.Parts} готово, в работе ${j.Running}</span></div>
+      html += `<div class="bigProgress ${state}"><div class="line"><strong>${pct}%</strong><span class="muted">${j.Completed} из ${j.Plan.Parts} готово${j.Running ? `, в работе ${j.Running}` : ''}${active && eta(s) ? `, осталось ${eta(s)}` : ''}</span></div>
 <span class="progress"><i style="width:${pct}%"></i></span>
 <div class="parts" role="img" aria-label="Состояние частей">${items.map((p) => `<i class="${p.State}${p.Attempts ? ' retry' : ''}" title="Часть ${p.Index}: ${states[p.State]}${p.Worker ? ', ' + esc(p.Worker) : ''}${p.Attempts ? ', попыток ' + (p.Attempts + 1) : ''}${p.Error ? '\n' + esc(p.Error) : ''}"></i>`).join('')}</div>
-<div class="byWorker">${[...per].map(([w, v]) => `<div><b>${esc(w)}</b><span>готово ${v.done}, в работе ${v.running}</span></div>`).join('')}</div></div>`;
+<div class="byWorker">${[...per].map(([w, v]) => `<div><b>${esc(w)}</b><span>готово ${v.done}${v.running ? `, в работе ${v.running}` : ''}</span></div>`).join('')}</div></div>`;
     }
     const facts = [
       ['Тип', esc(j.Profile ? `Программа ${j.Profile}` : kinds[j.Kind])],
@@ -856,7 +1029,7 @@ function help() {
     'Справка',
     `<h3 style="margin-top:0">Клавиши</h3><dl class="facts"><dt><kbd>N</kbd></dt><dd>Новая задача</dd><dt><kbd>/</kbd></dt><dd>Поиск по задачам</dd><dt><kbd>1</kbd>–<kbd>4</kbd></dt><dd>Разделы</dd><dt><kbd>Esc</kbd></dt><dd>Закрыть панель</dd></dl>
 <h3>Живое обновление</h3><p>Main присылает состояние кластера при каждом изменении и не реже раза в две секунды. Агент считается отключённым через 30 секунд без связи, его задачи возвращаются в очередь.</p>
-<h3>Дорожки устройств</h3><p>Каждая ячейка — один CPU устройства. Цветом отмечены задачи, которые его занимают. Тёмная линия снизу показывает фактическую нагрузку, тонкая полоса — память.</p>
+<h3>Дорожки устройств</h3><p>Каждая ячейка — один CPU устройства. Цветом отмечены задачи, которые его занимают. Тонкая линия под ячейками показывает фактическую нагрузку, отдельная полоса — память.</p>
 <h3>Мониторинг</h3><p>Метрики Prometheus доступны по адресу <code>/metrics</code> с заголовком <code>Authorization: Bearer</code> и ключом администратора.</p>
 <p class="hint">Main ${esc(data.Version || '')}, ${esc(location.host)}</p>`,
   );
@@ -888,7 +1061,7 @@ $('purge').onclick = async () => {
 
 document.addEventListener('keydown', (e) => {
   const open = [...document.querySelectorAll('dialog')].some((d) => d.open);
-  if (e.key === 'Enter' && (e.target.matches('tr[data-job], .lane'))) {
+  if (e.key === 'Enter' && e.target.matches('tr[data-job], .lane, .item[data-open]')) {
     e.target.click();
     return;
   }
@@ -905,13 +1078,19 @@ document.addEventListener('keydown', (e) => {
 });
 
 document.addEventListener('click', async (e) => {
-  const b = e.target.closest('button, tr[data-job], .lane');
+  const b = e.target.closest('[data-open], button, tr[data-job], .lane, a[data-status]');
   if (!b) return;
   const d = b.dataset;
   try {
+    if (d.open) {
+      e.preventDefault();
+      return await openJob(d.open);
+    }
+    if (d.go) return go(d.go);
     if (d.job && b.tagName === 'TR') return await openJob(d.job);
     if (d.node && !d.do) return openNode(d.node);
     if (d.status !== undefined) {
+      e.preventDefault();
       filter = d.status;
       page = 0;
       if (view !== 'jobs') go('jobs');
