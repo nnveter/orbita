@@ -31,6 +31,8 @@ type PartView struct {
 	Index         int
 	State, Worker string
 	DurationMS    int64
+	Attempts      int    `json:",omitempty"`
+	Error         string `json:",omitempty"`
 }
 type GroupView struct {
 	Job
@@ -163,7 +165,14 @@ func (q *queue) groupView(root Job, parts []Job, full bool) GroupView {
 			names[p.Worker] = true
 		}
 		if full {
-			view.Items = append(view.Items, PartView{p.Index, p.State, p.Worker, p.DurationMS})
+			msg := p.Error
+			if msg == "" {
+				msg = p.LastError
+			}
+			if len(msg) > 300 {
+				msg = strings.ToValidUTF8(msg[:300], "")
+			}
+			view.Items = append(view.Items, PartView{p.Index, p.State, p.Worker, p.DurationMS, p.Attempts, msg})
 		}
 	}
 	for n := range names {
@@ -187,12 +196,13 @@ func byGroup(jobs []Job) map[string][]Job {
 	return out
 }
 
-func mergeParts(root Job, parts []Job) (Result, error) {
+func mergeParts(root Job, parts []Job, text func(Job) string) (Result, error) {
 	var r Result
 	var sum, compensation float64
 	var total int64
 	var outputs []string
 	for _, p := range parts {
+		p.Output = text(p)
 		if strings.HasSuffix(p.Output, "\n[output truncated]") {
 			return r, fmt.Errorf("Часть %d превысила лимит вывода", p.Index)
 		}
@@ -266,7 +276,7 @@ func (q *queue) finishGroups(db *database, now time.Time) {
 			if count != root.Plan.Parts {
 				continue
 			}
-			result, e := mergeParts(root, parts)
+			result, e := mergeParts(root, parts, q.output)
 			root.Result = result
 			if e != nil {
 				root.Error = e.Error()
@@ -279,6 +289,7 @@ func (q *queue) finishGroups(db *database, now time.Time) {
 			root.State = "failed"
 			cancelParts(db.Jobs, root.ID, now)
 		}
+		q.storeOutput(&root)
 		db.Jobs[i] = root
 	}
 }
@@ -298,7 +309,20 @@ func (q *queue) changeGroup(root Job, a request, now time.Time) (any, error) {
 	db.Jobs = slices.Clone(q.Jobs)
 	switch a.Action {
 	case "detail":
+		root.Output = q.output(root)
 		return q.groupView(root, parts, true), nil
+	case "priority":
+		if root.State != "pending" {
+			return nil, bad("Приоритет меняется только у задач в очереди")
+		}
+		if a.Priority < -maxPriority || a.Priority > maxPriority {
+			return nil, bad("Приоритет от -10 до 10")
+		}
+		for i, j := range db.Jobs {
+			if j.ID == root.ID || j.Parent == root.ID {
+				db.Jobs[i].Priority = a.Priority
+			}
+		}
 	case "repeat":
 		if len(db.Jobs)+len(parts)+1 > 2000 {
 			return nil, bad("Недостаточно места в очереди")
@@ -334,10 +358,14 @@ func (q *queue) changeGroup(root Job, a request, now time.Time) (any, error) {
 	for _, p := range parts {
 		delete(q.leases, p.ID)
 	}
-	if a.Action == "delete" && len(parts) > 0 {
-		q.removeUnusedModule(parts[0].Module)
+	if a.Action == "delete" {
+		q.removeOutput(root)
 		for _, p := range parts {
+			q.removeOutput(p)
 			q.removeInput(p.Stream)
+		}
+		if len(parts) > 0 {
+			q.removeUnusedModule(parts[0].Module)
 		}
 	}
 	return true, nil

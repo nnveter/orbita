@@ -2,7 +2,11 @@ package main
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"log"
+	"net/http"
+	"slices"
 	"time"
 )
 
@@ -35,25 +39,72 @@ type computation struct {
 	result chan Result
 }
 
-func run(base, secret string, node Node, programs map[string]Program) {
+// check rejects an assignment this agent cannot run. The agent reports an
+// error for it instead of exiting, so a newer Main cannot crash older agents.
+func check(j Job, node Node, free Resources, seen map[string]bool) error {
+	switch {
+	case j.ID == "" || seen[j.ID]:
+		return errors.New("duplicate assignment")
+	case !j.Task.valid():
+		return fmt.Errorf("agent %s cannot run this task kind %q; update the agent", version, j.Kind)
+	case j.GPU && node.GPU == "":
+		return errors.New("no GPU on this agent")
+	case !j.Resources.fits(free):
+		return errors.New("assignment exceeds free resources of the agent")
+	}
+	return nil
+}
+
+func run(base, secret string, node Node, programs map[string]Program, wait time.Duration) {
 	log.Printf("%s: offering %d CPU / %d MiB to %s", node.Name, node.CPU, node.MiB, base)
 	active := map[string]computation{}
 	results := map[string]Result{}
+	// wake interrupts an idle long poll as soon as a task finishes.
+	wake := make(chan struct{}, 1)
+	poller := &http.Client{Timeout: wait + 15*time.Second, CheckRedirect: client.CheckRedirect}
 	var last time.Time
 	connected := false
 	for {
 		for id, c := range active {
 			select {
-			case pi := <-c.result:
-				results[id] = pi
+			case r := <-c.result:
+				results[id] = r
 				c.stop()
 				delete(active, id)
 			default:
 			}
 		}
 		node.UsedCPU, node.UsedMiB = usage()
+		ids := make([]string, 0, len(active))
+		for id := range active {
+			ids = append(ids, id)
+		}
+		slices.Sort(ids)
+		ms := int(wait / time.Millisecond)
+		if len(results) > 0 {
+			ms = 0 // deliver results without waiting, and never abort such a poll
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		stop := make(chan struct{})
+		if ms > 0 {
+			go func() {
+				select {
+				case <-wake:
+					cancel()
+				case <-stop:
+				}
+			}()
+		}
+		started := time.Now()
 		var jobs []Job
-		if err := call(base, "poll", secret, Poll{node, results}, &jobs); err != nil {
+		err := send(ctx, poller, base, "poll", secret, Poll{Node: node, Results: results, Active: ids, WaitMS: ms}, &jobs)
+		interrupted := ctx.Err() != nil
+		close(stop)
+		cancel()
+		if interrupted {
+			continue // a task finished during the wait; report it now
+		}
+		if err != nil {
 			log.Print(err)
 			connected = false
 			if err == unauthorized || time.Since(last) > leaseTTL {
@@ -69,7 +120,10 @@ func run(base, secret string, node Node, programs map[string]Program) {
 			if err == unauthorized {
 				return
 			}
-			time.Sleep(3 * time.Second)
+			select {
+			case <-wake:
+			case <-time.After(3 * time.Second):
+			}
 			continue
 		}
 		if !connected {
@@ -83,9 +137,15 @@ func run(base, secret string, node Node, programs map[string]Program) {
 		clear(results)
 		wanted := map[string]bool{}
 		free := node.Resources
+		var fresh []Job
 		for _, j := range jobs {
-			if j.GPU && node.GPU == "" || !j.Task.valid() || !j.Resources.fits(free) || wanted[j.ID] || j.ID == "" {
-				log.Fatal("invalid assignment")
+			if _, running := active[j.ID]; !running {
+				if e := check(j, node, free, wanted); e != nil {
+					log.Printf("rejecting %s: %v", j.ID, e)
+					results[j.ID] = Result{Error: e.Error()}
+					continue
+				}
+				fresh = append(fresh, j)
 			}
 			wanted[j.ID] = true
 			free.CPU -= j.CPU
@@ -93,21 +153,31 @@ func run(base, secret string, node Node, programs map[string]Program) {
 		}
 		for id, c := range active {
 			if !wanted[id] {
+				log.Print("stopping ", id)
 				c.stop()
 				<-c.result
 				delete(active, id)
 			}
 		}
-		for _, j := range jobs {
-			if _, ok := active[j.ID]; ok {
-				continue
-			}
+		for _, j := range fresh {
 			log.Printf("starting %s (%d CPU)", j.ID, j.CPU)
 			ctx, cancel := context.WithCancel(context.Background())
 			done := make(chan Result, 1)
 			active[j.ID] = computation{cancel, done}
-			go func() { done <- execute(ctx, j, programs, base, secret, node) }()
+			go func() {
+				done <- execute(ctx, j, programs, base, secret, node)
+				select {
+				case wake <- struct{}{}:
+				default:
+				}
+			}()
 		}
-		time.Sleep(time.Second)
+		// Old Main versions answer at once. Keep at most one poll per second.
+		if rest := time.Second - time.Since(started); rest > 0 && len(results) == 0 {
+			select {
+			case <-wake:
+			case <-time.After(rest):
+			}
+		}
 	}
 }

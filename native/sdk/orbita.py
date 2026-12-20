@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import textwrap
 import time
+from collections import deque
 from urllib import request, parse, error
 from itertools import islice
 
@@ -62,20 +63,40 @@ class Cluster:
         self.token = token or os.environ['CLUSTER_ADMIN_TOKEN']
         self.http = request.build_opener(NoRedirect)
 
-    def _api(self, path, **body):
-        req = request.Request(self.base + '/' + path, data=json.dumps(body, ensure_ascii=False).encode(),
-                              headers={'Authorization': 'Bearer ' + self.token, 'Content-Type': 'application/json'})
-        try:
-            with self.http.open(req, timeout=30) as resp:
-                return json.load(resp)
-        except error.HTTPError as ex:
-            raise RuntimeError(f"HTTP {ex.code}: {ex.read(512).decode(errors='replace')}") from ex
+    def _send(self, path, body, retry):
+        data = json.dumps(body, ensure_ascii=False).encode()
+        for attempt in range(4 if retry else 1):
+            req = request.Request(self.base + '/' + path, data=data,
+                                  headers={'Authorization': 'Bearer ' + self.token,
+                                           'Content-Type': 'application/json'})
+            try:
+                with self.http.open(req, timeout=30) as resp:
+                    return resp.read()
+            except error.HTTPError as ex:
+                if retry and ex.code >= 500 and attempt < 3:
+                    time.sleep(0.5 * 2 ** attempt)
+                    continue
+                raise RuntimeError(f"HTTP {ex.code}: {ex.read(512).decode(errors='replace')}") from ex
+            except (error.URLError, TimeoutError, ConnectionError):
+                if not retry or attempt == 3:
+                    raise
+                time.sleep(0.5 * 2 ** attempt)
+
+    def _api(self, path, retry=False, **body):
+        return json.loads(self._send(path, body, retry))
 
     def status(self):
-        return self._api('status')
+        return self._api('status', retry=True)
 
     def detail(self, job):
-        return self._api('action', Action='detail', ID=job)
+        return self._api('action', retry=True, Action='detail', ID=job)
+
+    def download(self, job):
+        """Return the full text result of a task."""
+        return self._send('download', {'ID': job}, True).decode('utf-8', errors='replace')
+
+    def priority(self, job, value):
+        return self._api('action', Action='priority', ID=job, Priority=value)
 
     def cancel(self, job):
         return self._api('action', Action='cancel', ID=job)
@@ -90,14 +111,22 @@ class Cluster:
                 raise RuntimeError(job + ': ' + (result['Error'] or result['State']))
             if time.monotonic() >= deadline:
                 raise TimeoutError(f"{job} is still queued or running")
-            time.sleep(1)
+            time.sleep(0.5)
 
     def map(self, fn, values, *, cpu=4, memory_mib=1024, part_mib=256, target='',
-            gpu=False, timeout=600, chunksize=2000):
-        """Pass a profile name, a Path to a WASI module, or an arithmetic Python function."""
-        common = dict(CPU=cpu, MiB=memory_mib, PartMiB=part_mib, Target=target, GPU=gpu)
+            gpu=False, timeout=600, chunksize=2000, retries=2, priority=0, inflight=4):
+        """Pass a profile name, a Path to a WASI module, or an arithmetic Python function.
+
+        Up to `inflight` groups wait in the queue at once, so the cluster keeps
+        working while earlier results are collected. Failed parts are retried
+        `retries` times, preferably on another device.
+        """
+        common = dict(CPU=cpu, MiB=memory_mib, PartMiB=part_mib, Target=target, GPU=gpu,
+                      Retries=retries, Priority=priority)
         if not (1 <= chunksize <= 2400 and 128 <= part_mib <= memory_mib and cpu >= 1):
             raise ValueError("Check chunksize (1..2400), CPU and memory")
+        if not (0 <= retries <= 10 and -10 <= priority <= 10 and 1 <= inflight <= 16):
+            raise ValueError("Check retries (0..10), priority (-10..10) and inflight (1..16)")
         items = iter(values)
         if callable(fn):
             code = _program(fn)
@@ -124,14 +153,21 @@ class Cluster:
             common['Binary'] = base64.b64encode(module.read_bytes()).decode()
         source = blocks()
         answer = []
-        # Bound the result size of each group even with 64 KiB per output.
-        while batch := list(islice(source, 48)):
+        pending = deque()
+
+        def submit(batch):
+            # Bound the result size of each group even with 64 KiB per output.
             if len(batch) == 1:
                 spec = dict(common, Mode='single', CPU=1, MiB=part_mib, Input=batch[0])
             else:
                 spec = dict(common, Mode='distributed', Merge='json', Batch=batch)
-            job = self._api('submit', **spec)
-            output = self.wait(job['ID'], timeout)['Output']
+            pending.append((self._api('submit', **spec)['ID'], batch))
+
+        def collect():
+            job, batch = pending.popleft()
+            output = self.wait(job, timeout)['Output']
+            if len(output) > 60000 or len(batch) > 1 and not output.startswith('['):
+                output = self.download(job)
             rows = json.loads(output) if len(batch) > 1 else [output]
             if callable(fn):
                 for block, row in zip(batch, rows, strict=True):
@@ -141,4 +177,19 @@ class Cluster:
                     answer.extend(result)
             else:
                 answer.extend(rows)
+
+        try:
+            while batch := list(islice(source, 48)):
+                submit(batch)
+                if len(pending) >= inflight:
+                    collect()
+            while pending:
+                collect()
+        except BaseException:
+            for job, _ in pending:
+                try:
+                    self.cancel(job)
+                except Exception:
+                    pass
+            raise
         return answer

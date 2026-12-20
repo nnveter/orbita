@@ -25,7 +25,7 @@ func TestClusterSplit(t *testing.T) {
 	poll := func(n Node, rs map[string]Result) []Job {
 		t.Helper()
 		var tasks []Job
-		if e := call(srv.URL, "poll", "w", Poll{n, rs}, &tasks); e != nil {
+		if e := call(srv.URL, "poll", "w", Poll{Node: n, Results: rs}, &tasks); e != nil {
 			t.Fatal(e)
 		}
 		return tasks

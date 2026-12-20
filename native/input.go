@@ -211,29 +211,43 @@ func openInput(ctx context.Context, base, key string, n Node, j Job) (io.ReadClo
 }
 
 // Stream CLI uploads without encoding the file as JSON or loading it into RAM.
-func submitFile(base,key string,payload any,path string,out any)error{
- f,err:=os.Open(path)
- if err!=nil{return err}
- defer f.Close()
- meta,err:=json.Marshal(payload)
- if err!=nil{return err}
- var front bytes.Buffer
- mw:=multipart.NewWriter(&front)
- if err=mw.WriteField("task",string(meta));err!=nil{return err}
- if _,err=mw.CreateFormFile("input","stdin");err!=nil{return err}
- offset:=front.Len()
- if err=mw.Close();err!=nil{return err}
- body:=io.MultiReader(bytes.NewReader(front.Bytes()[:offset]),f,bytes.NewReader(front.Bytes()[offset:]))
- req,err:=http.NewRequest("POST",base+"/submit",body)
- if err!=nil{return err}
- req.Header.Set("Authorization","Bearer "+key)
- req.Header.Set("Content-Type",mw.FormDataContentType())
- resp,err:=streamClient.Do(req)
- if err!=nil{return err}
- defer resp.Body.Close()
- if resp.StatusCode!=200{
-  msg,_:=io.ReadAll(io.LimitReader(resp.Body,1024))
-  return fmt.Errorf("submit: %s %s",resp.Status,msg)
- }
- return json.NewDecoder(resp.Body).Decode(out)
+func submitFile(base, key string, payload any, path string, out any) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	meta, err := json.Marshal(payload)
+	if err != nil {
+		return err
+	}
+	var front bytes.Buffer
+	mw := multipart.NewWriter(&front)
+	if err = mw.WriteField("task", string(meta)); err != nil {
+		return err
+	}
+	if _, err = mw.CreateFormFile("input", "stdin"); err != nil {
+		return err
+	}
+	offset := front.Len()
+	if err = mw.Close(); err != nil {
+		return err
+	}
+	body := io.MultiReader(bytes.NewReader(front.Bytes()[:offset]), f, bytes.NewReader(front.Bytes()[offset:]))
+	req, err := http.NewRequest("POST", base+"/submit", body)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Bearer "+key)
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	resp, err := streamClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
+		return fmt.Errorf("submit: %s %s", resp.Status, msg)
+	}
+	return json.NewDecoder(resp.Body).Decode(out)
 }

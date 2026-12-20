@@ -43,7 +43,7 @@ func TestDeviceLifecycleAndWASI(t *testing.T) {
 	var jobs []Job
 	poll := func(want int, results map[string]Result) {
 		t.Helper()
-		if e := call(server.URL, "poll", keys.Token, Poll{n, results}, &jobs); e != nil || len(jobs) != want {
+		if e := call(server.URL, "poll", keys.Token, Poll{Node: n, Results: results}, &jobs); e != nil || len(jobs) != want {
 			t.Fatalf("jobs=%d want %d err=%v", len(jobs), want, e)
 		}
 	}

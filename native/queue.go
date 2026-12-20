@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -15,9 +16,20 @@ import (
 	"time"
 )
 
+const version = "1.3"
 const leaseTTL = 30 * time.Second
+
+// Main fails a leased task once its own timeout plus this grace has elapsed,
+// even when the agent keeps heartbeating.
+const deadlineGrace = 30 * time.Second
 const maxModule = 8 << 20
 const maxOutput = 64 << 10
+
+// Larger outputs live in their own files so that jobs.json stays small.
+const inlineOutput = 1 << 10
+const maxAssigned = 32
+const maxRetries = 10
+const maxPriority = 10
 
 var safeName = regexp.MustCompile("^[\\p{L}0-9._-]{1,64}$")
 
@@ -33,10 +45,15 @@ type Task struct {
 	Timeout                                    int
 	Steps                                      int64
 	GPU                                        bool
+	Retries                                    int `json:",omitempty"`
+	Priority                                   int `json:",omitempty"`
 }
 
 func (t Task) valid() bool {
 	if !t.Resources.valid() || len(t.Name) > 160 || t.Timeout < 0 || t.Timeout > 86400 || t.Target != "" && !safeName.MatchString(t.Target) {
+		return false
+	}
+	if t.Retries < 0 || t.Retries > maxRetries || t.Priority < -maxPriority || t.Priority > maxPriority {
 		return false
 	}
 	switch t.Kind {
@@ -48,6 +65,13 @@ func (t Task) valid() bool {
 		return safeName.MatchString(t.Profile) && t.Module == ""
 	}
 	return false
+}
+
+func (t Task) timeout() time.Duration {
+	if t.Timeout <= 0 {
+		return 300 * time.Second
+	}
+	return time.Duration(t.Timeout) * time.Second
 }
 
 type Result struct {
@@ -64,7 +88,20 @@ type Job struct {
 	ID, Worker, State string
 	Created, Finished int64
 	Result
+	Attempts  int      `json:",omitempty"`
+	Avoid     []string `json:",omitempty"`
+	LastError string   `json:",omitempty"`
+	Stored    bool     `json:",omitempty"`
 }
+
+// root groups the parts of one distributed task for fair sharing.
+func (j Job) root() string {
+	if j.Parent != "" {
+		return j.Parent
+	}
+	return j.ID
+}
+
 type Node struct {
 	InputStream bool
 	Resources
@@ -72,10 +109,16 @@ type Node struct {
 	Profiles          []string
 	GPU               string
 	UsedCPU, UsedMiB  float64
+	Version           string `json:",omitempty"`
 }
 type Poll struct {
 	Node
 	Results map[string]Result
+	// Active lists the tasks the agent is running right now. Main uses it to
+	// re-adopt work after a restart and to skip resending known inputs.
+	Active []string `json:",omitempty"`
+	// WaitMS lets Main hold the request until the assignment changes.
+	WaitMS int `json:",omitempty"`
 }
 type lease struct {
 	Owner          string
@@ -91,17 +134,27 @@ type database struct {
 	Keys   map[string]string
 	Paused map[string]bool
 }
+type counters struct {
+	Polls, Results, Failed, Retried, Timeouts, Submitted, Saves uint64
+	SaveSeconds                                                 float64
+	SavedBytes                                                  int
+}
 type queue struct {
 	sync.Mutex
 	file string
 	database
-	leases map[string]lease
-	nodes  map[string]presence
+	leases  map[string]lease
+	nodes   map[string]presence
+	changed chan struct{}
+	stats   counters
+	started time.Time
+	auditMu sync.Mutex
+	denied  time.Time
 }
 
 func digest(b []byte) string { return fmt.Sprintf("%x", sha256.Sum256(b)) }
 func openQueue(file string) (*queue, error) {
-	q := &queue{file: file, database: database{[]Job{}, map[string]string{}, map[string]bool{}}, leases: map[string]lease{}, nodes: map[string]presence{}}
+	q := &queue{file: file, database: database{[]Job{}, map[string]string{}, map[string]bool{}}, leases: map[string]lease{}, nodes: map[string]presence{}, changed: make(chan struct{}), started: time.Now()}
 	b, e := os.ReadFile(file)
 	if errors.Is(e, os.ErrNotExist) {
 		return q, q.save(q.database)
@@ -149,60 +202,199 @@ func atomicWrite(file string, data []byte) error {
 	}
 	return e
 }
+
+// notify wakes long polls and live panels. Called with q locked.
+func (q *queue) notify() {
+	close(q.changed)
+	q.changed = make(chan struct{})
+}
 func (q *queue) save(db database) error {
+	start := time.Now()
 	data, e := json.Marshal(db)
 	if e != nil {
 		return e
 	}
 	if e = atomicWrite(q.file, data); e == nil {
 		q.database = db
+		q.stats.Saves++
+		q.stats.SavedBytes = len(data)
+		q.stats.SaveSeconds += time.Since(start).Seconds()
+		if q.changed != nil {
+			q.notify()
+		}
 	}
 	return e
 }
+
+func (q *queue) outputPath(id string) string { return q.file + ".out." + id }
+
+// output returns the full text result, wherever it is stored.
+func (q *queue) output(j Job) string {
+	if !j.Stored {
+		return j.Output
+	}
+	b, err := os.ReadFile(q.outputPath(j.ID))
+	if err != nil {
+		log.Print(err)
+		return "[результат недоступен: " + err.Error() + "]"
+	}
+	return string(b)
+}
+func (q *queue) storeOutput(j *Job) {
+	if len(j.Output) <= inlineOutput {
+		return
+	}
+	if err := atomicWrite(q.outputPath(j.ID), []byte(j.Output)); err != nil {
+		log.Print(err) // keep it inline rather than lose it
+		return
+	}
+	j.Output, j.Stored = "", true
+}
+func (q *queue) removeOutput(j Job) {
+	if j.Stored {
+		os.Remove(q.outputPath(j.ID))
+	}
+}
+
 func (q *queue) expire(now time.Time) {
+	changed := false
 	for id, l := range q.leases {
 		if !l.Until.After(now) {
 			delete(q.leases, id)
+			changed = true
 		}
 	}
 	for id, p := range q.nodes {
 		if !p.Seen.Add(leaseTTL).After(now) {
 			delete(q.nodes, id)
+			changed = true
+		}
+	}
+	if changed {
+		q.notify()
+	}
+}
+
+// deadlines fails or retries leased tasks that outlived their timeout.
+func (q *queue) deadlines(now time.Time) {
+	if len(q.leases) == 0 {
+		return
+	}
+	db := q.database
+	db.Jobs = nil
+	for i, j := range q.Jobs {
+		l, ok := q.leases[j.ID]
+		if !ok || j.State != "pending" || now.Before(l.Started.Add(j.timeout()+deadlineGrace)) {
+			continue
+		}
+		if db.Jobs == nil {
+			db.Jobs = slices.Clone(q.Jobs)
+		}
+		q.stats.Timeouts++
+		q.settle(&db, i, Result{Error: "Main: превышен тайм-аут выполнения", DurationMS: now.Sub(l.Started).Milliseconds()}, q.nodes[l.Owner].Name, now)
+		delete(q.leases, j.ID)
+	}
+	if db.Jobs != nil {
+		q.finishGroups(&db, now)
+		if err := q.save(db); err != nil {
+			log.Print(err)
 		}
 	}
 }
+
+// settle records a result in db.Jobs[i]. Failed tasks with retries left go
+// back to the queue and prefer another device next time.
+func (q *queue) settle(db *database, i int, r Result, worker string, now time.Time) {
+	j := db.Jobs[i]
+	if j.Kind == "pi" && r.Error == "" && (r.Pi < 3 || r.Pi > 4) {
+		r.Error = "invalid pi"
+	}
+	if r.Error != "" && j.Attempts < j.Retries {
+		j.Attempts++
+		j.LastError = worker + ": " + r.Error
+		if len(j.LastError) > 2048 {
+			j.LastError = j.LastError[:2048]
+		}
+		if worker != "" && !slices.Contains(j.Avoid, worker) && len(j.Avoid) < 16 {
+			j.Avoid = append(slices.Clone(j.Avoid), worker)
+		}
+		db.Jobs[i] = j
+		q.stats.Retried++
+		return
+	}
+	j.State = "done"
+	if r.Error != "" {
+		j.State = "failed"
+		q.stats.Failed++
+	}
+	j.Result = r
+	j.Worker = worker
+	j.Finished = now.Unix()
+	q.storeOutput(&j)
+	db.Jobs[i] = j
+}
+
+// eligible reports whether node n could ever run j, ignoring current load.
+func (q *queue) eligible(j Job, n Node) bool {
+	return !q.Paused[n.Name] && (j.Stream == nil || n.InputStream) && (j.Target == "" || j.Target == n.Name) &&
+		j.Resources.fits(n.Resources) && (!j.GPU || n.GPU != "") && (j.Kind != "local" || slices.Contains(n.Profiles, j.Profile))
+}
+
 func (q *queue) poll(p Poll, now time.Time, key string) ([]Job, error) {
 	for session, old := range q.nodes {
 		if (old.Name == p.Name && session != p.Session) || (session == p.Session && (old.Key != key || old.Name != p.Name || old.Resources != p.Resources)) {
 			return nil, bad("Имя устройства уже занято. После отключения подождите 30 секунд.")
 		}
 	}
+	if _, known := q.nodes[p.Session]; !known {
+		defer q.notify()
+	}
 	q.nodes[p.Session] = presence{p.Node, now, key}
-	if len(p.Results) > 0 {
-		db := q.database
-		db.Jobs = nil
+	q.stats.Polls++
+	var pos map[string]int
+	if len(p.Active)+len(p.Results) > 0 {
+		pos = make(map[string]int, len(q.Jobs))
 		for i, j := range q.Jobs {
-			r, ok := p.Results[j.ID]
-			if !ok || q.leases[j.ID].Owner != p.Session || j.State != "pending" {
-				continue
+			pos[j.ID] = i
+		}
+		// After a restart of Main the agent keeps working. Re-adopt its tasks.
+		adopt := func(id string) {
+			i, ok := pos[id]
+			if !ok {
+				return
 			}
+			j := q.Jobs[i]
+			if j.State != "pending" || j.Plan != nil || q.leases[id].Owner != "" || j.Target != "" && j.Target != p.Name || j.Kind == "local" && !slices.Contains(p.Profiles, j.Profile) {
+				return
+			}
+			q.leases[id] = lease{Owner: p.Session, Until: now.Add(leaseTTL), Started: now}
+		}
+		for _, id := range p.Active {
+			adopt(id)
+		}
+		for id := range p.Results {
+			adopt(id)
+		}
+	}
+	if len(p.Results) > 0 {
+		for _, r := range p.Results {
 			if len(r.Output) > maxOutput*2 || len(r.Error) > 8192 || r.DurationMS < 0 {
 				return nil, bad("invalid result")
+			}
+		}
+		db := q.database
+		db.Jobs = nil
+		for id, r := range p.Results {
+			i, ok := pos[id]
+			if !ok || q.leases[id].Owner != p.Session || q.Jobs[i].State != "pending" {
+				continue
 			}
 			if db.Jobs == nil {
 				db.Jobs = slices.Clone(q.Jobs)
 			}
-			if j.Kind == "pi" && r.Error == "" && (r.Pi < 3 || r.Pi > 4) {
-				r.Error = "invalid pi"
-			}
-			j.State = "done"
-			if r.Error != "" {
-				j.State = "failed"
-			}
-			j.Result = r
-			j.Worker = p.Name
-			j.Finished = now.Unix()
-			db.Jobs[i] = j
+			q.stats.Results++
+			q.settle(&db, i, r, p.Name, now)
+			delete(q.leases, id)
 		}
 		if db.Jobs != nil {
 			q.finishGroups(&db, now)
@@ -252,61 +444,126 @@ func (q *queue) poll(p Poll, now time.Time, key string) ([]Job, error) {
 		}
 		assigned = append(assigned, j)
 	}
+	running := map[string]int{}
 	for _, j := range q.Jobs {
 		if j.State != "pending" {
 			delete(q.leases, j.ID)
 			continue
 		}
-		if q.leases[j.ID].Owner == p.Session {
+		l, ok := q.leases[j.ID]
+		if !ok {
+			continue
+		}
+		running[j.root()]++
+		if l.Owner == p.Session {
 			take(j)
 		}
 	}
+	allowed := func(j Job) bool {
+		if j.Parent != "" {
+			g := limits[j.Parent]
+			if g == nil || g.left <= 0 {
+				return false
+			}
+			// Leave room in the first wave for other eligible machines to poll.
+			if !g.started && g.busy[p.Session] && now.Unix()-j.Created < 3 {
+				reserve := 0
+				for id, n := range q.nodes {
+					if !g.busy[id] && q.eligible(j, n.Node) {
+						reserve++
+					}
+				}
+				if g.left <= reserve {
+					return false
+				}
+			}
+		}
+		// A failed attempt prefers another device while one is online.
+		if slices.Contains(j.Avoid, p.Name) {
+			for id, n := range q.nodes {
+				if id != p.Session && !slices.Contains(j.Avoid, n.Name) && q.eligible(j, n.Node) {
+					return false
+				}
+			}
+		}
+		return true
+	}
 	if !q.Paused[p.Name] {
-		for _, j := range q.Jobs {
-			if len(assigned) >= 32 {
-				break
+		var candidates []int
+		for i, j := range q.Jobs {
+			if j.Plan == nil && j.State == "pending" && q.leases[j.ID].Owner == "" && q.eligible(j, p.Node) {
+				candidates = append(candidates, i)
 			}
-			if j.Stream != nil && !p.InputStream {
-				continue
+		}
+		picked := map[int]bool{}
+		// Highest priority first, then the task tree with the fewest running
+		// parts (fair share between groups), then submission order.
+		better := func(a, b Job) bool {
+			if a.Priority != b.Priority {
+				return a.Priority > b.Priority
 			}
-			if j.Plan != nil || j.State != "pending" || q.leases[j.ID].Owner != "" || j.Target != "" && j.Target != p.Name || !j.Resources.fits(free) || j.GPU && !gpu {
-				continue
-			}
-			if j.Kind == "local" && !slices.Contains(p.Profiles, j.Profile) {
-				continue
-			}
-			if j.Parent != "" {
-				g := limits[j.Parent]
-				if g == nil || g.left <= 0 {
+			return running[a.root()] < running[b.root()]
+		}
+		for len(assigned) < maxAssigned {
+			best := -1
+			for _, i := range candidates {
+				j := q.Jobs[i]
+				if picked[i] || !j.Resources.fits(free) || j.GPU && !gpu {
 					continue
 				}
-				// Leave room in the first wave for other eligible machines to poll.
-				if !g.started && g.busy[p.Session] && now.Unix()-j.Created < 3 {
-					reserve := 0
-					for id, n := range q.nodes {
-						if (j.Stream == nil || n.InputStream) && !g.busy[id] && !q.Paused[n.Name] && (j.Target == "" || j.Target == n.Name) && j.Resources.fits(n.Resources) && (!j.GPU || n.GPU != "") && (j.Kind != "local" || slices.Contains(n.Profiles, j.Profile)) {
-							reserve++
-						}
-					}
-					if g.left <= reserve {
-						continue
-					}
+				if best >= 0 && !better(j, q.Jobs[best]) {
+					continue
 				}
+				if allowed(j) {
+					best = i
+				}
+			}
+			if best < 0 {
+				break
+			}
+			picked[best] = true
+			j := q.Jobs[best]
+			if g := limits[j.Parent]; g != nil {
 				g.left--
 				g.busy[p.Session] = true
 			}
+			running[j.root()]++
 			take(j)
+		}
+	}
+	// The agent already has the input of tasks it is running.
+	if len(p.Active) > 0 {
+		for i := range assigned {
+			if slices.Contains(p.Active, assigned[i].ID) {
+				assigned[i].Input = ""
+				assigned[i].Avoid = nil
+				assigned[i].LastError = ""
+			}
 		}
 	}
 	return assigned, nil
 }
 
+// sameAssignment tells a long poll that nothing new happened for the agent.
+func sameAssignment(jobs []Job, active []string) bool {
+	if len(jobs) != len(active) {
+		return false
+	}
+	for _, j := range jobs {
+		if !slices.Contains(active, j.ID) {
+			return false
+		}
+	}
+	return true
+}
+
 type nodeStatus struct {
-	Name, OS, GPU                string
+	Name, OS, GPU, Version       string
 	Profiles                     []string
 	Total, Free                  Resources
 	UsedCPU, UsedMiB             float64
 	Seen                         int64
+	Running                      int
 	Paused, GPUFree, InputStream bool
 }
 type summary struct {
@@ -319,7 +576,8 @@ func (q *queue) status() any {
 	nodes := map[string]*nodeStatus{}
 	list := []*nodeStatus{}
 	for session, p := range q.nodes {
-		n := &nodeStatus{p.Name, p.OS, p.GPU, p.Profiles, p.Resources, p.Resources, p.UsedCPU, p.UsedMiB, p.Seen.Unix(), q.Paused[p.Name], p.GPU != "", p.InputStream}
+		n := &nodeStatus{Name: p.Name, OS: p.OS, GPU: p.GPU, Version: p.Version, Profiles: p.Profiles, Total: p.Resources, Free: p.Resources,
+			UsedCPU: p.UsedCPU, UsedMiB: p.UsedMiB, Seen: p.Seen.Unix(), Paused: q.Paused[p.Name], GPUFree: p.GPU != "", InputStream: p.InputStream}
 		nodes[session] = n
 		list = append(list, n)
 	}
@@ -329,6 +587,7 @@ func (q *queue) status() any {
 	for _, j := range q.Jobs {
 		j.Input = ""
 		j.Output = ""
+		j.Avoid = nil
 		var start int64
 		if l, ok := q.leases[j.ID]; ok {
 			if n := nodes[l.Owner]; n != nil {
@@ -337,6 +596,7 @@ func (q *queue) status() any {
 				j.Worker = n.Name
 				n.Free.CPU -= j.CPU
 				n.Free.MiB -= j.MiB
+				n.Running++
 				if j.GPU {
 					n.GPUFree = false
 				}
@@ -359,5 +619,5 @@ func (q *queue) status() any {
 		keys = append(keys, k)
 	}
 	sort.Strings(keys)
-	return map[string]any{"Nodes": list, "Jobs": jobs, "Keys": keys}
+	return map[string]any{"Nodes": list, "Jobs": jobs, "Keys": keys, "Version": version, "Now": time.Now().UnixMilli(), "Since": q.started.Unix()}
 }

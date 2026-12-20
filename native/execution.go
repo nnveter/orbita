@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -139,26 +140,26 @@ func execute(parent context.Context, j Job, programs map[string]Program, base, k
 		}
 		err = cmd.Run()
 	case "wasm":
-		var binary []byte
-		if err = call(base, "module?id="+j.ID, key, Poll{Node: node}, &binary); err != nil {
+		var m *cachedModule
+		if m, err = acquireModule(ctx, base, key, node, j); err != nil {
 			return
 		}
-		if len(binary) > maxModule || digest(binary) != j.Module {
-			err = errors.New("module mismatch")
-			return
-		}
-		err = runWASM(ctx, binary, j.Task, stdin, output)
+		defer releaseModule(m)
+		err = runWASM(ctx, m.binary, j.Task, stdin, output, m.compiled)
 	default:
 		err = errors.New("unsupported task")
 	}
 	return
 }
 func wasm(ctx context.Context, data []byte, t Task, out io.Writer) error {
-	return runWASM(ctx, data, t, strings.NewReader(t.Input), out)
+	return runWASM(ctx, data, t, strings.NewReader(t.Input), out, nil)
 }
-func runWASM(ctx context.Context, data []byte, t Task, in io.Reader, out io.Writer) error {
+func runWASM(ctx context.Context, data []byte, t Task, in io.Reader, out io.Writer, cache wazero.CompilationCache) error {
 	pages := uint32(min(t.MiB-64, 4096) * 16)
 	cfg := wazero.NewRuntimeConfig().WithCloseOnContextDone(true).WithMemoryLimitPages(pages)
+	if cache != nil {
+		cfg = cfg.WithCompilationCache(cache)
+	}
 	rt := wazero.NewRuntimeWithConfig(ctx, cfg)
 	defer rt.Close(context.Background())
 	if _, err := wasi_snapshot_preview1.Instantiate(ctx, rt); err != nil {
@@ -167,4 +168,100 @@ func runWASM(ctx context.Context, data []byte, t Task, in io.Reader, out io.Writ
 	mc := wazero.NewModuleConfig().WithArgs("task").WithStdin(in).WithStdout(out).WithStderr(out)
 	_, err := rt.InstantiateWithConfig(ctx, data, mc)
 	return err
+}
+
+// Each part of a group uses the same module. The agent downloads and
+// compiles it once and keeps a few recent modules.
+type cachedModule struct {
+	digest   string
+	binary   []byte
+	compiled wazero.CompilationCache
+	refs     int
+	used     time.Time
+}
+
+const keepModules = 8
+
+var modules = struct {
+	sync.Mutex
+	m map[string]*cachedModule
+}{m: map[string]*cachedModule{}}
+
+func acquireModule(ctx context.Context, base, key string, node Node, j Job) (*cachedModule, error) {
+	modules.Lock()
+	if m := modules.m[j.Module]; m != nil {
+		m.refs++
+		m.used = time.Now()
+		modules.Unlock()
+		return m, nil
+	}
+	modules.Unlock()
+	binary, err := fetchModule(ctx, base, key, node, j)
+	if err != nil {
+		return nil, err
+	}
+	modules.Lock()
+	defer modules.Unlock()
+	m := modules.m[j.Module]
+	if m == nil {
+		m = &cachedModule{digest: j.Module, binary: binary, compiled: wazero.NewCompilationCache()}
+		modules.m[j.Module] = m
+	}
+	m.refs++
+	m.used = time.Now()
+	return m, nil
+}
+
+func releaseModule(m *cachedModule) {
+	modules.Lock()
+	defer modules.Unlock()
+	m.refs--
+	for len(modules.m) > keepModules {
+		var oldest *cachedModule
+		for _, c := range modules.m {
+			if c.refs == 0 && (oldest == nil || c.used.Before(oldest.used)) {
+				oldest = c
+			}
+		}
+		if oldest == nil {
+			return
+		}
+		delete(modules.m, oldest.digest)
+		oldest.compiled.Close(context.Background())
+	}
+}
+
+func fetchModule(ctx context.Context, base, key string, node Node, j Job) ([]byte, error) {
+	b, err := json.Marshal(Poll{Node: node})
+	if err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequestWithContext(ctx, "POST", base+"/module?raw=1&id="+j.ID, bytes.NewReader(b))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+key)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := streamClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		return nil, fmt.Errorf("module: %s", resp.Status)
+	}
+	var binary []byte
+	body := io.LimitReader(resp.Body, 2*maxModule)
+	if strings.HasPrefix(resp.Header.Get("Content-Type"), "application/json") {
+		err = json.NewDecoder(body).Decode(&binary) // Main before 1.3
+	} else {
+		binary, err = io.ReadAll(body)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if len(binary) > maxModule || digest(binary) != j.Module {
+		return nil, errors.New("module mismatch")
+	}
+	return binary, nil
 }

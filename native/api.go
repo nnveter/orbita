@@ -1,11 +1,13 @@
 package main
 
 import (
+	"bytes"
 	"crypto/rand"
 	"crypto/subtle"
 	"embed"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log"
 	"maps"
 	"net/http"
@@ -31,6 +33,8 @@ type request struct {
 	Split      bool
 	sources    []*source
 }
+
+const maxWait = 20 * time.Second
 
 func (q *queue) module(id string) string { return q.file + "." + id + ".wasm" }
 func (q *queue) submit(a request, now time.Time) (any, error) {
@@ -91,6 +95,8 @@ func (q *queue) submit(a request, now time.Time) (any, error) {
 func (q *queue) action(a request, now time.Time) (any, error) {
 	db := q.database
 	switch a.Action {
+	case "audit":
+		return q.readAudit(300), nil
 	case "pause", "resume", "issue", "revoke":
 		if !safeName.MatchString(a.Name) {
 			return nil, bad("Имя устройства должно содержать от 1 до 64 букв, цифр, точек, дефисов или подчёркиваний")
@@ -139,6 +145,7 @@ func (q *queue) action(a request, now time.Time) (any, error) {
 		db.Jobs = slices.Clone(q.Jobs)
 		switch a.Action {
 		case "detail":
+			j.Output = q.output(j)
 			return j, nil
 		case "cancel":
 			if j.State != "pending" {
@@ -150,6 +157,14 @@ func (q *queue) action(a request, now time.Time) (any, error) {
 				j.Worker = q.nodes[l.Owner].Name
 			}
 			db.Jobs[i] = j
+		case "priority":
+			if j.State != "pending" {
+				return nil, bad("Приоритет меняется только у задач в очереди")
+			}
+			if a.Priority < -maxPriority || a.Priority > maxPriority {
+				return nil, bad("Приоритет от -10 до 10")
+			}
+			db.Jobs[i].Priority = a.Priority
 		case "repeat":
 			if len(db.Jobs) >= 2000 {
 				return nil, bad("Удалите старые результаты")
@@ -170,6 +185,7 @@ func (q *queue) action(a request, now time.Time) (any, error) {
 			delete(q.leases, j.ID)
 		}
 		if a.Action == "delete" {
+			q.removeOutput(j)
 			q.removeUnusedModule(j.Module)
 			q.removeInput(j.Stream)
 		}
@@ -184,14 +200,47 @@ func (q *queue) removeUnusedModule(module string) {
 		}
 	}
 }
+
+// find returns any job, including parts, by ID. Called with q locked.
+func (q *queue) find(id string) (Job, bool) {
+	for _, j := range q.Jobs {
+		if j.ID == id {
+			return j, true
+		}
+	}
+	return Job{}, false
+}
+
+var mimes = map[string]string{"/": "text/html; charset=utf-8", "/app.js": "text/javascript; charset=utf-8", "/style.css": "text/css; charset=utf-8", "/latin.woff2": "font/woff2", "/cyrillic.woff2": "font/woff2", "/art.js": "text/javascript; charset=utf-8", "/favicon.svg": "image/svg+xml"}
+
 func (q *queue) api(admin, worker string) http.Handler {
+	isAdmin := func(r *http.Request) bool {
+		key, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+		return ok && len(key) <= 256 && subtle.ConstantTimeCompare([]byte(key), []byte(admin)) == 1
+	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
-		w.Header().Set("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		w.Header().Set("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
 		path := r.URL.Path
+		if r.Method == "GET" && path == "/metrics" {
+			if !isAdmin(r) {
+				q.deny(r)
+				http.Error(w, "Неверный ключ", 401)
+				return
+			}
+			q.Lock()
+			q.expire(time.Now())
+			var buf bytes.Buffer
+			q.metrics(&buf)
+			q.Unlock()
+			w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
+			w.Write(buf.Bytes())
+			return
+		}
 		if r.Method == "GET" {
-			mime := map[string]string{"/": "text/html; charset=utf-8", "/app.js": "text/javascript; charset=utf-8", "/style.css": "text/css; charset=utf-8", "/latin.woff2": "font/woff2", "/cyrillic.woff2": "font/woff2", "/art.js": "text/javascript; charset=utf-8"}[path]
+			mime := mimes[path]
 			if mime == "" {
 				http.NotFound(w, r)
 				return
@@ -207,6 +256,9 @@ func (q *queue) api(admin, worker string) http.Handler {
 		isWorker := path == "/poll" || path == "/module" || path == "/input"
 		key, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 		if !ok || r.Method != "POST" || len(key) > 256 || (!isWorker && subtle.ConstantTimeCompare([]byte(key), []byte(admin)) != 1) {
+			if !isWorker {
+				q.deny(r)
+			}
 			http.Error(w, "Неверный ключ", 401)
 			return
 		}
@@ -245,8 +297,22 @@ func (q *queue) api(admin, worker string) http.Handler {
 			q.expire(now)
 			out, e := q.submit(a, now)
 			committed = e == nil
+			if committed {
+				q.stats.Submitted++
+			}
 			q.Unlock()
+			if j, ok := out.(Job); ok && committed {
+				detail := j.Kind
+				if j.Plan != nil {
+					detail += fmt.Sprintf(", частей: %d", j.Plan.Parts)
+				}
+				q.record(r, "submit", j.ID, j.Name, detail)
+			}
 			writeReply(w, out, e)
+			return
+		}
+		if path == "/events" {
+			q.events(w, r)
 			return
 		}
 		if path != "/status" && json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<20)).Decode(input) != nil {
@@ -256,17 +322,20 @@ func (q *queue) api(admin, worker string) http.Handler {
 		q.Lock()
 		now := time.Now()
 		q.expire(now)
+		q.deadlines(now)
 		var out any
 		var err error
 		if isWorker {
 			h := digest([]byte(key))
-			correct := q.Keys[p.Name] == h || (worker != "" && q.Keys[p.Name] == "" && subtle.ConstantTimeCompare([]byte(key), []byte(worker)) == 1)
-			if !correct {
+			authorized := func() bool {
+				return q.Keys[p.Name] == h || (worker != "" && q.Keys[p.Name] == "" && subtle.ConstantTimeCompare([]byte(key), []byte(worker)) == 1)
+			}
+			if !authorized() {
 				q.Unlock()
 				http.Error(w, "Неверный ключ устройства", 401)
 				return
 			}
-			if !safeName.MatchString(p.Name) || len(p.Session) < 16 || len(p.Session) > 80 || len(p.Profiles) > 64 || len(p.GPU) > 256 || len(p.OS) > 32 || !p.Resources.valid() {
+			if !safeName.MatchString(p.Name) || len(p.Session) < 16 || len(p.Session) > 80 || len(p.Profiles) > 64 || len(p.GPU) > 256 || len(p.OS) > 32 || len(p.Version) > 32 || len(p.Active) > 2*maxAssigned || p.WaitMS < 0 || !p.Resources.valid() {
 				q.Unlock()
 				http.Error(w, "Некорректный агент", 400)
 				return
@@ -278,23 +347,49 @@ func (q *queue) api(admin, worker string) http.Handler {
 					return
 				}
 			}
-			if path == "/input" {
+			switch path {
+			case "/input":
 				q.serveInput(w, r, p, h)
 				return
+			case "/module":
+				q.serveModule(w, r, p, h)
+				return
 			}
-			if path == "/poll" {
-				out, err = q.poll(p, now, h)
-			} else {
-				err = bad("Нет активного задания")
-				session := q.nodes[p.Session]
-				if session.Key == h && session.Name == p.Name {
-					id := r.URL.Query().Get("id")
-					for _, j := range q.Jobs {
-						if j.ID == id && j.Kind == "wasm" && q.leases[id].Owner == p.Session {
-							out, err = os.ReadFile(q.module(j.Module))
-							break
-						}
-					}
+			wait := min(time.Duration(p.WaitMS)*time.Millisecond, maxWait)
+			deadline := now.Add(wait)
+			if wait > 0 {
+				http.NewResponseController(w).SetWriteDeadline(deadline.Add(15 * time.Second))
+			}
+			for {
+				var jobs []Job
+				jobs, err = q.poll(p, now, h)
+				out = jobs
+				if err != nil || wait <= 0 || !sameAssignment(jobs, p.Active) || !now.Before(deadline) {
+					break
+				}
+				// Nothing new for this agent. Hold the request until the queue changes.
+				changed := q.changed
+				q.Unlock()
+				timer := time.NewTimer(time.Until(deadline))
+				select {
+				case <-changed:
+				case <-timer.C:
+				case <-r.Context().Done():
+				}
+				timer.Stop()
+				q.Lock()
+				if r.Context().Err() != nil {
+					q.Unlock()
+					return
+				}
+				now = time.Now()
+				q.expire(now)
+				q.deadlines(now)
+				p.Results = nil
+				if !authorized() {
+					q.Unlock()
+					http.Error(w, "Неверный ключ устройства", 401)
+					return
 				}
 			}
 		} else {
@@ -303,6 +398,25 @@ func (q *queue) api(admin, worker string) http.Handler {
 				out = q.status()
 			case "/action":
 				out, err = q.action(a, now)
+			case "/download":
+				j, ok := q.find(a.ID)
+				if !ok {
+					q.Unlock()
+					http.Error(w, "Задача не найдена", 404)
+					return
+				}
+				text := q.output(j)
+				if text == "" && j.Pi != 0 {
+					text = fmt.Sprintf("%.15f", j.Pi)
+				}
+				if text == "" && j.Error != "" {
+					text = j.Error
+				}
+				q.Unlock()
+				w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+				w.Header().Set("Content-Disposition", `attachment; filename="orbita-`+j.ID+`.txt"`)
+				io.WriteString(w, text)
+				return
 			default:
 				q.Unlock()
 				http.NotFound(w, r)
@@ -310,9 +424,89 @@ func (q *queue) api(admin, worker string) http.Handler {
 			}
 		}
 		q.Unlock()
+		if path == "/action" && err == nil && a.Action != "detail" && a.Action != "audit" {
+			target := a.ID
+			if target == "" {
+				target = a.Name
+			}
+			detail := ""
+			if a.Action == "priority" {
+				detail = fmt.Sprint(a.Priority)
+			}
+			q.record(r, a.Action, target, "", detail)
+		}
 		writeReply(w, out, err)
 	})
 }
+
+// serveModule streams a leased task's WASI module. Called with q locked.
+func (q *queue) serveModule(w http.ResponseWriter, r *http.Request, p Poll, key string) {
+	file := ""
+	if n := q.nodes[p.Session]; n.Key == key && n.Name == p.Name {
+		id := r.URL.Query().Get("id")
+		if j, ok := q.find(id); ok && j.Kind == "wasm" && q.leases[id].Owner == p.Session {
+			file = q.module(j.Module)
+		}
+	}
+	q.Unlock()
+	if file == "" {
+		writeReply(w, nil, bad("Нет активного задания"))
+		return
+	}
+	data, err := os.ReadFile(file)
+	if err != nil {
+		writeReply(w, nil, err)
+		return
+	}
+	if r.URL.Query().Get("raw") != "1" {
+		writeReply(w, data, nil) // JSON with base64 for agents before 1.3
+		return
+	}
+	http.NewResponseController(w).SetWriteDeadline(time.Now().Add(10 * time.Minute))
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("Content-Length", fmt.Sprint(len(data)))
+	w.Write(data)
+}
+
+// events streams status snapshots as server-sent events. Fetch with the
+// Authorization header. It works through Caddy without buffering.
+func (q *queue) events(w http.ResponseWriter, r *http.Request) {
+	rc := http.NewResponseController(w)
+	rc.SetWriteDeadline(time.Time{})
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("X-Accel-Buffering", "no")
+	tick := time.NewTicker(2 * time.Second)
+	defer tick.Stop()
+	for {
+		q.Lock()
+		now := time.Now()
+		q.expire(now)
+		q.deadlines(now)
+		b, err := json.Marshal(q.status())
+		changed := q.changed
+		q.Unlock()
+		if err != nil {
+			return
+		}
+		rc.SetWriteDeadline(time.Now().Add(30 * time.Second))
+		if _, err = fmt.Fprintf(w, "data: %s\n\n", b); err != nil || rc.Flush() != nil {
+			return
+		}
+		select {
+		case <-r.Context().Done():
+			return
+		case <-changed:
+			// Coalesce bursts, e.g. many parts finishing at once.
+			select {
+			case <-r.Context().Done():
+				return
+			case <-time.After(250 * time.Millisecond):
+			}
+		case <-tick.C:
+		}
+	}
+}
+
 func writeReply(w http.ResponseWriter, out any, err error) {
 	if err != nil {
 		if _, ok := err.(bad); ok {
