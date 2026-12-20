@@ -1642,7 +1642,7 @@ func storageCLI(args []string) {
 	f := flag.NewFlagSet("storage "+args[0], flag.ExitOnError)
 	base := f.String("server", env("CLUSTER_SERVER", "http://127.0.0.1:8080"), "Main HTTPS origin")
 	name := f.String("name", "", "name in storage (default: file name)")
-	replicas := f.Int("replicas", defaultReplicas, "copies of every chunk, 1-3")
+	replicas := f.Int("replicas", defaultReplicas, "copies of every chunk on different computers, 1-10")
 	chunk := f.Int("chunk", 0, "chunk size in MiB (default: at least 64, at most 500 chunks)")
 	rest := args[1:]
 	var path string
