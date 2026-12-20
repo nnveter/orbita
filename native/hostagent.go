@@ -1,6 +1,7 @@
 package main
 
 import (
+	"archive/zip"
 	"bufio"
 	"bytes"
 	"context"
@@ -16,6 +17,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -69,12 +71,16 @@ type hoster struct {
 	idle              atomic.Int32
 	wake              chan struct{}
 	tunnelClient      *http.Client
+	ctx               context.Context
+	cancel            context.CancelFunc
+	ln                net.Listener
 }
 
 // startHosting runs services assigned by Main until the process exits.
 func startHosting(base, key string, node Node, listen, public string) (*hoster, error) {
 	h := &hoster{base: base, key: key, node: node, public: public, secret: rand.Text() + rand.Text(),
 		reps: map[string]*hosted{}, wake: make(chan struct{}, 1)}
+	h.ctx, h.cancel = context.WithCancel(context.Background())
 	// Tunnels need HTTP/1.1 upgrades, so HTTP/2 is disabled for them.
 	h.tunnelClient = &http.Client{CheckRedirect: client.CheckRedirect, Transport: &http.Transport{
 		Proxy: http.ProxyFromEnvironment, TLSNextProto: map[string]func(string, *tls.Conn) http.RoundTripper{},
@@ -86,6 +92,7 @@ func startHosting(base, key string, node Node, listen, public string) (*hoster, 
 			return nil, fmt.Errorf("host-listen: %w", err)
 		}
 		h.listen = ln.Addr().(*net.TCPAddr).Port
+		h.ln = ln
 		go h.serveDirect(ln)
 		log.Printf("hosting: direct access listener on %s", ln.Addr())
 	}
@@ -116,19 +123,53 @@ func (h *hoster) request(ctx context.Context, method, path string, body any) (*h
 
 func (h *hoster) loop() {
 	var rtt time.Duration
-	for {
+	var measured time.Time
+	for h.ctx.Err() == nil {
+		// Wait at Main while everything runs; check often while replicas start.
+		wait := 10 * time.Second
+		h.mu.Lock()
+		for _, r := range h.reps {
+			if r.state != "running" && r.state != "failed" {
+				wait = 0
+			}
+		}
+		h.mu.Unlock()
+		if time.Since(measured) > 30*time.Second {
+			wait = 0 // a quick sync measures latency to Main
+		}
+		ctx, cancel := context.WithCancel(h.ctx)
+		stop := make(chan struct{})
+		if wait > 0 {
+			go func() {
+				select {
+				case <-h.wake:
+					cancel()
+				case <-stop:
+				}
+			}()
+		}
 		start := time.Now()
-		specs, err := h.sync(rtt)
-		rtt = time.Since(start)
-		if err != nil {
+		specs, err := h.sync(ctx, rtt, wait)
+		close(stop)
+		interrupted := ctx.Err() != nil
+		cancel()
+		if wait == 0 && err == nil {
+			rtt, measured = time.Since(start), time.Now()
+		}
+		switch {
+		case interrupted:
+		case err != nil:
 			log.Print("hosting: ", err)
-		} else {
+			time.Sleep(3 * time.Second)
+		default:
 			h.apply(specs)
 		}
 		h.restartDue()
-		select {
-		case <-time.After(3 * time.Second):
-		case <-h.wake:
+		if wait == 0 && !interrupted {
+			select {
+			case <-time.After(time.Second):
+			case <-h.wake:
+			}
 		}
 	}
 }
@@ -140,9 +181,10 @@ func (h *hoster) poke() {
 	}
 }
 
-func (h *hoster) sync(rtt time.Duration) ([]replicaSpec, error) {
+func (h *hoster) sync(parent context.Context, rtt, wait time.Duration) ([]replicaSpec, error) {
 	h.mu.Lock()
-	m := hostSync{Name: h.node.Name, Session: h.node.Session, Secret: h.secret, Public: h.public, Listen: h.listen, RTTMS: int(rtt.Milliseconds())}
+	m := hostSync{Name: h.node.Name, Session: h.node.Session, Secret: h.secret, Public: h.public, Listen: h.listen,
+		RTTMS: max(1, int(rtt.Milliseconds())), WaitMS: int(wait.Milliseconds())}
 	reps := make([]*hosted, 0, len(h.reps))
 	for _, r := range h.reps {
 		reps = append(reps, r)
@@ -151,10 +193,11 @@ func (h *hoster) sync(rtt time.Duration) ([]replicaSpec, error) {
 	for _, r := range reps {
 		state := h.check(r)
 		h.mu.Lock()
-		m.Replicas = append(m.Replicas, replicaReport{ID: r.spec.ID, Service: r.spec.Service, State: state, Error: r.err, Log: clip(r.log.String(), 4096), Port: r.port, Restarts: r.restarts})
+		m.Replicas = append(m.Replicas, replicaReport{ID: r.spec.ID, Service: r.spec.Service, State: state, Error: r.err, Log: clip(r.log.String(), 4096),
+			Port: r.port, Restarts: r.restarts, Revision: r.spec.Revision})
 		h.mu.Unlock()
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := context.WithTimeout(parent, wait+15*time.Second)
 	defer cancel()
 	resp, err := h.request(ctx, "POST", "/hosting/sync", m)
 	if err != nil {
@@ -289,7 +332,7 @@ func (h *hoster) launch(r *hosted) {
 	var stop func()
 	var done <-chan error
 	if spec.Kind == "static" {
-		stop, done, err = serveStatic(dir, port)
+		stop, done, err = serveStatic(dir, port, spec.SPA)
 	} else {
 		stop, done, err = h.startApp(spec, dir, port, r.log)
 	}
@@ -309,33 +352,65 @@ func (h *hoster) launch(r *hosted) {
 	go func() { h.fail(r, gen, <-done) }()
 }
 
-// prepare downloads and unpacks the service code once per digest.
+// prepare downloads and unpacks the service code once per digest and returns
+// the folder to run or serve.
 func (h *hoster) prepare(s replicaSpec) (string, error) {
+	if !relPath(s.Dir) {
+		return "", errors.New("unsafe folder in deployment")
+	}
 	base, err := os.UserCacheDir()
 	if err != nil || base == "" {
 		base = os.TempDir()
 	}
-	if _, err := os.Stat(filepath.Join(base, "orbita", "code", s.Module, ".ready")); err == nil {
-		return filepath.Join(base, "orbita", "code", s.Module), nil
+	name := s.Module
+	if s.Strip {
+		name += "-s"
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	dir := filepath.Join(base, "orbita", "code", name)
+	target := filepath.Join(dir, filepath.FromSlash(s.Dir))
+	unpackMu.Lock()
+	defer unpackMu.Unlock()
+	if _, err := os.Stat(filepath.Join(dir, ".ready")); err == nil {
+		return target, nil
+	}
+	if err := os.MkdirAll(filepath.Dir(dir), 0o755); err != nil {
+		return "", err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
 	defer cancel()
-	resp, err := h.request(ctx, "GET", "/hosting/code?replica="+s.ID, nil)
+	req, err := http.NewRequest("GET", h.base+"/hosting/code?replica="+s.ID, nil)
 	if err != nil {
 		return "", err
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode != 200 {
-		return "", fmt.Errorf("code download: %s", resp.Status)
-	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, maxCode+1))
-	if err != nil {
+	req.Header.Set("Authorization", "Bearer "+h.key)
+	req.Header.Set("X-Orbita-Name", h.node.Name)
+	req.Header.Set("X-Orbita-Session", h.node.Session)
+	archive := dir + ".download"
+	if err := fetchToFile(ctx, req, archive, s.Module); err != nil {
 		return "", err
 	}
-	if len(data) > maxCode || digest(data) != s.Module {
-		return "", errors.New("code mismatch")
+	defer os.Remove(archive)
+	os.RemoveAll(dir)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return "", err
 	}
-	return unpack(&cachedModule{digest: s.Module, binary: data}, s.File)
+	if zr, err := zip.OpenReader(archive); err == nil {
+		err = extractFiles(zr.File, dir, s.Strip)
+		zr.Close()
+		if err != nil {
+			os.RemoveAll(dir)
+			return "", err
+		}
+	} else {
+		data, err := os.ReadFile(archive)
+		if err != nil {
+			return "", err
+		}
+		if err := os.WriteFile(filepath.Join(dir, cleanFile(s.File)), data, 0o755); err != nil {
+			return "", err
+		}
+	}
+	return target, os.WriteFile(filepath.Join(dir, ".ready"), nil, 0o644)
 }
 
 func freePort() (int, error) {
@@ -365,16 +440,24 @@ func webRoot(dir string) string {
 	return dir
 }
 
-func serveStatic(dir string, port int) (func(), <-chan error, error) {
+func serveStatic(dir string, port int, spa bool) (func(), <-chan error, error) {
 	ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port))
 	if err != nil {
 		return nil, nil, err
 	}
-	fs := http.FileServer(http.Dir(webRoot(dir)))
+	root := webRoot(dir)
+	fs := http.FileServer(http.Dir(root))
 	srv := &http.Server{ReadHeaderTimeout: 10 * time.Second, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.Contains(r.URL.Path, "/.ready") {
 			http.NotFound(w, r)
 			return
+		}
+		// Single-page apps route in the browser: unknown paths get index.html.
+		if spa && !strings.Contains(path.Base(r.URL.Path), ".") {
+			if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(path.Clean("/"+r.URL.Path)))); err != nil {
+				http.ServeFile(w, r, filepath.Join(root, "index.html"))
+				return
+			}
 		}
 		fs.ServeHTTP(w, r)
 	})}
@@ -453,7 +536,7 @@ func (h *hoster) startApp(s replicaSpec, dir string, port int, out io.Writer) (f
 
 // keepTunnels holds a few idle outgoing connections while replicas exist.
 func (h *hoster) keepTunnels() {
-	for {
+	for h.ctx.Err() == nil {
 		h.mu.Lock()
 		need := len(h.reps) > 0
 		h.mu.Unlock()
@@ -467,7 +550,7 @@ func (h *hoster) keepTunnels() {
 }
 
 func (h *hoster) tunnel() {
-	req, err := http.NewRequest("GET", h.base+"/hosting/tunnel", nil)
+	req, err := http.NewRequestWithContext(h.ctx, "GET", h.base+"/hosting/tunnel", nil)
 	if err != nil {
 		h.idle.Add(-1)
 		return
@@ -573,8 +656,12 @@ func (h *hoster) serveStream(line string, r io.Reader, conn io.ReadWriteCloser, 
 	conn.Close()
 }
 
-// stopAll ends every replica, used when the agent shuts down.
+// stopAll ends every replica and the hosting loops.
 func (h *hoster) stopAll() {
+	h.cancel()
+	if h.ln != nil {
+		h.ln.Close()
+	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	for _, r := range h.reps {

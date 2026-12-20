@@ -53,6 +53,30 @@ type Task struct {
 	// Command and File describe uploaded code ("program" tasks).
 	Command string `json:",omitempty"`
 	File    string `json:",omitempty"`
+	// Build tasks of hosting projects: folder to build in, folder to pack,
+	// deployment to report to, required OS, environment variables.
+	Root        string            `json:",omitempty"`
+	ArtifactDir string            `json:",omitempty"`
+	Deploy      string            `json:",omitempty"`
+	OS          string            `json:",omitempty"`
+	Shared      bool              `json:",omitempty"`
+	BuildEnv    map[string]string `json:",omitempty"`
+}
+
+// relPath reports whether p is a safe relative folder inside a project.
+func relPath(p string) bool {
+	if p == "" || p == "." {
+		return true
+	}
+	if len(p) > 200 || strings.HasPrefix(p, "/") || strings.Contains(p, "\\") || strings.Contains(p, ":") {
+		return false
+	}
+	for _, part := range strings.Split(p, "/") {
+		if part == ".." || part == "" && p != "" {
+			return false
+		}
+	}
+	return true
 }
 
 func (t Task) valid() bool {
@@ -71,6 +95,9 @@ func (t Task) valid() bool {
 		return safeName.MatchString(t.Profile) && t.Module == ""
 	case "program":
 		return len(t.Module) == 64 && safeName.MatchString(t.Module) && safeName.MatchString(t.File) && len(t.Command) <= 1024 && !strings.ContainsAny(t.Command, "\x00\n\r")
+	case "build":
+		return len(t.Module) == 64 && safeName.MatchString(t.Module) && len(t.Command) <= 4096 && !strings.ContainsRune(t.Command, 0) &&
+			relPath(t.Root) && relPath(t.ArtifactDir) && len(t.Deploy) <= 64 && len(t.BuildEnv) <= 64
 	}
 	return false
 }
@@ -150,6 +177,11 @@ type database struct {
 	Tenants  []Tenant        `json:",omitempty"`
 	Invites  []Invite        `json:",omitempty"`
 	Shared   map[string]bool `json:",omitempty"`
+	// Projects: git or upload driven apps with deployments and domains.
+	Projects    []Project    `json:",omitempty"`
+	Deployments []Deployment `json:",omitempty"`
+	Domains     []Domain     `json:",omitempty"`
+	Settings    Settings     `json:",omitzero"`
 }
 type counters struct {
 	Polls, Results, Failed, Retried, Timeouts, Submitted, Saves uint64
@@ -180,18 +212,23 @@ type queue struct {
 	auditMu sync.Mutex
 	denied  time.Time
 	// Hosting state that is rebuilt from agents after a restart.
-	replicas map[string]*replica
-	hosts    map[string]*hostInfo
-	avoid    map[string]time.Time // service/device pairs to skip after a failure
-	traffic  map[string]*serviceTraffic
-	domain   string // optional wildcard domain for services
+	replicas  map[string]*replica
+	hosts     map[string]*hostInfo
+	avoid     map[string]time.Time // service/device pairs to skip after a failure
+	traffic   map[string]*serviceTraffic
+	lastHit   map[string]time.Time // last request per service, for sleeping
+	artifacts map[string]artifactRef
+	gh        *github
+	seal      *sealer
+	domain    string // optional wildcard domain for services
 }
 
 func digest(b []byte) string { return fmt.Sprintf("%x", sha256.Sum256(b)) }
 func openQueue(file string) (*queue, error) {
 	q := &queue{file: file, database: database{Jobs: []Job{}, Keys: map[string]string{}, Paused: map[string]bool{}, Shared: map[string]bool{}},
 		leases: map[string]lease{}, nodes: map[string]presence{}, changed: make(chan struct{}), started: time.Now(),
-		replicas: map[string]*replica{}, hosts: map[string]*hostInfo{}, avoid: map[string]time.Time{}, traffic: map[string]*serviceTraffic{}}
+		replicas: map[string]*replica{}, hosts: map[string]*hostInfo{}, avoid: map[string]time.Time{}, traffic: map[string]*serviceTraffic{}, lastHit: map[string]time.Time{}, artifacts: map[string]artifactRef{},
+		gh: newGitHub("https://api.github.com"), seal: newSealer("")}
 	b, e := os.ReadFile(file)
 	if errors.Is(e, os.ErrNotExist) {
 		return q, q.save(q.database)
@@ -378,7 +415,8 @@ func (q *queue) settle(db *database, i int, r Result, worker string, now time.Ti
 // eligible reports whether node n could ever run j, ignoring current load.
 func (q *queue) eligible(j Job, n Node) bool {
 	return !q.Paused[n.Name] && (j.Stream == nil || n.InputStream) && (j.Target == "" || j.Target == n.Name) &&
-		j.Resources.fits(n.Resources) && (!j.GPU || n.GPU != "") && (j.Kind != "local" || slices.Contains(n.Profiles, j.Profile)) && (j.Kind != "program" || n.Code)
+		j.Resources.fits(n.Resources) && (!j.GPU || n.GPU != "") && (j.Kind != "local" || slices.Contains(n.Profiles, j.Profile)) && (j.Kind != "program" && j.Kind != "build" || n.Code) &&
+		(j.OS == "" || j.OS == n.OS) && (!j.Shared || q.Shared[n.Name])
 }
 
 func (q *queue) poll(p Poll, now time.Time, key string) ([]Job, error) {
@@ -405,7 +443,7 @@ func (q *queue) poll(p Poll, now time.Time, key string) ([]Job, error) {
 				return
 			}
 			j := q.Jobs[i]
-			if j.State != "pending" || j.Plan != nil || q.leases[id].Owner != "" || j.Target != "" && j.Target != p.Name || j.Kind == "local" && !slices.Contains(p.Profiles, j.Profile) || j.Kind == "program" && !p.Code {
+			if j.State != "pending" || j.Plan != nil || q.leases[id].Owner != "" || j.Target != "" && j.Target != p.Name || j.Kind == "local" && !slices.Contains(p.Profiles, j.Profile) || (j.Kind == "program" || j.Kind == "build") && !p.Code {
 				return
 			}
 			q.leases[id] = lease{Owner: p.Session, Until: now.Add(leaseTTL), Started: now}
@@ -442,6 +480,7 @@ func (q *queue) poll(p Poll, now time.Time, key string) ([]Job, error) {
 			if err := q.save(db); err != nil {
 				return nil, err
 			}
+			q.reconcileBuilds()
 		}
 	}
 	// Group budgets span all machines. Outstanding leases survive heartbeats.

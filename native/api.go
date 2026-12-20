@@ -270,8 +270,8 @@ func (q *queue) api(admin, worker string) http.Handler {
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Hosted services first: their responses must not carry the panel's headers.
-		if name, prefix, ok := q.serviceTarget(r); ok {
-			q.proxy(w, r, name, prefix)
+		if id, prefix, ok := q.resolve(r); ok {
+			q.proxy(w, r, id, prefix)
 			return
 		}
 		if strings.HasPrefix(r.URL.Path, "/hosting/") {
@@ -528,7 +528,7 @@ func (q *queue) serveModule(w http.ResponseWriter, r *http.Request, p Poll, key 
 	file := ""
 	if n := q.nodes[p.Session]; n.Key == key && n.Name == p.Name {
 		id := r.URL.Query().Get("id")
-		if j, ok := q.find(id); ok && (j.Kind == "wasm" || j.Kind == "program") && q.leases[id].Owner == p.Session {
+		if j, ok := q.find(id); ok && (j.Kind == "wasm" || j.Kind == "program" || j.Kind == "build") && q.leases[id].Owner == p.Session {
 			file = q.module(j.Module)
 		}
 	}

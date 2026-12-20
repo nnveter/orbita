@@ -48,6 +48,8 @@ func get(t *testing.T, url string) (int, string) {
 
 func waitFor(t *testing.T, what string, cond func() bool) {
 	t.Helper()
+	start := time.Now()
+	defer func() { t.Logf("%s: %s", what, time.Since(start).Round(time.Millisecond)) }()
 	deadline := time.Now().Add(20 * time.Second)
 	for time.Now().Before(deadline) {
 		if cond() {
@@ -83,9 +85,11 @@ func TestHostingTunnelDirectAndFailover(t *testing.T) {
 	}
 
 	// alpha has no open port: traffic goes through its tunnel.
-	if _, err := startHosting(s.URL, "worker", a, "", ""); err != nil {
+	ha, err := startHosting(s.URL, "worker", a, "", "")
+	if err != nil {
 		t.Fatal(err)
 	}
+	defer ha.stopAll()
 	waitFor(t, "the site through the tunnel", func() bool {
 		code, body := get(t, s.URL+"/s/demo/")
 		return code == 200 && body == "hello from orbita"
@@ -98,9 +102,11 @@ func TestHostingTunnelDirectAndFailover(t *testing.T) {
 	}
 
 	// beta listens locally, so Main can reach it directly.
-	if _, err := startHosting(s.URL, "worker", b, "127.0.0.1:0", ""); err != nil {
+	hb, err := startHosting(s.URL, "worker", b, "127.0.0.1:0", "")
+	if err != nil {
 		t.Fatal(err)
 	}
+	defer hb.stopAll()
 	waitFor(t, "direct access check of beta", func() bool {
 		q.Lock()
 		defer q.Unlock()

@@ -157,6 +157,17 @@ func execute(parent context.Context, j Job, programs map[string]Program, base, k
 		}
 		defer releaseModule(m)
 		err = runProgram(ctx, m, j, stdin, output)
+	case "build":
+		if !node.Code {
+			err = errors.New("this agent does not build projects; start it with -allow-code")
+			return
+		}
+		var m *cachedModule
+		if m, err = acquireModule(ctx, base, key, node, j); err != nil {
+			return
+		}
+		defer releaseModule(m)
+		err = runBuild(ctx, m, j, output, base, key, node)
 	default:
 		err = errors.New("unsupported task")
 	}
@@ -262,7 +273,11 @@ func fetchModule(ctx context.Context, base, key string, node Node, j Job) ([]byt
 		return nil, fmt.Errorf("module: %s", resp.Status)
 	}
 	var binary []byte
-	body := io.LimitReader(resp.Body, 2*maxCode)
+	limit := int64(maxCode)
+	if j.Kind == "build" {
+		limit = maxSource
+	}
+	body := io.LimitReader(resp.Body, 2*limit)
 	if strings.HasPrefix(resp.Header.Get("Content-Type"), "application/json") {
 		err = json.NewDecoder(body).Decode(&binary) // Main before 1.3
 	} else {
@@ -271,7 +286,7 @@ func fetchModule(ctx context.Context, base, key string, node Node, j Job) ([]byt
 	if err != nil {
 		return nil, err
 	}
-	if len(binary) > maxCode || digest(binary) != j.Module {
+	if int64(len(binary)) > limit || digest(binary) != j.Module {
 		return nil, errors.New("module mismatch")
 	}
 	return binary, nil

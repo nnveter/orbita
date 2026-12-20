@@ -4,6 +4,8 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -148,12 +150,28 @@ func extract(data []byte, dir string) error {
 	if err != nil {
 		return fmt.Errorf("zip: %w", err)
 	}
+	return extractFiles(r.File, dir, false)
+}
+
+// extractFiles unpacks entries into dir. With strip, a single top-level folder
+// shared by all entries (as in GitHub archives) is removed. Symbolic links are
+// kept only when they point inside dir, which node_modules/.bin needs.
+func extractFiles(files []*zip.File, dir string, strip bool) error {
+	prefix := ""
+	if strip {
+		prefix = commonTop(files)
+	}
 	var total int64
 	root := filepath.Clean(dir) + string(os.PathSeparator)
-	for _, f := range r.File {
-		name := filepath.FromSlash(strings.ReplaceAll(f.Name, "\\", "/"))
+	inside := func(p string) bool { return strings.HasPrefix(filepath.Clean(p)+string(os.PathSeparator), root) }
+	for _, f := range files {
+		rel := strings.TrimPrefix(strings.ReplaceAll(f.Name, "\\", "/"), prefix)
+		if rel == "" {
+			continue
+		}
+		name := filepath.FromSlash(rel)
 		target := filepath.Join(dir, name)
-		if !strings.HasPrefix(target+string(os.PathSeparator), root) || filepath.IsAbs(name) {
+		if !inside(target) || filepath.IsAbs(name) {
 			return fmt.Errorf("zip: unsafe path %q", f.Name)
 		}
 		if f.FileInfo().IsDir() {
@@ -162,15 +180,26 @@ func extract(data []byte, dir string) error {
 			}
 			continue
 		}
+		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+			return err
+		}
 		if f.Mode()&os.ModeSymlink != 0 {
-			return fmt.Errorf("zip: symlinks are not allowed (%s)", f.Name)
+			in, err := f.Open()
+			if err != nil {
+				return err
+			}
+			link, _ := io.ReadAll(io.LimitReader(in, 4096))
+			in.Close()
+			dest := filepath.FromSlash(string(link))
+			if filepath.IsAbs(dest) || !inside(filepath.Join(filepath.Dir(target), dest)) {
+				return fmt.Errorf("zip: link %q leaves the project", f.Name)
+			}
+			os.Symlink(dest, target) // best effort: Windows may refuse links
+			continue
 		}
 		total += int64(f.UncompressedSize64)
 		if total > maxUnpacked {
 			return errors.New("zip: project is larger than 1 GiB unpacked")
-		}
-		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
-			return err
 		}
 		in, err := f.Open()
 		if err != nil {
@@ -270,6 +299,40 @@ func (a *amount) resolve(limit int) int {
 		return limit
 	}
 	return a.v
+}
+
+func fileExists(p string) bool {
+	info, err := os.Stat(p)
+	return err == nil && info.Mode().IsRegular()
+}
+
+func removeFile(p string) {
+	if p != "" {
+		os.Remove(p)
+	}
+}
+
+func renameFile(from, to string) error { return os.Rename(from, to) }
+
+// saveStream writes r next to file and returns the temp path, sha256 and size.
+func saveStream(file string, r io.Reader) (string, string, int64, error) {
+	f, err := os.CreateTemp(filepath.Dir(file), ".upload-*")
+	if err != nil {
+		return "", "", 0, err
+	}
+	h := sha256.New()
+	n, err := io.Copy(io.MultiWriter(f, h), r)
+	if err == nil {
+		err = f.Sync()
+	}
+	if e := f.Close(); err == nil {
+		err = e
+	}
+	if err != nil {
+		os.Remove(f.Name())
+		return "", "", n, err
+	}
+	return f.Name(), hex.EncodeToString(h.Sum(nil)), n, nil
 }
 
 // agentBinary finds the agent executable Main offers for download.

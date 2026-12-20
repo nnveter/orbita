@@ -45,10 +45,11 @@ var envName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,63}$`)
 // Quota limits what an invited user may run. Zero means none allowed.
 type Quota struct {
 	Services, Replicas, CPU, MiB int
+	Domains, BuildMinutes        int
 }
 
 func (u Quota) fits(limit Quota) bool {
-	return u.Services <= limit.Services && u.Replicas <= limit.Replicas && u.CPU <= limit.CPU && u.MiB <= limit.MiB
+	return u.Services <= limit.Services && u.Replicas <= limit.Replicas && u.CPU <= limit.CPU && u.MiB <= limit.MiB && u.Domains <= limit.Domains
 }
 
 // Service is a long-running program. Resources apply to each replica; CPU 0
@@ -63,7 +64,23 @@ type Service struct {
 	Created, Updated int64
 	// Revision changes with new code or settings; agents restart in place.
 	Revision int `json:",omitempty"`
+	// MaxReplicas above Replicas lets placement add copies while there is room.
+	MaxReplicas int `json:",omitempty"`
+	// Sleep stops all replicas after a quiet period; a request wakes them.
+	Sleep bool `json:",omitempty"`
+	// SPA serves index.html for unknown paths of a static site.
+	SPA bool `json:",omitempty"`
+	// Dir is the folder inside the code archive to run or serve.
+	Dir string `json:",omitempty"`
+	// Project and Deployment link services managed by a project.
+	Project    string `json:",omitempty"`
+	Deployment string `json:",omitempty"`
+	Preview    bool   `json:",omitempty"`
+	// OS pins built apps to the system they were built for.
+	OS string `json:",omitempty"`
 }
+
+const sleepAfter = 15 * time.Minute
 
 type Tenant struct {
 	ID, Name, Key string
@@ -85,6 +102,10 @@ type replica struct {
 	State, Error, Log    string
 	Port, Restarts       int
 	Since                time.Time
+	// Draining replicas keep serving until their replacement runs.
+	Draining bool
+	// Revision of the service this replica runs.
+	Revision int
 }
 
 type hostInfo struct {
@@ -109,17 +130,34 @@ type replicaSpec struct {
 	Env                           map[string]string `json:",omitempty"`
 	Resources
 	Revision int
+	Dir      string `json:",omitempty"`
+	SPA      bool   `json:",omitempty"`
+	// Strip removes a single top-level folder when unpacking (git archives).
+	Strip bool `json:",omitempty"`
 }
 
 type replicaReport struct {
 	ID, Service, State, Error, Log string
-	Port, Restarts                 int
+	Port, Restarts, Revision       int
 }
 
 type hostSync struct {
 	Name, Session, Secret, Public string
-	Listen, RTTMS                 int
+	Listen, RTTMS, WaitMS         int
 	Replicas                      []replicaReport
+}
+
+// sameSpecs tells a waiting sync that the agent already runs what it should.
+func sameSpecs(specs []replicaSpec, reports []replicaReport) bool {
+	if len(specs) != len(reports) {
+		return false
+	}
+	for _, s := range specs {
+		if !slices.ContainsFunc(reports, func(r replicaReport) bool { return r.ID == s.ID && r.Revision == s.Revision }) {
+			return false
+		}
+	}
+	return true
 }
 
 func (q *queue) service(id string) *Service {
@@ -202,15 +240,17 @@ func (q *queue) dropHost(session string) {
 
 // hostAllowed tells whether a device may run a service at all.
 func (q *queue) hostAllowed(s *Service, p presence) bool {
-	return p.Hosting && !q.Paused[p.Name] && (s.Owner == "" || q.Shared[p.Name])
+	return p.Hosting && !q.Paused[p.Name] && (s.Owner == "" || q.Shared[p.Name]) && (s.OS == "" || s.OS == p.OS)
 }
 
-// bestHost picks a device for one more replica: reachable directly first,
-// then by latency to Main, then by spare CPU. Replicas avoid sharing a device.
-func (q *queue) bestHost(s *Service, taken []*replica, now time.Time) string {
+// bestHost picks a device for one more replica of s. It balances latency to
+// Main (a direct route beats a tunnel) against packing: the tightest memory fit
+// wins among similar routes, which leaves larger holes for larger services.
+// Replicas of one service never share a device.
+func (q *queue) bestHost(s *Service, taken []*replica, now time.Time, skip string) string {
 	best, bestScore := "", 0.0
 	for session, p := range q.nodes {
-		if !q.hostAllowed(s, p) || q.avoid[s.ID+"/"+p.Name].After(now) {
+		if session == skip || !q.hostAllowed(s, p) || q.avoid[s.ID+"/"+p.Name].After(now) {
 			continue
 		}
 		if slices.ContainsFunc(taken, func(r *replica) bool { return r.Session == session }) {
@@ -220,15 +260,7 @@ func (q *queue) bestHost(s *Service, taken []*replica, now time.Time) string {
 		if !s.Resources.fits(free) {
 			continue
 		}
-		score := 500.0 // unknown route
-		if h := q.hosts[session]; h != nil {
-			if h.Direct != "" {
-				score = float64(h.DirectRTT.Milliseconds())
-			} else if h.TunnelRTT > 0 {
-				score = 40 + float64(h.TunnelRTT.Milliseconds())
-			}
-		}
-		score -= float64(free.CPU) * 0.5
+		score := q.routeCost(session) + float64(free.MiB-s.MiB)/32
 		if best == "" || score < bestScore || score == bestScore && session < best {
 			best, bestScore = session, score
 		}
@@ -236,16 +268,49 @@ func (q *queue) bestHost(s *Service, taken []*replica, now time.Time) string {
 	return best
 }
 
-// placeServices keeps every service at its replica count. It removes replicas
-// on lost devices, failed or never-started replicas, and scales up or down.
+// routeCost estimates the latency in milliseconds from Main to a device.
+func (q *queue) routeCost(session string) float64 {
+	if h := q.hosts[session]; h != nil {
+		if h.Direct != "" {
+			return float64(h.DirectRTT.Microseconds()) / 1000
+		}
+		if h.TunnelRTT > 0 {
+			return 20 + float64(h.TunnelRTT.Microseconds())/1000
+		}
+	}
+	return 200
+}
+
+// wanted returns the minimum and maximum replica counts right now.
+func (q *queue) wanted(s *Service, now time.Time) (int, int) {
+	if s.Stopped || q.suspended(s.Owner) {
+		return 0, 0
+	}
+	if s.Sleep && now.Sub(q.lastHit[s.ID]) > sleepAfter {
+		return 0, 0
+	}
+	return s.Replicas, max(s.Replicas, s.MaxReplicas)
+}
+
+// placeServices keeps every service at its replica count.
+//
+//  1. Replicas on lost devices, failed ones and ones that never started are
+//     dropped (the device is avoided for a while).
+//  2. Every service gets its minimum, largest memory first, production before
+//     previews (first-fit decreasing packs small devices well).
+//  3. When a minimum cannot be met, room is made: optional copies are removed,
+//     previews are put to sleep for production, and replicas of other services
+//     move to devices with space. A moved replica keeps serving (draining)
+//     until its replacement runs, so nothing goes down.
+//  4. Remaining capacity is filled with optional copies (MaxReplicas).
 func (q *queue) placeServices(now time.Time) {
 	changed := false
-	byService := map[string][]*replica{}
+	live := map[string][]*replica{} // non-draining replicas per service
 	for id, r := range q.replicas {
 		s := q.service(r.Service)
 		p, online := q.nodes[r.Session]
 		stuck := r.State == "assigned" && now.Sub(r.Since) > replicaStartTimeout
-		if s == nil || s.Stopped || q.suspended(s.Owner) || !online || !q.hostAllowed(s, p) && !q.Paused[p.Name] || r.State == "failed" || stuck {
+		if s == nil || !online || !p.Hosting || s.Owner != "" && !q.Shared[p.Name] || r.State == "failed" || stuck {
 			if online && s != nil && (r.State == "failed" || stuck) {
 				q.avoid[s.ID+"/"+p.Name] = now.Add(avoidFor)
 				log.Printf("service %s: moving replica away from %s (%s)", s.Name, p.Name, r.State)
@@ -254,39 +319,189 @@ func (q *queue) placeServices(now time.Time) {
 			changed = true
 			continue
 		}
-		byService[r.Service] = append(byService[r.Service], r)
+		if !r.Draining {
+			live[r.Service] = append(live[r.Service], r)
+		}
 	}
 	for k, until := range q.avoid {
 		if until.Before(now) {
 			delete(q.avoid, k)
 		}
 	}
-	for i := range q.Services {
-		s := &q.Services[i]
-		if s.Stopped || q.suspended(s.Owner) {
+	// Draining replicas leave once enough replacements run, or after 3 minutes.
+	for id, r := range q.replicas {
+		if !r.Draining {
 			continue
 		}
-		have := byService[s.ID]
+		s := q.service(r.Service)
+		lo, _ := q.wanted(s, now)
+		running := 0
+		for _, o := range live[r.Service] {
+			if o.State == "running" {
+				running++
+			}
+		}
+		if running >= lo || now.Sub(r.Since) > 3*time.Minute {
+			delete(q.replicas, id)
+			changed = true
+		}
+	}
+	// New code or settings roll out without downtime: a fresh replica starts
+	// next to the old one, which drains once the new one runs. Without room
+	// the replica restarts in place.
+	for _, list := range live {
+		for _, r := range slices.Clone(list) {
+			sv := q.service(r.Service)
+			if r.Revision == sv.Revision {
+				continue
+			}
+			others := slices.DeleteFunc(slices.Clone(live[sv.ID]), func(x *replica) bool { return x.ID == r.ID })
+			if host := q.bestHost(sv, others, now, ""); host != "" && r.State == "running" {
+				n := &replica{ID: rand.Text(), Service: sv.ID, Session: host, State: "assigned", Since: now, Revision: sv.Revision}
+				q.replicas[n.ID] = n
+				r.Draining, r.Since = true, now
+				live[sv.ID] = append(others, n)
+			} else {
+				r.Revision = sv.Revision
+			}
+			changed = true
+		}
+	}
+	order := make([]*Service, 0, len(q.Services))
+	for i := range q.Services {
+		order = append(order, &q.Services[i])
+	}
+	sort.SliceStable(order, func(i, j int) bool {
+		a, b := order[i], order[j]
+		if a.Preview != b.Preview {
+			return !a.Preview
+		}
+		if a.MiB != b.MiB {
+			return a.MiB > b.MiB
+		}
+		return a.Name < b.Name
+	})
+	// Scale down first so freed room is available to everyone.
+	for _, s := range order {
+		_, hi := q.wanted(s, now)
+		have := live[s.ID]
 		sort.Slice(have, func(a, b int) bool { return have[a].Since.After(have[b].Since) })
-		for len(have) > s.Replicas {
+		for len(have) > hi {
 			delete(q.replicas, have[0].ID)
 			have = have[1:]
 			changed = true
 		}
-		for len(have) < s.Replicas {
-			session := q.bestHost(s, have, now)
+		live[s.ID] = have
+	}
+	for _, s := range order {
+		lo, _ := q.wanted(s, now)
+		for len(live[s.ID]) < lo {
+			session := q.bestHost(s, live[s.ID], now, "")
+			if session == "" && q.makeRoom(s, live, now) {
+				changed = true
+				session = q.bestHost(s, live[s.ID], now, "")
+			}
 			if session == "" {
 				break
 			}
-			r := &replica{ID: rand.Text(), Service: s.ID, Session: session, State: "assigned", Since: now}
+			r := &replica{ID: rand.Text(), Service: s.ID, Session: session, State: "assigned", Since: now, Revision: s.Revision}
 			q.replicas[r.ID] = r
-			have = append(have, r)
+			live[s.ID] = append(live[s.ID], r)
+			changed = true
+		}
+	}
+	for _, s := range order {
+		_, hi := q.wanted(s, now)
+		for len(live[s.ID]) < hi {
+			session := q.bestHost(s, live[s.ID], now, "")
+			if session == "" {
+				break
+			}
+			r := &replica{ID: rand.Text(), Service: s.ID, Session: session, State: "assigned", Since: now, Revision: s.Revision}
+			q.replicas[r.ID] = r
+			live[s.ID] = append(live[s.ID], r)
 			changed = true
 		}
 	}
 	if changed {
 		q.notify()
 	}
+}
+
+// makeRoom frees a device for one replica of s. It returns true when it
+// removed or started moving something; the replica fits right away when only
+// optional copies or sleeping previews were removed, or once moves finish.
+func (q *queue) makeRoom(s *Service, live map[string][]*replica, now time.Time) bool {
+	type option struct {
+		session string
+		evict   []*replica // removed at once
+		move    []*replica // replaced elsewhere first
+	}
+	var best *option
+	for session, p := range q.nodes {
+		if !q.hostAllowed(s, p) || q.avoid[s.ID+"/"+p.Name].After(now) || slices.ContainsFunc(live[s.ID], func(r *replica) bool { return r.Session == session }) {
+			continue
+		}
+		if s.CPU > p.CPU || s.MiB > p.MiB {
+			continue
+		}
+		free := q.free(session)
+		var cand []*replica
+		for _, r := range q.replicas {
+			if r.Session == session && !r.Draining && r.Service != s.ID {
+				cand = append(cand, r)
+			}
+		}
+		sort.Slice(cand, func(i, j int) bool { return q.service(cand[i].Service).MiB > q.service(cand[j].Service).MiB })
+		opt := option{session: session}
+		for _, r := range cand {
+			if s.Resources.fits(free) {
+				break
+			}
+			o := q.service(r.Service)
+			lo, _ := q.wanted(o, now)
+			switch {
+			case len(live[o.ID]) > lo, o.Preview && !s.Preview:
+				opt.evict = append(opt.evict, r) // optional copy or a preview giving way
+			case !o.Preview || s.Preview:
+				if q.bestHost(o, live[o.ID], now, session) == "" {
+					continue
+				}
+				opt.move = append(opt.move, r)
+			default:
+				continue
+			}
+			free.CPU += o.CPU
+			free.MiB += o.MiB
+		}
+		if !s.Resources.fits(free) {
+			continue
+		}
+		if best == nil || len(opt.move) < len(best.move) || len(opt.move) == len(best.move) && len(opt.evict) < len(best.evict) {
+			o := opt
+			best = &o
+		}
+	}
+	if best == nil {
+		return false
+	}
+	for _, r := range best.evict {
+		delete(q.replicas, r.ID)
+		live[r.Service] = slices.DeleteFunc(live[r.Service], func(x *replica) bool { return x.ID == r.ID })
+	}
+	for _, r := range best.move {
+		o := q.service(r.Service)
+		target := q.bestHost(o, live[o.ID], now, best.session)
+		if target == "" {
+			continue
+		}
+		n := &replica{ID: rand.Text(), Service: o.ID, Session: target, State: "assigned", Since: now, Revision: o.Revision}
+		q.replicas[n.ID] = n
+		r.Draining, r.Since = true, now
+		live[o.ID] = append(slices.DeleteFunc(live[o.ID], func(x *replica) bool { return x.ID == r.ID }), n)
+		log.Printf("service %s: moving a replica to make room for %s", o.Name, s.Name)
+	}
+	return true
 }
 
 func (q *queue) prefix(s *Service) string {
@@ -328,7 +543,8 @@ func (q *queue) sync(m hostSync, observed string, now time.Time) []replicaSpec {
 		}
 		s := q.service(r.Service)
 		out = append(out, replicaSpec{ID: r.ID, Service: s.ID, Name: s.Name, Kind: s.Kind, Module: s.Module, File: s.File,
-			Command: s.Command, Health: s.Health, Prefix: q.prefix(s), Env: s.Env, Resources: s.Resources, Revision: s.Revision})
+			Command: s.Command, Health: s.Health, Prefix: q.prefix(s), Env: s.Env, Resources: s.Resources, Revision: r.Revision,
+			Dir: s.Dir, SPA: s.SPA, Strip: s.Project != ""})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	return out
@@ -364,7 +580,7 @@ func (q *queue) adopt(session string, reports []replicaReport, now time.Time) {
 		if n >= s.Replicas {
 			continue
 		}
-		q.replicas[a.ID] = &replica{ID: a.ID, Service: s.ID, Session: session, State: a.State, Port: a.Port, Restarts: a.Restarts, Since: now}
+		q.replicas[a.ID] = &replica{ID: a.ID, Service: s.ID, Session: session, State: a.State, Port: a.Port, Restarts: a.Restarts, Since: now, Revision: a.Revision}
 		q.notify()
 	}
 }
@@ -420,10 +636,17 @@ type route struct {
 
 func (q *queue) routes(s *Service) []route {
 	var out []route
+	fresh := false
+	for _, r := range q.replicas {
+		fresh = fresh || r.Service == s.ID && r.State == "running" && !r.Draining
+	}
 	for _, r := range q.replicas {
 		h := q.hosts[r.Session]
 		if r.Service != s.ID || r.State != "running" || h == nil {
 			continue
+		}
+		if r.Draining && fresh {
+			continue // the new version already serves
 		}
 		rt := route{replica: r.ID, session: r.Session, secret: h.Secret, tunnels: h.tunnels, rtt: 40*time.Millisecond + h.TunnelRTT}
 		if h.Direct != "" {
@@ -497,26 +720,6 @@ func dialRoute(ctx context.Context, rt route) (net.Conn, error) {
 	}
 }
 
-// serviceTarget resolves a request to a service name and path prefix.
-func (q *queue) serviceTarget(r *http.Request) (name, prefix string, ok bool) {
-	host := strings.ToLower(r.Host)
-	if h, _, err := net.SplitHostPort(host); err == nil {
-		host = h
-	}
-	if q.domain != "" {
-		if sub, found := strings.CutSuffix(host, "."+q.domain); found && serviceName.MatchString(sub) {
-			return sub, "", true
-		}
-	}
-	if rest, found := strings.CutPrefix(r.URL.Path, "/s/"); found {
-		name, _, _ = strings.Cut(rest, "/")
-		if serviceName.MatchString(name) {
-			return name, "/s/" + name, true
-		}
-	}
-	return "", "", false
-}
-
 func page(w http.ResponseWriter, code int, title, text string) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
@@ -524,8 +727,9 @@ func page(w http.ResponseWriter, code int, title, text string) {
 	fmt.Fprintf(w, `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>%s</title><style>body{font:16px/1.5 system-ui,sans-serif;max-width:36rem;margin:15vh auto;padding:0 20px;color:#15171c}h1{font-size:22px}p{color:#646a76}</style><h1>%s</h1><p>%s</p>`, title, title, text)
 }
 
-// proxy forwards one request to the best replica of a service.
-func (q *queue) proxy(w http.ResponseWriter, r *http.Request, name, prefix string) {
+// proxy forwards one request to the best replica of a service. A sleeping
+// service is woken up and the request waits until a replica runs.
+func (q *queue) proxy(w http.ResponseWriter, r *http.Request, id, prefix string) {
 	if prefix != "" && r.URL.Path == prefix {
 		http.Redirect(w, r, prefix+"/", http.StatusMovedPermanently)
 		return
@@ -533,22 +737,36 @@ func (q *queue) proxy(w http.ResponseWriter, r *http.Request, name, prefix strin
 	rc := http.NewResponseController(w)
 	rc.SetReadDeadline(time.Time{})
 	rc.SetWriteDeadline(time.Time{})
+	now := time.Now()
 	q.Lock()
-	s := q.serviceByName(name)
+	s := q.service(id)
 	var routes []route
-	var id string
+	stopped, waking := false, false
 	if s != nil {
-		routes, id = q.routes(s), s.ID
+		routes = q.routes(s)
 		if q.traffic[id] == nil {
 			q.traffic[id] = &serviceTraffic{}
 		}
 		q.traffic[id].Requests++
+		stopped = s.Stopped || q.suspended(s.Owner)
+		asleep := s.Sleep && now.Sub(q.lastHit[id]) > sleepAfter
+		q.lastHit[id] = now
+		if asleep && !stopped {
+			q.placeServices(now)
+		}
+		starting := false
+		for _, rep := range q.replicas {
+			starting = starting || rep.Service == id && rep.State != "running"
+		}
+		waking = len(routes) == 0 && !stopped && (asleep || starting)
 	}
-	stopped := s != nil && (s.Stopped || q.suspended(s.Owner))
 	q.Unlock()
 	if s == nil {
 		page(w, http.StatusNotFound, "Сервис не найден", "Проверьте адрес. Возможно, сервис удалили или переименовали.")
 		return
+	}
+	if waking {
+		routes = q.awaitRoutes(r.Context(), id, 45*time.Second)
 	}
 	if stopped || len(routes) == 0 {
 		w.Header().Set("Retry-After", "10")
@@ -566,7 +784,7 @@ func (q *queue) proxy(w http.ResponseWriter, r *http.Request, name, prefix strin
 			conn = c
 			break
 		}
-		log.Printf("service %s: replica %s unreachable: %v", name, rt.replica, err)
+		log.Printf("service %s: replica %s unreachable: %v", s.Name, rt.replica, err)
 	}
 	if conn == nil {
 		q.Lock()
@@ -619,6 +837,31 @@ func (q *queue) proxy(w http.ResponseWriter, r *http.Request, name, prefix strin
 	p.ServeHTTP(w, r)
 }
 
+// awaitRoutes waits until a replica of the service runs.
+func (q *queue) awaitRoutes(ctx context.Context, id string, limit time.Duration) []route {
+	timer := time.NewTimer(limit)
+	defer timer.Stop()
+	for {
+		q.Lock()
+		var routes []route
+		if s := q.service(id); s != nil {
+			routes = q.routes(s)
+		}
+		changed := q.changed
+		q.Unlock()
+		if len(routes) > 0 {
+			return routes
+		}
+		select {
+		case <-changed:
+		case <-timer.C:
+			return nil
+		case <-ctx.Done():
+			return nil
+		}
+	}
+}
+
 // tunnel accepts an outgoing connection from an agent and pools it.
 func (q *queue) tunnel(w http.ResponseWriter, r *http.Request, keyHash string) {
 	session := r.Header.Get("X-Orbita-Session")
@@ -669,21 +912,6 @@ func (q *queue) who(r *http.Request, admin string) role {
 		}
 	}
 	return role{}
-}
-
-// quotaUsage counts what an owner runs against its quota.
-func quotaUsage(list []Service, owner string) Quota {
-	var u Quota
-	for _, s := range list {
-		if s.Owner != owner {
-			continue
-		}
-		u.Services++
-		u.Replicas += s.Replicas
-		u.CPU += s.Replicas * s.CPU
-		u.MiB += s.Replicas * s.MiB
-	}
-	return u
 }
 
 type serviceRequest struct {
@@ -793,7 +1021,7 @@ func (q *queue) changeService(who role, a serviceRequest, now time.Time) (any, e
 		return nil, bad("Неизвестное действие")
 	}
 	if owner != "" && a.Action != "delete" && a.Action != "stop" {
-		u := quotaUsage(db.Services, owner)
+		u := q.projectUsage(q.Projects, db.Services, q.Domains, owner)
 		if !u.fits(who.tenant.Quota) {
 			return nil, bad(fmt.Sprintf("Превышена квота: сервисов %d из %d, реплик %d из %d, CPU %d из %d, памяти %d из %d МиБ",
 				u.Services, who.tenant.Services, u.Replicas, who.tenant.Replicas, u.CPU, who.tenant.CPU, u.MiB, who.tenant.MiB))
@@ -958,6 +1186,8 @@ type inviteView struct {
 }
 type hostingView struct {
 	Domain   string
+	Projects []projectView
+	Settings *Settings `json:",omitempty"`
 	Services []serviceView
 	Hosts    []hostView
 	Tenants  []tenantView `json:",omitempty"`
@@ -1040,8 +1270,21 @@ func (q *queue) whyWaiting(s *Service) string {
 
 // hostingView builds the hosting state; tenant limits it to the user's own services.
 func (q *queue) hostingView(t *Tenant) hostingView {
-	v := hostingView{Domain: q.domain, Services: []serviceView{}, Hosts: []hostView{}}
+	v := hostingView{Domain: q.domain, Services: []serviceView{}, Hosts: []hostView{}, Projects: []projectView{}}
+	for _, p := range q.Projects {
+		if t == nil || p.Owner == t.ID {
+			v.Projects = append(v.Projects, q.projectView(p))
+		}
+	}
+	sort.Slice(v.Projects, func(i, j int) bool { return v.Projects[i].Name < v.Projects[j].Name })
+	if t == nil {
+		settings := q.Settings
+		v.Settings = &settings
+	}
 	for _, s := range q.Services {
+		if s.Project != "" {
+			continue
+		}
 		if t == nil || s.Owner == t.ID {
 			sv := q.serviceView(s)
 			if t != nil {
@@ -1052,7 +1295,8 @@ func (q *queue) hostingView(t *Tenant) hostingView {
 	}
 	sort.Slice(v.Services, func(i, j int) bool { return v.Services[i].Name < v.Services[j].Name })
 	if t != nil {
-		u := quotaUsage(q.Services, t.ID)
+		u := q.projectUsage(q.Projects, q.Services, q.Domains, t.ID)
+		u.BuildMinutes = q.buildMinutes(t.ID, time.Now())
 		v.Quota, v.Usage, v.Name = &t.Quota, &u, t.Name
 		for session, p := range q.nodes {
 			if p.Hosting && q.Shared[p.Name] && !q.Paused[p.Name] {
@@ -1083,7 +1327,9 @@ func (q *queue) hostingView(t *Tenant) hostingView {
 	}
 	sort.Slice(v.Hosts, func(i, j int) bool { return v.Hosts[i].Name < v.Hosts[j].Name })
 	for _, tn := range q.Tenants {
-		v.Tenants = append(v.Tenants, tenantView{ID: tn.ID, Name: tn.Name, Quota: tn.Quota, Usage: quotaUsage(q.Services, tn.ID), Suspended: tn.Suspended, Created: tn.Created})
+		u := q.projectUsage(q.Projects, q.Services, q.Domains, tn.ID)
+		u.BuildMinutes = q.buildMinutes(tn.ID, time.Now())
+		v.Tenants = append(v.Tenants, tenantView{ID: tn.ID, Name: tn.Name, Quota: tn.Quota, Usage: u, Suspended: tn.Suspended, Created: tn.Created})
 	}
 	for _, inv := range q.Invites {
 		v.Invites = append(v.Invites, inviteView{ID: inv.ID, Note: inv.Note, Quota: inv.Quota, Expires: inv.Expires, Created: inv.Created, Uses: inv.Uses, MaxUses: inv.MaxUses})
@@ -1098,18 +1344,24 @@ func (q *queue) hostingAPI(w http.ResponseWriter, r *http.Request, admin, worker
 		// Caddy on-demand TLS asks whether a host name belongs to a service.
 		q.Lock()
 		ok := false
-		if host := strings.ToLower(r.URL.Query().Get("domain")); q.domain != "" {
+		host := strings.ToLower(r.URL.Query().Get("domain"))
+		if q.domain != "" {
 			if sub, found := strings.CutSuffix(host, "."+q.domain); found {
-				ok = q.serviceByName(sub) != nil
+				_, ok = q.label(sub)
 			}
 		}
+		ok = ok || slices.ContainsFunc(q.Domains, func(d Domain) bool { return d.Verified && d.Name == host })
 		q.Unlock()
 		if !ok {
 			http.NotFound(w, r)
 		}
 		return
 	}
-	if path == "tunnel" || path == "sync" || path == "code" {
+	if id, ok := strings.CutPrefix(path, "github/"); ok && r.Method == "POST" {
+		q.githubHook(w, r, id)
+		return
+	}
+	if path == "tunnel" || path == "sync" || path == "code" || path == "artifact" {
 		q.hostingAgent(w, r, path, worker)
 		return
 	}
@@ -1141,6 +1393,11 @@ func (q *queue) hostingAPI(w http.ResponseWriter, r *http.Request, admin, worker
 		q.Unlock()
 		q.deny(r)
 		http.Error(w, "Неверный ключ", 401)
+		return
+	}
+	if path == "project" {
+		q.Unlock()
+		q.projectAPI(w, r, who)
 		return
 	}
 	now := time.Now()
@@ -1214,6 +1471,9 @@ func (q *queue) hostingAgent(w http.ResponseWriter, r *http.Request, path, worke
 		return
 	}
 	switch path {
+	case "artifact":
+		q.Lock()
+		q.receiveArtifact(w, r, Poll{Node: Node{Name: name, Session: r.Header.Get("X-Orbita-Session")}}, h)
 	case "tunnel":
 		q.tunnel(w, r, h)
 	case "code":
@@ -1253,6 +1513,36 @@ func (q *queue) hostingAgent(w http.ResponseWriter, r *http.Request, path, worke
 			return
 		}
 		specs := q.sync(m, remoteIP(r), now)
+		// Hold the request until the assignment changes, so promotions and
+		// rollbacks reach agents at once.
+		if wait := min(time.Duration(m.WaitMS)*time.Millisecond, maxWait); wait > 0 && sameSpecs(specs, m.Replicas) {
+			http.NewResponseController(w).SetWriteDeadline(now.Add(wait + 15*time.Second))
+			deadline := time.NewTimer(wait)
+			for sameSpecs(specs, m.Replicas) {
+				changed := q.changed
+				q.Unlock()
+				select {
+				case <-changed:
+				case <-deadline.C:
+				case <-r.Context().Done():
+				}
+				q.Lock()
+				if p, ok := q.nodes[m.Session]; !ok || p.Key != h || r.Context().Err() != nil {
+					q.Unlock()
+					deadline.Stop()
+					return
+				}
+				specs = q.sync(m, remoteIP(r), time.Now())
+				select {
+				case <-deadline.C:
+					deadline.Reset(0)
+				default:
+					continue
+				}
+				break
+			}
+			deadline.Stop()
+		}
 		hi := q.hosts[m.Session]
 		target := hi.probeTarget()
 		start := target != "" && !hi.Probing && (now.Sub(hi.Checked) > probeEvery || hi.Direct != target && hi.Direct != "")

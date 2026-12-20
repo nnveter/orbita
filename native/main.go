@@ -98,6 +98,8 @@ func main() {
 			log.Fatal(err)
 		}
 		q.domain = hostingDomain()
+		q.seal = newSealer(admin)
+		q.gh = newGitHub(env("ORBITA_GITHUB_API", "https://api.github.com"))
 		if q.domain != "" {
 			log.Printf("services are served at NAME.%s", q.domain)
 		}
@@ -107,7 +109,14 @@ func main() {
 				q.expire(now)
 				q.recordLoad(now)
 				q.placeServices(now)
+				q.reconcileBuilds()
+				q.pruneDeployments()
 				q.Unlock()
+			}
+		}()
+		go func() {
+			for range time.Tick(time.Minute) {
+				q.pollGitHub()
 			}
 		}()
 		s := &http.Server{Addr: *addr, Handler: q.api(admin, worker), ReadTimeout: 10 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second}
