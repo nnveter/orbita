@@ -172,6 +172,8 @@ var downloads sync.Map // token -> download
 
 type download struct {
 	file, folder string
+	// A selection of several files and folders, sent as one archive.
+	ids, folders []string
 	owner        *string
 	expires      time.Time
 }
@@ -217,6 +219,10 @@ func (q *queue) storageAPI(w http.ResponseWriter, r *http.Request, admin string)
 		d, _ := v.(download)
 		if !ok || time.Now().After(d.expires) {
 			http.Error(w, "Ссылка недействительна или устарела", http.StatusNotFound)
+			return
+		}
+		if d.ids != nil || d.folders != nil {
+			q.serveSelectionZip(w, d.ids, d.folders, d.owner)
 			return
 		}
 		if d.file == "" {
@@ -324,7 +330,25 @@ func (q *queue) storageAPI(w http.ResponseWriter, r *http.Request, admin string)
 		}
 	case "link":
 		d := download{owner: owner, expires: now.Add(time.Hour)}
-		if len(a.IDs) > 0 {
+		if len(a.IDs)+len(a.Folders) > 1 || len(a.Folders) > 0 {
+			for _, id := range a.IDs {
+				if _, err = fileFor(id); err != nil {
+					break
+				}
+			}
+			for _, p := range a.Folders {
+				if _, ok := cleanStorePath(p); !ok {
+					err = bad("Некорректная папка")
+				}
+			}
+			if err != nil {
+				break
+			}
+			d.ids, d.folders = slices.Clone(a.IDs), slices.Clone(a.Folders)
+			if d.ids == nil {
+				d.ids = []string{}
+			}
+		} else if len(a.IDs) > 0 {
 			var f *StoredFile
 			if f, err = fileFor(a.IDs[0]); err != nil {
 				break
@@ -356,6 +380,11 @@ func (q *queue) storageAPI(w http.ResponseWriter, r *http.Request, admin string)
 			break
 		}
 		out = map[string]any{"ID": q.Uploads[i].ID, "Committed": q.Uploads[i].committed(), "Size": q.Uploads[i].Size}
+	case "session-cancel":
+		// The chunks sent so far lose their last reference and are freed.
+		db := q.database
+		db.Uploads = slices.DeleteFunc(slices.Clone(q.Uploads), func(s UploadSession) bool { return s.ID == a.Name && (owner == nil || s.Owner == *owner) })
+		out, err = true, q.save(db)
 	case "share-create":
 		out, err = q.createShare(a, owner, now)
 	case "share-delete":

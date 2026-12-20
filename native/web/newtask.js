@@ -49,7 +49,15 @@ function createJob(target = '', dataset = '') {
   if (role === 'tenant' && !can('compute')) return;
   const quota = role === 'tenant' ? data.Account?.Quota : null;
   const profiles = [...new Set(data.Nodes.flatMap((n) => n.Profiles || []))].sort();
-  const files = data.Storage?.Files || [];
+  const files = (data.Storage?.Files || []).filter((f) => !f.Deleted);
+  // Folders are inputs too: every chunk of every file inside is a run.
+  const folderSet = new Set();
+  for (const f of files) for (let p = f.Name.includes('/') ? f.Name.slice(0, f.Name.lastIndexOf('/')) : ''; p; p = p.includes('/') ? p.slice(0, p.lastIndexOf('/')) : '') folderSet.add(p);
+  const folderInputs = [...folderSet].sort().map((p) => {
+    const inside = files.filter((f) => f.Name.startsWith(p + '/'));
+    return { ID: 'folder:' + p, Name: p + '/', Size: inside.reduce((s, f) => s + f.Size, 0), Chunks: inside.reduce((s, f) => s + f.Chunks, 0), Files: inside.length };
+  });
+  const inputs = [...folderInputs, ...files];
   const recent = data.Jobs.slice(0, 50);
   const allowed = whatKinds.filter(([k]) => !quota || quota.Programs || !['program', 'wasm', 'image'].includes(k));
   const card = ([k, ic, title, text]) =>
@@ -74,7 +82,11 @@ function createJob(target = '', dataset = '') {
 <div id="d-text" class="grid"><label><span class="sr">Входные данные</span><textarea id="tText" rows="4" placeholder="Данные поступят программе в stdin"></textarea></label></div>
 <div id="d-list" class="grid" hidden><label><span class="sr">Список</span><textarea id="tList" rows="5" placeholder="Каждая непустая строка — отдельный запуск на любом свободном устройстве"></textarea></label></div>
 <div id="d-range" class="grid" hidden><div class="cols"><label>От<input id="tFrom" type="number" value="1"></label><label>До<input id="tTo" type="number" value="100"></label><label>Шаг<input id="tStep" type="number" min="1" value="1"></label></div><p class="hint">Каждое число — отдельный запуск; число поступает программе в stdin. Удобно для перебора параметров.</p></div>
-<div id="d-file" class="grid" hidden><label><span class="sr">Файл</span><select id="tFile">${files.map((f) => `<option value="${f.ID}" ${f.ID === dataset ? 'selected' : ''}>${esc(f.Name)} — ${gib(f.Size / 1048576)}, ${count(f.Chunks, 'кусок', 'куска', 'кусков')}</option>`).join('') || '<option value="">Хранилище пусто</option>'}</select></label><p class="hint">Каждый кусок файла — отдельный запуск, по возможности на устройстве, где кусок хранится. Кусок заканчивается на границе строки.</p></div>
+<div id="d-file" class="grid" hidden><label><span class="sr">Файл</span><select id="tFile">${
+  inputs.length
+    ? `${folderInputs.length ? `<optgroup label="Папки целиком">${folderInputs.map((f) => `<option value="${esc(f.ID)}" ${f.ID === dataset ? 'selected' : ''}>${esc(f.Name)} — ${count(f.Files, 'файл', 'файла', 'файлов')}, ${gib(f.Size / 1048576)}</option>`).join('')}</optgroup>` : ''}<optgroup label="Файлы">${files.map((f) => `<option value="${f.ID}" ${f.ID === dataset ? 'selected' : ''}>${esc(f.Name)} — ${gib(f.Size / 1048576)}, ${count(f.Chunks, 'кусок', 'куска', 'кусков')}</option>`).join('')}</optgroup>`
+    : '<option value="">Хранилище пусто</option>'
+}</select></label><p class="hint">Каждый кусок файла — отдельный запуск, по возможности на устройстве, где кусок хранится. Кусок заканчивается на границе строки. Для папки обрабатываются все файлы внутри, включая вложенные папки.</p></div>
 <div id="d-prev" class="grid" hidden><label><span class="sr">Задача</span><select id="tPrev">${recent.map((j) => `<option value="${j.ID}">${esc(jobName(j))} — ${states[j.State].toLowerCase()}</option>`).join('') || '<option value="">Задач нет</option>'}</select></label><p class="hint">Задача начнётся после выбранной и получит её результат в stdin. Так строится свёртка после распределённой обработки (MapReduce).</p></div>
 </section>
 
@@ -97,6 +109,7 @@ function createJob(target = '', dataset = '') {
 <label id="envRow">Переменные окружения<textarea id="tEnv" rows="2" placeholder="KEY=value, по одной на строке"></textarea></label>
 <div class="cols"><label>Повторов при ошибке<input id="tRetries" type="number" min="0" max="10" value="0"></label><label>Приоритет, −10…10<input id="tPriority" type="number" min="-10" max="10" value="0"></label></div>
 <label>Повторять по расписанию<span class="qfield"><input id="tCron" placeholder="Не повторять; формат cron, например 0 3 * * *" autocomplete="off" spellcheck="false"><select id="tCronPreset" aria-label="Готовое расписание"><option value="">Шаблон</option><option value="0 * * * *">Каждый час</option><option value="0 3 * * *">Каждый день в 3:00</option><option value="0 9 * * 1-5">По будням в 9:00</option><option value="0 0 * * 0">Каждое воскресенье</option><option value="*/15 * * * *">Каждые 15 минут</option></select></span></label>
+<label>Папка для файлов результата<input id="tOutDir" list="outDirs" placeholder="По умолчанию — outputs/&lt;номер задачи&gt;" autocomplete="off" spellcheck="false"></label><datalist id="outDirs">${[...folderSet].sort().map((p) => `<option value="${esc(p)}">`).join('')}</datalist>
 <label>Уведомление о завершении<input id="tNotify" type="url" placeholder="https://… — получит событие CloudEvents" autocomplete="off"></label>
 </div></details>
 
@@ -117,7 +130,7 @@ function createJob(target = '', dataset = '') {
     for (let x = a; x <= b && out.length <= 512; x += st) out.push(String(x));
     return out;
   };
-  const file = () => files.find((x) => x.ID === $('tFile').value);
+  const file = () => inputs.find((x) => x.ID === $('tFile').value);
   // runs is the number of runs the choice makes.
   const runs = () => {
     const s = src();
@@ -228,6 +241,7 @@ function createJob(target = '', dataset = '') {
         GPU: !$('gpuRow2').hidden && $('tGPU').checked,
         Labels: $('tLabels').value.split(',').map((x) => x.trim()).filter(Boolean),
         Notify: $('tNotify').value.trim(),
+        OutputDir: $('tOutDir').value.trim().replace(/^\/+|\/+$/g, ''),
         After: $('tAfter').value ? [$('tAfter').value] : [],
       };
       const env = {};
@@ -279,7 +293,7 @@ function createJob(target = '', dataset = '') {
         if (s === 'file') {
           if (!file()) throw Error('Выберите файл из хранилища');
           Object.assign(t, { Dataset: file().ID, Mode: 'distributed', Merge: merge() });
-          t.Name = t.Name || file().Name;
+          t.Name = t.Name || file().Name.replace(/\/$/, '');
         } else {
           const batch = s === 'range' ? range() : lines();
           if (!batch.length) throw Error('Добавьте хотя бы один запуск');

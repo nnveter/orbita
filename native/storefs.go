@@ -559,6 +559,53 @@ func (q *queue) serveFolderZip(w http.ResponseWriter, folder string, owner *stri
 	}
 }
 
+// serveSelectionZip sends chosen files and folders as one archive; a folder
+// keeps its name inside the archive.
+func (q *queue) serveSelectionZip(w http.ResponseWriter, ids, folders []string, owner *string) {
+	type entry struct {
+		name string
+		f    StoredFile
+	}
+	var files []entry
+	seen := map[string]bool{}
+	q.Lock()
+	for _, id := range ids {
+		if f := q.storedFile(id); f != nil && f.live() && q.visible(*f, owner) && !seen[f.ID] {
+			seen[f.ID] = true
+			files = append(files, entry{path.Base(f.Name), *f})
+		}
+	}
+	for _, dir := range folders {
+		dir, _ = cleanStorePath(dir)
+		for _, f := range q.Files {
+			if f.live() && under(f.Name, dir) && q.visible(f, owner) && !seen[f.ID] {
+				seen[f.ID] = true
+				files = append(files, entry{strings.TrimPrefix(strings.TrimPrefix(f.Name, parentOf(dir)), "/"), f})
+			}
+		}
+	}
+	q.Unlock()
+	http.NewResponseController(w).SetWriteDeadline(time.Time{})
+	w.Header().Set("Content-Type", "application/zip")
+	w.Header().Set("Content-Disposition", "attachment; filename=orbita.zip")
+	zw := zip.NewWriter(w)
+	defer zw.Close()
+	for _, e := range files {
+		h := &zip.FileHeader{Name: e.name, Method: zip.Store, Modified: time.Unix(e.f.Created, 0)}
+		h.UncompressedSize64 = uint64(e.f.Size)
+		out, err := zw.CreateHeader(h)
+		if err != nil {
+			return
+		}
+		rd := q.openFile(e.f)
+		_, err = io.Copy(out, rd)
+		rd.Close()
+		if err != nil {
+			return
+		}
+	}
+}
+
 // previewText returns up to 64 KiB of a file from offset.
 func (q *queue) previewText(f StoredFile, offset int64) (string, bool, error) {
 	rd := q.openFile(f)
