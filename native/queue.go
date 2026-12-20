@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -66,6 +67,14 @@ type Task struct {
 	// Owner is the invited user who submitted the task; empty for the
 	// administrator. Tasks of users run only on devices open to users.
 	Owner string `json:",omitempty"`
+	// Dataset is a file in storage processed by a distributed task, one
+	// part per chunk; Blob is the chunk a part reads as its input.
+	Dataset string `json:",omitempty"`
+	Blob    string `json:",omitempty"`
+	// Pattern and Count describe the built-in text search ("grep"): lines
+	// containing the pattern, or all its occurrences.
+	Pattern string `json:",omitempty"`
+	Count   string `json:",omitempty"`
 }
 
 // relPath reports whether p is a safe relative folder inside a project.
@@ -103,6 +112,9 @@ func (t Task) valid() bool {
 	case "build":
 		return len(t.Module) == 64 && safeName.MatchString(t.Module) && len(t.Command) <= 4096 && !strings.ContainsRune(t.Command, 0) &&
 			relPath(t.Root) && relPath(t.ArtifactDir) && len(t.Deploy) <= 64 && len(t.BuildEnv) <= 64
+	case "grep":
+		return len(t.Pattern) >= 1 && len(t.Pattern) <= 1024 && !strings.ContainsAny(t.Pattern, "\n\r") && (t.Count == "" || t.Count == "lines" || t.Count == "matches") && !t.GPU && t.Module == "" &&
+			(t.Blob == "" || blobName.MatchString(t.Blob))
 	}
 	return false
 }
@@ -144,6 +156,10 @@ func (j Job) root() string {
 
 type Node struct {
 	InputStream bool
+	// Storage: the agent keeps chunks of files; ReadsBlobs: its tasks can
+	// read chunks as input.
+	Storage    bool `json:",omitempty"`
+	ReadsBlobs bool `json:",omitempty"`
 	Resources
 	Name, OS, Session string
 	Profiles          []string
@@ -201,6 +217,9 @@ type database struct {
 	Deployments []Deployment `json:",omitempty"`
 	Domains     []Domain     `json:",omitempty"`
 	Settings    Settings     `json:",omitzero"`
+	// Storage: chunks by digest and the files made of them.
+	Blobs map[string]Blob `json:",omitempty"`
+	Files []StoredFile    `json:",omitempty"`
 }
 type counters struct {
 	Polls, Results, Failed, Retried, Timeouts, Submitted, Saves uint64
@@ -235,8 +254,10 @@ type queue struct {
 	hosts     map[string]*hostInfo
 	avoid     map[string]time.Time // service/device pairs to skip after a failure
 	traffic   map[string]*serviceTraffic
-	mainIPs   []string             // IPv4 addresses of the public host of Main
-	lastHit   map[string]time.Time // last request per service, for sleeping
+	stores    map[string]chan net.Conn // idle storage connections per agent
+	uploading map[string]int           // chunks of uploads in progress
+	mainIPs   []string                 // IPv4 addresses of the public host of Main
+	lastHit   map[string]time.Time     // last request per service, for sleeping
 	artifacts map[string]artifactRef
 	gh        *github
 	seal      *sealer
@@ -435,7 +456,7 @@ func (q *queue) settle(db *database, i int, r Result, worker string, now time.Ti
 
 // eligible reports whether node n could ever run j, ignoring current load.
 func (q *queue) eligible(j Job, n Node) bool {
-	return !q.Paused[n.Name] && (j.Stream == nil || n.InputStream) && (j.Target == "" || j.Target == n.Name) &&
+	return !q.Paused[n.Name] && (j.Stream == nil || n.InputStream) && (j.Blob == "" || n.ReadsBlobs) && (j.Target == "" || j.Target == n.Name) &&
 		j.Resources.fits(n.Resources) && j.DiskMiB <= n.DiskMiB && (!j.GPU || n.GPU != "") && (j.Kind != "local" || slices.Contains(n.Profiles, j.Profile)) && (j.Kind != "program" && j.Kind != "build" || n.Code) &&
 		(j.OS == "" || j.OS == n.OS) && (!j.Shared || q.Shared[n.Name])
 }
@@ -610,11 +631,30 @@ func (q *queue) poll(p Poll, now time.Time, key string) ([]Job, error) {
 		picked := map[int]bool{}
 		// Highest priority first, then the task tree with the fewest running
 		// parts (fair share between groups), then submission order.
+		// Data locality: a part whose chunk lies here comes first; a part
+		// whose chunk lies on another device that is online waits a little
+		// for that device before it is read over the network.
+		local := func(j Job) bool { return j.Blob != "" && slices.Contains(q.Blobs[j.Blob].Holders, p.Name) }
 		better := func(a, b Job) bool {
 			if a.Priority != b.Priority {
 				return a.Priority > b.Priority
 			}
+			if la, lb := local(a), local(b); la != lb {
+				return la
+			}
 			return running[a.root()] < running[b.root()]
+		}
+		holderOnline := map[string]bool{}
+		for _, n := range q.nodes {
+			if n.Storage && !q.Paused[n.Name] {
+				holderOnline[n.Name] = true
+			}
+		}
+		remote := func(j Job) bool {
+			if j.Blob == "" || local(j) || now.Unix()-j.Created > 20 {
+				return false
+			}
+			return slices.ContainsFunc(q.Blobs[j.Blob].Holders, func(h string) bool { return holderOnline[h] })
 		}
 		// Tasks of users stay within their pool and CPU-hours.
 		var budgets map[string]*budget
@@ -632,7 +672,7 @@ func (q *queue) poll(p Poll, now time.Time, key string) ([]Job, error) {
 			best := -1
 			for _, i := range candidates {
 				j := q.Jobs[i]
-				if picked[i] || !j.Resources.fits(free) || j.GPU && !gpu || j.DiskMiB > 0 && (j.DiskMiB > disk || j.DiskMiB > measured) || !fitsBudget(j) {
+				if picked[i] || !j.Resources.fits(free) || j.GPU && !gpu || j.DiskMiB > 0 && (j.DiskMiB > disk || j.DiskMiB > measured) || !fitsBudget(j) || remote(j) {
 					continue
 				}
 				if best >= 0 && !better(j, q.Jobs[best]) {
@@ -822,7 +862,7 @@ func (q *queue) status() any {
 	}
 	sort.Strings(keys)
 	return map[string]any{"Nodes": list, "Jobs": jobs, "Keys": keys, "Version": version, "Now": time.Now().UnixMilli(), "Since": q.started.Unix(), "History": q.history, "Hosting": q.hostingView(nil),
-		"Agents": q.Agents, "MainDisk": mainDisk(q.file), "InDocker": inDocker}
+		"Agents": q.Agents, "MainDisk": mainDisk(q.file), "InDocker": inDocker, "Storage": q.storageView(nil)}
 }
 
 // inDocker tells the panel whether Main itself runs in a container, which

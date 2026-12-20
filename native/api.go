@@ -65,7 +65,10 @@ func (q *queue) submit(a request, now time.Time) (any, error) {
 	if a.Mode != "" && a.Mode != "auto" && a.Mode != "single" && a.Mode != "distributed" && a.Mode != "parallel" {
 		return nil, bad("Неизвестный режим")
 	}
-	distributed := a.Mode == "distributed" || a.Mode == "auto" && (len(a.Batch) > 1 || t.Kind == "pi" && t.CPU >= 2 && t.MiB >= 256 && !q.canRunWhole(t))
+	if t.Blob != "" {
+		return nil, bad("Кусок файла задаётся только через файл хранилища")
+	}
+	distributed := t.Dataset != "" || a.Mode == "distributed" || a.Mode == "auto" && (len(a.Batch) > 1 || t.Kind == "pi" && t.CPU >= 2 && t.MiB >= 256 && !q.canRunWhole(t))
 	if distributed {
 		a.Task = t
 		return q.submitGroup(a, now)
@@ -97,7 +100,7 @@ func (q *queue) submit(a request, now time.Time) (any, error) {
 		db.Jobs = append(db.Jobs, Job{Task: t, ID: rand.Text(), Created: now.Unix(), State: "pending"})
 	}
 	if t.Kind == "wasm" || t.Kind == "program" {
-		if err := atomicWrite(q.module(t.Module), a.Binary); err != nil {
+		if err := q.keepModule(a.Binary); err != nil {
 			return nil, err
 		}
 	}
@@ -299,7 +302,7 @@ func (q *queue) find(id string) (Job, bool) {
 	return Job{}, false
 }
 
-var mimes = map[string]string{"/": "text/html; charset=utf-8", "/app.js": "text/javascript; charset=utf-8", "/style.css": "text/css; charset=utf-8", "/latin.woff2": "font/woff2", "/cyrillic.woff2": "font/woff2", "/art.js": "text/javascript; charset=utf-8", "/favicon.svg": "image/svg+xml", "/theme.js": "text/javascript; charset=utf-8", "/hosting.js": "text/javascript; charset=utf-8", "/users.js": "text/javascript; charset=utf-8"}
+var mimes = map[string]string{"/": "text/html; charset=utf-8", "/app.js": "text/javascript; charset=utf-8", "/style.css": "text/css; charset=utf-8", "/latin.woff2": "font/woff2", "/cyrillic.woff2": "font/woff2", "/art.js": "text/javascript; charset=utf-8", "/favicon.svg": "image/svg+xml", "/theme.js": "text/javascript; charset=utf-8", "/hosting.js": "text/javascript; charset=utf-8", "/users.js": "text/javascript; charset=utf-8", "/storage.js": "text/javascript; charset=utf-8"}
 
 func (q *queue) api(admin, worker string) http.Handler {
 	isAdmin := func(r *http.Request) bool {
@@ -323,6 +326,15 @@ func (q *queue) api(admin, worker string) http.Handler {
 		if strings.HasPrefix(r.URL.Path, "/hosting/") {
 			w.Header().Set("Cache-Control", "no-store")
 			q.hostingAPI(w, r, admin, worker)
+			return
+		}
+		if strings.HasPrefix(r.URL.Path, "/storage/") && r.URL.Path != "/storage/blob" {
+			w.Header().Set("Cache-Control", "no-store")
+			if r.URL.Path == "/storage/tunnel" {
+				q.hostingAgent(w, r, "storage-tunnel", worker)
+			} else {
+				q.storageAPI(w, r, admin)
+			}
 			return
 		}
 		w.Header().Set("Cache-Control", "no-store")
@@ -383,7 +395,7 @@ func (q *queue) api(admin, worker string) http.Handler {
 			w.Write(b)
 			return
 		}
-		isWorker := path == "/poll" || path == "/module" || path == "/input" || path == "/config"
+		isWorker := path == "/poll" || path == "/module" || path == "/input" || path == "/config" || path == "/storage/blob"
 		key, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 		// An invited user reaches the task API for own tasks only.
 		var user string
@@ -531,6 +543,9 @@ func (q *queue) api(admin, worker string) http.Handler {
 			case "/input":
 				q.serveInput(w, r, p, h)
 				return
+			case "/storage/blob":
+				q.serveBlob(w, r, p, h)
+				return
 			case "/module":
 				q.serveModule(w, r, p, h)
 				return
@@ -657,31 +672,34 @@ func (q *queue) api(admin, worker string) http.Handler {
 
 // serveModule streams a leased task's WASI module. Called with q locked.
 func (q *queue) serveModule(w http.ResponseWriter, r *http.Request, p Poll, key string) {
-	file := ""
+	mod := ""
 	if n := q.nodes[p.Session]; n.Key == key && n.Name == p.Name {
 		id := r.URL.Query().Get("id")
 		if j, ok := q.find(id); ok && (j.Kind == "wasm" || j.Kind == "program" || j.Kind == "build") && q.leases[id].Owner == p.Session {
-			file = q.module(j.Module)
+			mod = j.Module
 		}
 	}
 	q.Unlock()
-	if file == "" {
+	if mod == "" {
 		writeReply(w, nil, bad("Нет активного задания"))
 		return
 	}
-	data, err := os.ReadFile(file)
+	// Code lies in storage: on a device, or briefly in Main's buffer.
+	rd, size, err := q.openModule(mod)
 	if err != nil {
-		writeReply(w, nil, err)
+		http.Error(w, err.Error(), http.StatusServiceUnavailable)
 		return
 	}
+	defer rd.Close()
 	if r.URL.Query().Get("raw") != "1" {
-		writeReply(w, data, nil) // JSON with base64 for agents before 1.3
+		data, err := io.ReadAll(io.LimitReader(rd, maxCode+1))
+		writeReply(w, data, err) // JSON with base64 for agents before 1.3
 		return
 	}
 	http.NewResponseController(w).SetWriteDeadline(time.Now().Add(10 * time.Minute))
 	w.Header().Set("Content-Type", "application/octet-stream")
-	w.Header().Set("Content-Length", fmt.Sprint(len(data)))
-	w.Write(data)
+	w.Header().Set("Content-Length", fmt.Sprint(size))
+	io.Copy(w, rd)
 }
 
 // events streams status snapshots as server-sent events. Fetch with the

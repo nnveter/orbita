@@ -190,6 +190,33 @@ func (q *queue) serveInput(w http.ResponseWriter, r *http.Request, p Poll, key s
 var streamClient = &http.Client{CheckRedirect: client.CheckRedirect}
 
 func openInput(ctx context.Context, base, key string, n Node, j Job) (io.ReadCloser, error) {
+	if j.Blob != "" {
+		// A chunk kept here is read from disk; otherwise Main relays it from
+		// a device that keeps it.
+		if f, ok := openLocalBlob(j.Blob); ok {
+			return f, nil
+		}
+		b, err := json.Marshal(Poll{Node: n})
+		if err != nil {
+			return nil, err
+		}
+		req, err := http.NewRequestWithContext(ctx, "POST", base+"/storage/blob?id="+j.ID, bytes.NewReader(b))
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("Authorization", "Bearer "+key)
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := streamClient.Do(req)
+		if err != nil {
+			return nil, err
+		}
+		if resp.StatusCode != 200 {
+			msg, _ := io.ReadAll(io.LimitReader(resp.Body, 300))
+			resp.Body.Close()
+			return nil, fmt.Errorf("кусок файла недоступен: %s", strings.TrimSpace(string(msg)))
+		}
+		return resp.Body, nil
+	}
 	if j.Stream == nil {
 		return io.NopCloser(strings.NewReader(j.Input)), nil
 	}

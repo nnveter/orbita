@@ -12,10 +12,10 @@ const can = (section) => accessOf().includes(section);
 
 /* Limit form */
 const presets = {
-  site: { Access: ['hosting'], CPU: 1, MiB: 512, DiskMiB: 2048, Services: 2, Replicas: 4, Domains: 2, BuildMinutes: 60, Tasks: 0, CPUHours: 0, Programs: false, GPU: false },
-  compute: { Access: ['compute'], CPU: 8, MiB: 16384, DiskMiB: 20480, Services: 0, Replicas: 0, Domains: 0, BuildMinutes: 0, Tasks: 20, CPUHours: 48, Programs: true, GPU: false },
-  both: { Access: ['hosting', 'compute'], CPU: 8, MiB: 16384, DiskMiB: 20480, Services: 3, Replicas: 6, Domains: 3, BuildMinutes: 120, Tasks: 20, CPUHours: 48, Programs: true, GPU: false },
-  free: { Access: ['hosting', 'compute'], CPU: -1, MiB: -1, DiskMiB: -1, Services: -1, Replicas: -1, Domains: -1, BuildMinutes: -1, Tasks: -1, CPUHours: -1, Programs: true, GPU: true },
+  site: { Access: ['hosting'], CPU: 1, MiB: 512, DiskMiB: 2048, Services: 2, Replicas: 4, Domains: 2, BuildMinutes: 60, Tasks: 0, CPUHours: 0, StorageMiB: 0, Programs: false, GPU: false },
+  compute: { Access: ['compute'], CPU: 8, MiB: 16384, DiskMiB: 20480, Services: 0, Replicas: 0, Domains: 0, BuildMinutes: 0, Tasks: 20, CPUHours: 48, StorageMiB: 102400, Programs: true, GPU: false },
+  both: { Access: ['hosting', 'compute'], CPU: 8, MiB: 16384, DiskMiB: 20480, Services: 3, Replicas: 6, Domains: 3, BuildMinutes: 120, Tasks: 20, CPUHours: 48, StorageMiB: 102400, Programs: true, GPU: false },
+  free: { Access: ['hosting', 'compute'], CPU: -1, MiB: -1, DiskMiB: -1, Services: -1, Replicas: -1, Domains: -1, BuildMinutes: -1, Tasks: -1, CPUHours: -1, StorageMiB: -1, Programs: true, GPU: true },
 };
 function quotaField(id, label, value, step = 1, scale = 1) {
   const free = value === unlimited;
@@ -31,7 +31,7 @@ function quotaForm(q) {
 <fieldset class="qgroup"><legend>Общий пул ресурсов</legend><div class="cols">${quotaField('qCPU', 'CPU', q.CPU)}${quotaField('qMiB', 'Память, ГиБ', q.MiB, 0.25, 1024)}${quotaField('qDisk', 'Диск, ГиБ', q.DiskMiB, 0.5, 1024)}</div>
 <p class="hint">Пул делят гарантированные ресурсы копий проектов и выполняющиеся задачи. Задачи, не помещающиеся в остаток пула, ожидают в очереди.</p></fieldset>
 <fieldset class="qgroup" data-for="hosting"><legend>Хостинг</legend><div class="cols">${quotaField('qServices', 'Проектов', q.Services)}${quotaField('qReplicas', 'Копий всего', q.Replicas)}</div><div class="cols">${quotaField('qDomains', 'Доменов', q.Domains)}${quotaField('qBuild', 'Минут сборки в сутки', q.BuildMinutes)}</div></fieldset>
-<fieldset class="qgroup" data-for="compute"><legend>Вычисления</legend><div class="cols">${quotaField('qTasks', 'Задач в очереди', q.Tasks)}${quotaField('qHours', 'CPU-часов за 24 часа', q.CPUHours)}</div>
+<fieldset class="qgroup" data-for="compute"><legend>Вычисления</legend><div class="cols">${quotaField('qTasks', 'Задач в очереди', q.Tasks)}${quotaField('qHours', 'CPU-часов за 24 часа', q.CPUHours)}${quotaField('qStore', 'Хранилище, ГиБ', q.StorageMiB ?? 0, 1, 1024)}</div>
 <label class="check"><input type="checkbox" id="qPrograms" ${q.Programs ? 'checked' : ''}>Собственные программы: загружаемый код и модули WebAssembly</label>
 <label class="check"><input type="checkbox" id="qGPU" ${q.GPU ? 'checked' : ''}>Видеокарта</label>
 <p class="hint">Без собственных программ доступны проверочный расчёт и программы, установленные владельцами устройств. Задачи пользователей выполняются только на устройствах с отметкой «Для пользователей».</p></fieldset>
@@ -52,7 +52,7 @@ function fillQuota(q) {
     f.value = u.checked ? '' : Math.round((v / +f.dataset.scale) * 100) / 100;
   };
   set('qCPU', q.CPU), set('qMiB', q.MiB), set('qDisk', q.DiskMiB), set('qServices', q.Services), set('qReplicas', q.Replicas);
-  set('qDomains', q.Domains), set('qBuild', q.BuildMinutes), set('qTasks', q.Tasks), set('qHours', q.CPUHours);
+  set('qDomains', q.Domains), set('qBuild', q.BuildMinutes), set('qTasks', q.Tasks), set('qHours', q.CPUHours), set('qStore', q.StorageMiB);
   $('qPrograms').checked = q.Programs;
   $('qGPU').checked = q.GPU;
   syncQuotaForm();
@@ -76,6 +76,7 @@ function readQuota() {
     BuildMinutes: quotaValue('qBuild'),
     Tasks: quotaValue('qTasks'),
     CPUHours: quotaValue('qHours'),
+    StorageMiB: quotaValue('qStore'),
     Programs: $('qPrograms').checked,
     GPU: $('qGPU').checked,
   };
@@ -118,7 +119,7 @@ function usageMeters(q, u) {
   if (q.Access?.includes('compute'))
     groups.push([
       'Вычисления',
-      [meter('Задачи в работе и в очереди', u.Tasks || 0, q.Tasks), meter('CPU-часы за 24 ч', u.ComputeHours || 0, q.CPUHours, (x) => nf(x))],
+      [meter('Задачи в работе и в очереди', u.Tasks || 0, q.Tasks), meter('CPU-часы за 24 ч', u.ComputeHours || 0, q.CPUHours, (x) => nf(x)), meter('Хранилище', u.StorageMiB || 0, q.StorageMiB ?? 0, gib)],
       `Собственные программы ${q.Programs ? 'разрешены' : 'не разрешены'}, видеокарта ${q.GPU ? 'разрешена' : 'не разрешена'}.${u.Running ? ` Выполняется частей задач: ${u.Running}.` : ''}`,
     ]);
   return groups.map(([t, ms, note]) => `<div class="qblock"><h4>${t}</h4><div class="qmeters">${ms.join('')}</div>${note ? `<p class="hint">${note}</p>` : ''}</div>`).join('');

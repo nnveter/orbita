@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -105,6 +106,11 @@ func execute(parent context.Context, j Job, programs map[string]Program, base, k
 	case "pi", "":
 		r.Pi = integrate(ctx, j.Task)
 		fmt.Fprintf(output, "%.15f", r.Pi)
+	case "grep":
+		var n int64
+		if n, err = search(ctx, stdin, j.Pattern, j.Count == "matches"); err == nil {
+			fmt.Fprint(output, n)
+		}
 	case "local":
 		p, ok := programs[j.Profile]
 		if !ok {
@@ -329,4 +335,45 @@ func gpuName() (string, error) {
 		return "", err
 	}
 	return strings.TrimSpace(string(b)), nil
+}
+
+// search counts lines that contain pattern, or all its occurrences. It
+// streams the input, so a chunk of any size needs little memory.
+func search(ctx context.Context, in io.Reader, pattern string, all bool) (int64, error) {
+	p := []byte(pattern)
+	r := bufio.NewReaderSize(in, 1<<20)
+	var n int64
+	var long []byte
+	for i := 0; ; i++ {
+		if i%4096 == 0 && ctx.Err() != nil {
+			return n, ctx.Err()
+		}
+		line, err := r.ReadSlice('\n')
+		if err == bufio.ErrBufferFull {
+			// A line longer than the buffer: keep its end to find matches
+			// across the boundary, at most the pattern length.
+			long = append(long, line...)
+			if len(long) > 64<<20 {
+				long = long[len(long)-len(p):]
+			}
+			continue
+		}
+		if long != nil {
+			line = append(long, line...)
+			long = nil
+		}
+		if len(line) > 0 {
+			if all {
+				n += int64(bytes.Count(line, p))
+			} else if bytes.Contains(line, p) {
+				n++
+			}
+		}
+		if err == io.EOF {
+			return n, nil
+		}
+		if err != nil {
+			return n, err
+		}
+	}
 }

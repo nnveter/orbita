@@ -2172,7 +2172,7 @@ label.button {
    only the sections of the account. */
 body:not(.tenant) .rail nav a[href='#account'],
 body.tenant .rail nav a:is([href='#home'], [href='#nodes'], [href='#users'], [href='#log']),
-body.tenant:not(.can-compute) .rail nav a[href='#jobs'],
+body.tenant:not(.can-compute) .rail nav a:is([href='#jobs'], [href='#storage']),
 body.tenant:not(.can-hosting) .rail nav a[href='#hosting'],
 body.tenant #add,
 body.tenant #purge[hidden] {
@@ -2477,4 +2477,36 @@ pre.live {
 .users + .block,
 .block + .block {
   margin-top: 28px;
+}
+
+table.files {
+  width: 100%;
+  border-collapse: collapse;
+  & th {
+    text-align: left;
+    font-weight: 500;
+    color: var(--muted);
+    font-size: 13px;
+    padding: 8px;
+    border-bottom: 1px solid var(--line);
+  }
+  & td {
+    padding: 12px 8px;
+    border-bottom: 1px solid var(--line);
+    vertical-align: middle;
+  }
+  & td b {
+    display: block;
+    overflow-wrap: anywhere;
+  }
+  & .ops {
+    display: flex;
+    gap: 6px;
+    justify-content: flex-end;
+  }
+}
+/* .check forces flex; hidden rows must still disappear. */
+.check[hidden],
+.accessCard[hidden] {
+  display: none !important;
 }

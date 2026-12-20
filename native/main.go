@@ -118,6 +118,7 @@ func main() {
 		}()
 		go func() {
 			for now := range time.Tick(time.Minute) {
+				go q.repairStorage(now)
 				q.recheckDomains(now)
 				q.pollGitHub()
 			}
@@ -125,6 +126,9 @@ func main() {
 		s := &http.Server{Addr: *addr, Handler: q.api(admin, worker), ReadTimeout: 10 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second}
 		log.Printf("main %s listening on %s", version, *addr)
 		log.Fatal(s.ListenAndServe())
+	case "storage":
+		storageCLI(os.Args[2:])
+		return
 	case "worker", "submit", "status", "download":
 	default:
 		log.Fatal("unknown command")
@@ -149,12 +153,14 @@ func main() {
 	}
 	var name, target, profiles, profile, wasm, program, command, input, title string
 	var plan Plan
-	var gpu, allowCode, allowHosting, allowDocker bool
+	var gpu, allowCode, allowHosting, allowDocker, storage bool
 	var hostListen, hostPublic string
 	var timeout, retries, priority int
 	var wait time.Duration
 	var id string
 	var steps int64
+	var dataset, pattern string
+	var matches bool
 	if cmd == "worker" {
 		host, _ := os.Hostname()
 		f.StringVar(&profiles, "profiles", "", "local JSON profile file")
@@ -163,6 +169,7 @@ func main() {
 		f.DurationVar(&wait, "wait", 5*time.Second, "long-poll wait for new work (0 = poll every second)")
 		f.BoolVar(&allowCode, "allow-code", false, "run programs uploaded by the administrator (trusted clusters only)")
 		f.BoolVar(&allowHosting, "allow-hosting", false, "run long-lived services (web apps, sites) assigned by Main")
+		f.BoolVar(&storage, "storage", true, "keep chunks of files from the cluster storage in the work folder")
 		f.BoolVar(&allowDocker, "allow-docker", false, "build and run container projects with Docker (root-equivalent access)")
 		f.StringVar(&hostListen, "host-listen", "", "optional address for direct access from Main, e.g. :8790")
 		f.StringVar(&hostPublic, "host-public", "", "address Main should use for direct access, e.g. 203.0.113.5:8790")
@@ -187,6 +194,9 @@ func main() {
 		f.IntVar(&priority, "priority", 0, "priority from -10 to 10, higher runs first")
 		f.StringVar(&target, "target", "", "optional worker name")
 		f.Int64Var(&steps, "steps", 10000000, "midpoints for pi integration")
+		f.StringVar(&dataset, "dataset", "", "file in storage to process, one part per chunk")
+		f.StringVar(&pattern, "pattern", "", "built-in search: count lines containing this text")
+		f.BoolVar(&matches, "matches", false, "with -pattern: count every occurrence instead of lines")
 	}
 	f.Parse(os.Args[2:])
 	if f.NArg() != 0 {
@@ -229,7 +239,7 @@ func main() {
 		capDisk := max(0, totalDisk-diskReserve(totalDisk))
 		disk := min(diskFlag.resolve(max(0, freeDisk-diskReserve(totalDisk))), capDisk)
 		log.Printf("work folder %s: %d GiB free, offering %d GiB", workRoot, freeDisk>>10, disk>>10)
-		n := Node{InputStream: true, Resources: r, Name: name, OS: runtime.GOOS, Session: rand.Text(), Version: version, Code: allowCode,
+		n := Node{InputStream: true, ReadsBlobs: true, Storage: storage && disk > 0, Resources: r, Name: name, OS: runtime.GOOS, Session: rand.Text(), Version: version, Code: allowCode,
 			DiskMiB: disk, Capacity: cap, CapacityDiskMiB: capDisk, CanCode: allowCode, CanHosting: allowHosting}
 		if allowCode {
 			log.Print("uploaded programs are allowed on this device (-allow-code)")
@@ -253,6 +263,11 @@ func main() {
 			}
 			a.node.Hosting = true
 			log.Print("hosting of services is enabled on this device (-allow-hosting)")
+		}
+		if n.Storage {
+			blobDir = workDir("blobs")
+			startStorage(u.String(), secret, n, blobDir)
+			log.Printf("storage: chunks of files are kept in %s", blobDir)
 		}
 		go func() {
 			for {
@@ -289,7 +304,14 @@ func main() {
 			t.Command = command
 			t.Module = digest(data)
 		}
-		if plan.Mode != "distributed" && !t.valid() {
+		if pattern != "" {
+			t.Kind, t.Pattern = "grep", pattern
+			if matches {
+				t.Count = "matches"
+			}
+		}
+		t.Dataset = dataset
+		if plan.Mode != "distributed" && dataset == "" && !t.valid() {
 			log.Fatal("invalid task parameters")
 		}
 		payload = request{Task: t, Binary: data, Plan: plan}

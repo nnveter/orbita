@@ -79,6 +79,22 @@ func (q *queue) submitGroup(a request, now time.Time) (Job, error) {
 		return Job{}, bad("Можно создать до 512 частей")
 	}
 	inputs := a.Batch
+	var chunks []string
+	if t.Dataset != "" {
+		// One part per chunk of a stored file; a part reads its chunk.
+		f := q.storedFile(t.Dataset)
+		if f == nil {
+			return Job{}, bad("Файл хранилища не найден")
+		}
+		if t.Kind != "local" && t.Kind != "wasm" && t.Kind != "program" && t.Kind != "grep" {
+			return Job{}, bad("Файл обрабатывают программы, профили, модули WebAssembly и поиск текста")
+		}
+		chunks = f.Chunks
+		inputs = make([]string, len(chunks))
+		if p.Merge == "" && t.Kind == "grep" {
+			p.Merge = "sum"
+		}
+	}
 	if t.Kind == "pi" {
 		if !t.valid() || t.Steps < 2 || len(inputs) > 0 {
 			return Job{}, bad("Укажите хотя бы два шага для расчёта π")
@@ -97,8 +113,11 @@ func (q *queue) submitGroup(a request, now time.Time) (Job, error) {
 			inputs[i] = fmt.Sprintf("%d %d %d", t.Steps, lo, hi)
 		}
 	} else {
-		if t.Kind != "local" && t.Kind != "wasm" && t.Kind != "program" {
+		if t.Kind != "local" && t.Kind != "wasm" && t.Kind != "program" && t.Kind != "grep" {
 			return Job{}, bad("Тип задачи не поддерживает распределение")
+		}
+		if p.Merge == "" && t.Kind == "grep" {
+			p.Merge = "sum"
 		}
 		if p.Merge == "" {
 			p.Merge = "json"
@@ -106,15 +125,18 @@ func (q *queue) submitGroup(a request, now time.Time) (Job, error) {
 		if p.Merge != "json" && p.Merge != "lines" && p.Merge != "sum" {
 			return Job{}, bad("Неизвестный способ объединения")
 		}
-		if len(inputs) == 0 {
+		if len(inputs) == 0 && chunks == nil {
 			for _, line := range strings.Split(t.Input, "\n") {
 				if strings.TrimSpace(line) != "" {
 					inputs = append(inputs, strings.TrimSuffix(line, "\r"))
 				}
 			}
 		}
-		if len(inputs) < 2 || len(inputs) > maxParts {
+		if chunks == nil && (len(inputs) < 2 || len(inputs) > maxParts) {
 			return Job{}, bad("Требуется от 2 до 512 независимых блоков. Одиночная программа выполняется целиком.")
+		}
+		if len(inputs) > maxParts {
+			return Job{}, bad("Файл содержит более 512 кусков")
 		}
 		p.Parts = len(inputs)
 	}
@@ -133,6 +155,9 @@ func (q *queue) submitGroup(a request, now time.Time) (Job, error) {
 	}
 	for i, input := range inputs {
 		a.assignInput(&part, i, input)
+		if chunks != nil {
+			part.Input, part.Stream, part.Blob = "", nil, chunks[i]
+		}
 		if part.Stream != nil {
 			db.Jobs[len(q.Jobs)].InputBytes += part.Stream.Bytes
 		}
@@ -142,7 +167,7 @@ func (q *queue) submitGroup(a request, now time.Time) (Job, error) {
 		db.Jobs = append(db.Jobs, Job{ID: rand.Text(), Parent: root.ID, Index: i + 1, Task: part, State: "pending", Created: root.Created})
 	}
 	if part.Kind == "wasm" || part.Kind == "program" {
-		if e := atomicWrite(q.module(part.Module), a.Binary); e != nil {
+		if e := q.keepModule(a.Binary); e != nil {
 			return Job{}, e
 		}
 	}

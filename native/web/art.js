@@ -42,6 +42,7 @@ const paths = {
   external: 'M14 4h6v6M20 4l-9 9M18 14v5H5V6h5',
   logs: 'M5 4h14v16H5zM8 8h8M8 12h8M8 16h5',
   check: 'M5 12.5l4.5 4.5L19 7.5',
+  storage: 'M4 6c0-1.7 3.6-3 8-3s8 1.3 8 3-3.6 3-8 3-8-1.3-8-3zM4 6v12c0 1.7 3.6 3 8 3s8-1.3 8-3V6M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3',
   sweep: 'M4 20h16M7 16l3-9 4 1.5-1 9M14 8.5l3-5.5',
 };
 const icon = (name, size = 18) =>

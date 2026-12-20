@@ -706,7 +706,7 @@ func (q *queue) newDeployment(projectID, target, branch string, c commitInfo, pr
 			return Deployment{}, bad("Архив проекта до 32 МиБ")
 		}
 		d.Code = digest(upload)
-		if err := atomicWrite(q.module(d.Code), upload); err != nil {
+		if err := q.keepModule(upload); err != nil {
 			q.Unlock()
 			return Deployment{}, err
 		}
@@ -749,7 +749,7 @@ func (q *queue) runDeployment(id string) {
 			return
 		}
 		dep.Code = digest(data)
-		if err := atomicWrite(q.module(dep.Code), data); err != nil {
+		if err := q.keepModule(data); err != nil {
 			q.failDeployment(id, err.Error())
 			return
 		}
@@ -893,7 +893,7 @@ func (q *queue) artifactOf(j Job) (string, string) {
 	out := q.output(j)
 	if i := strings.LastIndex(out, "ORBITA_ARTIFACT "); i >= 0 {
 		f := strings.Fields(out[i:])
-		if len(f) >= 3 && len(f[1]) == 64 && fileExists(q.module(f[1])) {
+		if len(f) >= 3 && len(f[1]) == 64 && q.hasModule(f[1]) {
 			return f[1], f[2]
 		}
 	}
@@ -1239,7 +1239,7 @@ func (q *queue) changeProject(r *http.Request, who role, owner string, a project
 // newDeploymentFromCode rebuilds an uploaded deployment from its stored code.
 func (q *queue) newDeploymentFromCode(projectID string, old Deployment) (Deployment, error) {
 	q.Lock()
-	if !fileExists(q.module(old.Code)) {
+	if !q.hasModule(old.Code) {
 		q.Unlock()
 		return Deployment{}, bad("Исходный архив больше не хранится. Загрузите проект заново.")
 	}
@@ -1618,14 +1618,18 @@ func (q *queue) receiveArtifact(w http.ResponseWriter, r *http.Request, p Poll, 
 		return
 	}
 	http.NewResponseController(w).SetReadDeadline(time.Now().Add(30 * time.Minute))
-	tmp, sum, size, err := saveStream(q.file, io.LimitReader(r.Body, maxArtifact+1))
-	if err != nil || size > maxArtifact {
-		removeFile(tmp)
-		http.Error(w, "Результат сборки больше 512 МиБ или не дошёл целиком", 400)
-		return
+	// The result goes straight to devices that keep data, not to Main.
+	q.Lock()
+	owner := ""
+	if j, ok := q.find(id); ok {
+		if d := q.deployment(j.Deploy); d != nil {
+			owner = d.Owner
+		}
 	}
-	if err := renameFile(tmp, q.module(sum)); err != nil {
-		http.Error(w, "Не удалось сохранить результат", 500)
+	q.Unlock()
+	sum, size, err := q.putBlob(r.Body, owner, maxArtifact)
+	if err != nil || size > maxArtifact {
+		http.Error(w, "Результат сборки больше 512 МиБ или не дошёл целиком", 400)
 		return
 	}
 	q.Lock()

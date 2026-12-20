@@ -2,7 +2,7 @@
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => '&#' + c.charCodeAt(0) + ';');
 const states = { running: 'Выполняется', pending: 'В очереди', done: 'Готово', failed: 'Ошибка', cancelled: 'Отменена' };
-const kinds = { pi: 'Расчёт π', wasm: 'WebAssembly', local: 'Профиль', program: 'Собственный код' };
+const kinds = { pi: 'Расчёт π', wasm: 'WebAssembly', local: 'Профиль', program: 'Собственный код', grep: 'Поиск текста' };
 const merges = { pi: 'сумма вкладов π', json: 'массив JSON', sum: 'сумма чисел', lines: 'по строкам' };
 const audits = {
   submit: 'Новая задача',
@@ -53,7 +53,7 @@ const ago = (t) => {
 };
 const stamp = (t) => (t ? new Date(t * 1000).toLocaleString('ru-RU', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', second: '2-digit' }) : '—');
 const jobName = (j) => j.Name || kinds[j.Kind] || j.ID;
-const kindIcon = (j) => (j.GPU ? 'gpu' : j.Kind === 'program' ? 'upload' : j.Kind || 'pi');
+const kindIcon = (j) => (j.GPU ? 'gpu' : j.Kind === 'program' ? 'upload' : j.Kind === 'grep' ? 'search' : j.Kind || 'pi');
 // Duration text. Running tasks tick every second through data-since.
 function elapsed(j) {
   if (j.State === 'running' && j.Started) return `<span data-since="${j.Started}">${span(now() / 1000 - j.Started)}</span>`;
@@ -327,10 +327,12 @@ $('logout').onclick = logout;
 document.querySelectorAll('.host').forEach((n) => (n.textContent = location.host));
 
 /* Navigation */
-const titles = { home: 'Обзор', jobs: 'Задачи', hosting: 'Хостинг', nodes: 'Устройства', users: 'Пользователи', log: 'Журнал', account: 'Лимиты' };
+const titles = { home: 'Обзор', jobs: 'Задачи', hosting: 'Хостинг', storage: 'Хранилище', nodes: 'Устройства', users: 'Пользователи', log: 'Журнал', account: 'Лимиты' };
 // views returns the sections the current role may open.
 const views = () =>
-  role === 'tenant' ? [...(can('compute') ? ['jobs'] : []), ...(can('hosting') ? ['hosting'] : []), 'account'] : ['home', 'jobs', 'hosting', 'nodes', 'users', 'log'];
+  role === 'tenant'
+    ? [...(can('compute') ? ['jobs'] : []), ...(can('hosting') ? ['hosting'] : []), ...(can('compute') ? ['storage'] : []), 'account']
+    : ['home', 'jobs', 'hosting', 'storage', 'nodes', 'users', 'log'];
 function route() {
   const allowed = views();
   view = location.hash.slice(1);
@@ -397,6 +399,7 @@ function lede() {
   }
   if (view === 'hosting') return hostingLede();
   if (view === 'users') return usersLede();
+  if (view === 'storage') return storageLede();
   if (view === 'account') return accountLede();
   if (view === 'jobs') {
     const base = `${count(data.Jobs.length, 'задача', 'задачи', 'задач')} в истории, ${c.running} выполняется, ${c.pending} в очереди.`;
@@ -415,6 +418,7 @@ function render() {
     $('lede').innerHTML = lede();
     if (view === 'jobs') renderJobs(c);
     if (view === 'hosting') renderHosting();
+    if (view === 'storage') renderStorage();
     if (view === 'account') renderAccount();
     markSelected();
     return;
@@ -428,6 +432,7 @@ function render() {
   if (view === 'nodes') renderNodes();
   if (view === 'hosting') renderHosting();
   if (view === 'users') renderUsers();
+  if (view === 'storage') renderStorage();
   $('navUsers').textContent = data.Hosting?.Tenants?.length || '';
   markSelected();
 }
@@ -987,7 +992,7 @@ async function base64(file) {
   for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
   return btoa(bin);
 }
-function createJob(target = '') {
+function createJob(target = '', dataset = '') {
   if (role === 'tenant' && !can('compute')) return;
   const profiles = [...new Set(data.Nodes.flatMap((n) => n.Profiles || []))].sort();
   const quota = role === 'tenant' ? data.Account?.Quota : null;
@@ -995,7 +1000,8 @@ function createJob(target = '') {
     'Новая задача',
     `<form id="jobForm" class="grid">
 <div class="segmented" role="radiogroup" aria-label="Тип">
-  <label title="Проверочный расчёт числа π"><input type="radio" name="kind" value="pi" checked>${icon('pi', 16)}Тест</label>
+  <label title="Проверочный расчёт числа π"><input type="radio" name="kind" value="pi" ${dataset ? '' : 'checked'}>${icon('pi', 16)}Тест</label>
+  <label title="Подсчёт строк, содержащих заданный текст, без собственного кода"><input type="radio" name="kind" value="grep" ${dataset ? 'checked' : ''}>${icon('search', 16)}Поиск</label>
   <label title="Загрузить программу, скрипт или zip-архив проекта"><input type="radio" name="kind" value="program">${icon('upload', 16)}Собственный код</label>
   <label title="Программа, заранее установленная на устройстве"><input type="radio" name="kind" value="local">${icon('local', 16)}Профиль</label>
   <label title="Модуль WebAssembly, работает на любом агенте"><input type="radio" name="kind" value="wasm">${icon('wasm', 16)}WASM</label>
@@ -1009,7 +1015,13 @@ function createJob(target = '') {
 <div id="localFields" hidden><label>Профиль программы<input id="fProfile" list="profileList" autocomplete="off" placeholder="${esc(profiles[0] || 'stats')}"></label><datalist id="profileList">${profiles.map((p) => `<option value="${esc(p)}">`).join('')}</datalist></div>
 <label class="check" id="gpuRow" hidden><input type="checkbox" id="fGPU">Нужна видеокарта NVIDIA</label>
 <div id="wasmFields" hidden><label>Модуль WASI, до 8 МиБ<input id="fWasm" type="file" accept=".wasm"></label></div>
-<div id="inputFields" hidden><label>Входные данные, stdin<textarea id="fInput" rows="4" placeholder="Текст или JSON. Для распределения: одна строка — одна часть."></textarea></label></div>
+<div id="grepFields" hidden class="cols"><label>Искомый текст<input id="fPattern" maxlength="1024" placeholder="Например: /me" autocomplete="off" spellcheck="false"></label><label>Считать<select id="fCount" style="width:100%"><option value="lines">Строки, содержащие текст</option><option value="matches">Все вхождения</option></select></label></div>
+<div id="inputFields" hidden style="display:grid;gap:12px">
+<div class="segmented" role="radiogroup" aria-label="Источник данных"><label><input type="radio" name="src" value="text" ${dataset ? '' : 'checked'}>Текст</label><label><input type="radio" name="src" value="file" ${dataset ? 'checked' : ''}>Файл из хранилища</label></div>
+<label id="textRow">Входные данные, stdin<textarea id="fInput" rows="4" placeholder="Текст или JSON. Для распределения: одна строка — одна часть."></textarea></label>
+<div id="fileRow" hidden><label>Файл<select id="fDataset" style="width:100%">${(data.Storage?.Files || []).map((x) => `<option value="${x.ID}" ${x.ID === dataset ? 'selected' : ''}>${esc(x.Name)}, ${gib(x.Size / 1048576)}, ${count(x.Chunks, 'кусок', 'куска', 'кусков')}</option>`).join('') || '<option value="">Хранилище пусто</option>'}</select></label>
+<p class="hint">Каждый кусок файла обрабатывается отдельной частью, по возможности на устройстве, где этот кусок хранится. Программа получает кусок в stdin; кусок всегда заканчивается на границе строки.</p></div>
+</div>
 <label>Выполнение<select id="fMode" style="width:100%">
   <option value="auto">Автоматически</option>
   <option value="single">Целиком на одном устройстве</option>
@@ -1034,13 +1046,17 @@ function createJob(target = '') {
     f.insertAdjacentHTML('afterbegin', `<p class="hint">Задача выполняется в пределах лимитов учётной записи: ${lim(quota.CPU)} CPU и ${lim(quota.MiB, mib)} на все задачи и проекты одновременно, ${lim(quota.CPUHours)} CPU-часов за 24 часа.</p>`);
   }
   const kind = () => f.kind.value;
+  const fromFile = () => kind() !== 'pi' && f.src.value === 'file';
+  const chosen = () => (data.Storage?.Files || []).find((x) => x.ID === $('fDataset').value);
   const group = () => {
     const m = $('fMode').value;
-    return m === 'distributed' || (m === 'auto' && kind() !== 'pi' && lines().length > 1);
+    return fromFile() || m === 'distributed' || (m === 'auto' && kind() !== 'pi' && lines().length > 1);
   };
   const lines = () => $('fInput').value.split(/\r?\n/).filter((s) => s.trim());
   let retriesTouched = false,
-    budgetTouched = false;
+    budgetTouched = false,
+    mergeTouched = false;
+  $('fMerge').oninput = () => (mergeTouched = true);
   $('fRetries').oninput = () => (retriesTouched = true);
   $('fCPU').addEventListener('input', () => (budgetTouched = true));
   $('fMem').addEventListener('input', () => (budgetTouched = true));
@@ -1053,11 +1069,18 @@ function createJob(target = '') {
     $('programFields').hidden = k !== 'program';
     $('gpuRow').hidden = k !== 'local' && k !== 'program';
     $('wasmFields').hidden = k !== 'wasm';
+    $('grepFields').hidden = k !== 'grep';
+    const file = !pi && f.src.value === 'file';
+    $('textRow').hidden = file;
+    $('fileRow').hidden = !file;
+    $('fMode').closest('label').hidden = file;
+    if (k === 'grep' && !mergeTouched) $('fMerge').value = 'sum';
     $('kindHint').textContent = {
       pi: 'Проверочный расчёт числа π, позволяющий убедиться в распределении задач по устройствам.',
       program: 'Собственная программа: exe-файл, скрипт или zip-архив проекта. Каждая строка входных данных может обрабатываться отдельной частью на разных устройствах.',
       local: 'Программа, заранее описанная владельцем устройства в файле profiles.json.',
       wasm: 'Модуль WebAssembly (WASI), выполняемый в изолированной среде на любом агенте.',
+      grep: 'Встроенная операция: подсчёт строк или вхождений заданного текста. Собственный код не требуется; результаты частей суммируются.',
     }[k];
     $('inputFields').hidden = pi;
     $('parallelOpt').disabled = pi;
@@ -1076,12 +1099,13 @@ function createJob(target = '') {
     if (!budgetTouched && g && k !== 'pi') {
       const per = +$('fPart').value || 256;
       const free = data.Nodes.filter((n) => !n.Paused && (k !== 'program' || n.Code)).reduce((s, n) => s + n.Free.CPU, 0);
-      const cpu = Math.max(2, Math.min(lines().length, free || 2, 512));
+      const cpu = Math.max(2, Math.min(fromFile() ? chosen()?.Chunks || 2 : lines().length, free || 2, 512));
       $('fCPU').value = cpu;
       $('fMem').value = cpu * per;
     }
-    $('fHint').textContent =
-      m === 'parallel'
+    $('fHint').textContent = fromFile()
+      ? 'Части обрабатываются параллельно, результаты объединяются выбранным способом. Каждая часть использует 1 CPU.'
+      : m === 'parallel'
         ? 'Каждая непустая строка образует отдельную задачу с собственным результатом.'
         : g
           ? pi
@@ -1107,14 +1131,15 @@ function createJob(target = '') {
     );
     const g = !$('groupFields').hidden;
     const per = +$('fPart').value || 256;
-    const size = t.Kind === 'pi' ? +$('fParts').value || Math.min(512, Math.max(2, 2 * Math.min(t.CPU, Math.floor(t.MiB / per)))) : lines().length;
+    const size = t.Kind === 'pi' ? +$('fParts').value || Math.min(512, Math.max(2, 2 * Math.min(t.CPU, Math.floor(t.MiB / per)))) : fromFile() ? chosen()?.Chunks || 0 : lines().length;
     const slots = Math.min(size, t.CPU, Math.floor(t.MiB / per), nodes.reduce((s, n) => s + Math.min(32, n.Free.CPU, Math.floor(n.Free.MiB / per), t.GPU ? 1 : Infinity), 0));
     let ok = true,
       text;
     if (t.Kind === 'local' && !t.Profile) [ok, text] = [false, 'Укажите профиль программы.'];
     else if (t.Kind === 'program' && !data.Nodes.some((n) => n.Code))
       [ok, text] = [false, 'Ни одно устройство не допускает выполнение загружаемого кода. При подключении устройства отметьте соответствующий параметр или запустите агент с флагом -allow-code.'];
-    else if (g && (size < 2 || size > 512)) [ok, text] = [false, 'Нужно от 2 до 512 частей.'];
+    else if (fromFile() && !chosen()) [ok, text] = [false, 'Выберите файл из хранилища или загрузите его на вкладке «Хранилище».'];
+    else if (g && !fromFile() && (size < 2 || size > 512)) [ok, text] = [false, 'Нужно от 2 до 512 частей.'];
     else if (g && !slots) [ok, text] = [false, 'В настоящее время нет ресурсов даже для одной части. Группа будет ожидать в очереди.'];
     else if (g) text = `${count(size, 'часть', 'части', 'частей')}, одновременно до ${slots}.`;
     else if (!nodes.some((n) => t.CPU <= n.Free.CPU && t.MiB <= n.Free.MiB)) [ok, text] = [false, reason(t) + ' Задача будет ожидать в очереди.'];
@@ -1123,7 +1148,7 @@ function createJob(target = '') {
     $('fFit').textContent = text;
   }
   sheetState.update = fit;
-  f.oninput = (e) => (e.target.name === 'kind' || e.target.id === 'fMode' || e.target.id === 'fInput' ? sync() : fit());
+  f.oninput = (e) => (e.target.name === 'kind' || e.target.name === 'src' || e.target.id === 'fDataset' || e.target.id === 'fMode' || e.target.id === 'fInput' ? sync() : fit());
   f.querySelector('.close-form').onclick = () => closeLayer($('sheet'));
   $('fTarget').value = target;
   sync();
@@ -1172,7 +1197,18 @@ function createJob(target = '') {
         t.GPU = $('fGPU').checked;
         t.Name ||= t.Profile;
       }
-      if (k !== 'pi') {
+      if (k === 'grep') {
+        t.Pattern = $('fPattern').value;
+        if (!t.Pattern) throw Error('Укажите искомый текст');
+        t.Count = $('fCount').value;
+        t.Name ||= 'Поиск «' + t.Pattern + '»';
+      }
+      if (fromFile()) {
+        const file = chosen();
+        if (!file) throw Error('Выберите файл из хранилища');
+        Object.assign(t, { Dataset: file.ID, Mode: 'distributed', Merge: $('fMerge').value });
+        t.Name ||= file.Name;
+      } else if (k !== 'pi') {
         const rows = lines();
         if (g || t.Mode === 'parallel') {
           if (rows.length < 2) throw Error('Требуется не менее двух непустых строк');
@@ -1402,7 +1438,7 @@ document.addEventListener('keydown', (e) => {
     go('jobs');
     $('query').focus();
   } else if (e.key === '?') help();
-  else if (/^[1-6]$/.test(e.key) && views()[+e.key - 1]) go(views()[+e.key - 1]);
+  else if (/^[1-7]$/.test(e.key) && views()[+e.key - 1]) go(views()[+e.key - 1]);
 });
 
 document.addEventListener('click', async (e) => {

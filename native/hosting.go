@@ -57,10 +57,12 @@ type Quota struct {
 	Domains, BuildMinutes int
 	// Computation: tasks in the queue at once, CPU-hours in 24 hours, own
 	// programs (uploaded code and WebAssembly modules), the GPU.
-	Tasks    int  `json:",omitempty"`
-	CPUHours int  `json:",omitempty"`
-	Programs bool `json:",omitempty"`
-	GPU      bool `json:",omitempty"`
+	Tasks    int `json:",omitempty"`
+	CPUHours int `json:",omitempty"`
+	// StorageMiB is the size of the user's files in the cluster storage.
+	StorageMiB int  `json:",omitempty"`
+	Programs   bool `json:",omitempty"`
+	GPU        bool `json:",omitempty"`
 }
 
 // Unlimited marks a quota field without a limit.
@@ -337,6 +339,13 @@ func (q *queue) reserved(session string) Resources {
 // reservedDisk sums disk held on a device by running tasks and service copies.
 func (q *queue) reservedDisk(session string) int {
 	n := 0
+	if name := q.nodes[session].Name; name != "" {
+		for _, b := range q.Blobs {
+			if slices.Contains(b.Holders, name) {
+				n += int((b.Size + 1<<20 - 1) >> 20)
+			}
+		}
+	}
 	for _, j := range q.Jobs {
 		if l, ok := q.leases[j.ID]; ok && l.Owner == session && j.State == "pending" {
 			n += j.DiskMiB
@@ -1240,7 +1249,7 @@ func (q *queue) changeService(who role, a serviceRequest, now time.Time) (any, e
 		}
 	}
 	if len(a.Binary) > 0 {
-		if err := atomicWrite(q.module(s.Module), a.Binary); err != nil {
+		if err := q.keepModule(a.Binary); err != nil {
 			return nil, err
 		}
 	}
@@ -1314,6 +1323,7 @@ func (q *queue) hostingAdmin(a hostingAdmin, now time.Time) (any, error) {
 			return false
 		})
 		db.Domains = slices.DeleteFunc(slices.Clone(q.Domains), func(d Domain) bool { return d.Owner == a.ID })
+		db.Files = slices.DeleteFunc(slices.Clone(q.Files), func(f StoredFile) bool { return f.Owner == a.ID })
 		db.Services = slices.DeleteFunc(slices.Clone(q.Services), func(s Service) bool {
 			if s.Owner == a.ID {
 				modules = append(modules, s.Module)
@@ -1380,7 +1390,7 @@ func validQuota(u Quota) bool {
 		}
 	}
 	return ok(u.Services, maxServices) && ok(u.Replicas, 1000) && ok(u.CPU, 4096) && ok(u.MiB, 1<<30) && ok(u.DiskMiB, 1<<30) &&
-		ok(u.Domains, 1000) && ok(u.BuildMinutes, 1440) && ok(u.Tasks, maxJobs) && ok(u.CPUHours, 1_000_000)
+		ok(u.Domains, 1000) && ok(u.BuildMinutes, 1440) && ok(u.Tasks, maxJobs) && ok(u.CPUHours, 1_000_000) && ok(u.StorageMiB, 1<<40)
 }
 
 // join registers a user with an invite code and returns the user's key once.
@@ -1766,6 +1776,8 @@ func (q *queue) hostingAgent(w http.ResponseWriter, r *http.Request, path, worke
 		return
 	}
 	switch path {
+	case "storage-tunnel":
+		q.storageTunnel(w, r, h)
 	case "buildlog":
 		q.receiveBuildLog(w, r, h)
 	case "artifact":
@@ -1776,19 +1788,27 @@ func (q *queue) hostingAgent(w http.ResponseWriter, r *http.Request, path, worke
 	case "code":
 		session := r.Header.Get("X-Orbita-Session")
 		q.Lock()
-		file := ""
+		mod := ""
 		if rep := q.replicas[r.URL.Query().Get("replica")]; rep != nil && rep.Session == session && q.nodes[session].Key == h {
 			if s := q.service(rep.Service); s != nil {
-				file = q.module(s.Module)
+				mod = s.Module
 			}
 		}
 		q.Unlock()
-		if file == "" {
+		if mod == "" {
 			http.Error(w, "Нет такой реплики", 403)
 			return
 		}
+		rd, size, err := q.openModule(mod)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusServiceUnavailable)
+			return
+		}
+		defer rd.Close()
 		http.NewResponseController(w).SetWriteDeadline(time.Now().Add(10 * time.Minute))
-		http.ServeFile(w, r, file)
+		w.Header().Set("Content-Type", "application/octet-stream")
+		w.Header().Set("Content-Length", fmt.Sprint(size))
+		io.Copy(w, rd)
 	case "sync":
 		var m hostSync
 		if json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<20)).Decode(&m) != nil || len(m.Secret) < 16 || len(m.Secret) > 128 || len(m.Replicas) > 256 || m.Listen < 0 || m.Listen > 65535 {

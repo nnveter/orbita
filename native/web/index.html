@@ -12,6 +12,7 @@
     <script defer src="/art.js"></script>
     <script defer src="/app.js"></script>
     <script defer src="/users.js"></script>
+    <script defer src="/storage.js"></script>
     <script defer src="/hosting.js"></script>
   </head>
   <body>
@@ -38,6 +39,7 @@
           <a href="#home"><span data-icon="overview"></span><b>Обзор</b></a>
           <a href="#jobs"><span data-icon="tasks"></span><b>Задачи</b><em id="navJobs"></em></a>
           <a href="#hosting"><span data-icon="globe"></span><b>Хостинг</b><em id="navHosting"></em></a>
+          <a href="#storage"><span data-icon="storage"></span><b>Хранилище</b></a>
           <a href="#nodes"><span data-icon="devices"></span><b>Устройства</b><em id="navNodes"></em></a>
           <a href="#users"><span data-icon="users"></span><b>Пользователи</b><em id="navUsers"></em></a>
           <a href="#account"><span data-icon="users"></span><b>Лимиты</b></a>
@@ -122,6 +124,10 @@
         <section id="view-hosting" class="view" hidden>
           <div id="hostTabs" class="chips" role="tablist" aria-label="Разделы хостинга"></div>
           <div id="hostBody"></div>
+        </section>
+
+        <section id="view-storage" class="view" hidden>
+          <div id="storageBody"></div>
         </section>
 
         <section id="view-users" class="view" hidden>

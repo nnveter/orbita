@@ -99,6 +99,7 @@ func (q *queue) account(t *Tenant, compute map[string]*accountUsage, now time.Ti
 	u.BuildMinutes = q.buildMinutes(t.ID, now)
 	u.CPUHours = int(math.Ceil(u.ComputeHours))
 	u.PoolCPU, u.PoolMiB, u.PoolDiskMiB = h.CPU+u.TaskCPU, h.MiB+u.TaskMiB, h.DiskMiB+u.TaskDiskMiB
+	u.StorageMiB = int((q.storageUsage(t.ID) + 1<<20 - 1) >> 20)
 	u.ComputeHours = math.Round(u.ComputeHours*100) / 100
 	return u
 }
@@ -146,8 +147,13 @@ func (q *queue) checkTask(t *Tenant, a *request, now time.Time) error {
 	}
 	a.Owner, a.Shared = t.ID, true
 	a.Root, a.ArtifactDir, a.Deploy, a.BuildEnv = "", "", "", nil
+	if a.Dataset != "" {
+		if f := q.storedFile(a.Dataset); f == nil || f.Owner != t.ID {
+			return bad("Файл хранилища не найден")
+		}
+	}
 	switch a.Kind {
-	case "", "pi", "local":
+	case "", "pi", "local", "grep":
 	case "wasm", "program":
 		if !t.Programs {
 			return bad("Запуск собственных программ не разрешён для учётной записи. Доступны проверочный расчёт и программы, установленные на устройствах")
@@ -164,7 +170,7 @@ func (q *queue) checkTask(t *Tenant, a *request, now time.Time) error {
 	limit := func(v, max int) bool { return max != Unlimited && v > max }
 	// One run, or one part of a distributed task, must fit the pool.
 	cpu, mib := a.CPU, a.MiB
-	if a.Mode == "distributed" || a.Mode == "auto" && (len(a.Batch) > 1 || a.Kind == "pi" || a.Kind == "") {
+	if a.Dataset != "" || a.Mode == "distributed" || a.Mode == "auto" && (len(a.Batch) > 1 || a.Kind == "pi" || a.Kind == "") {
 		cpu, mib = 1, a.PartMiB
 		if mib == 0 {
 			mib = min(256, a.MiB)
@@ -223,6 +229,9 @@ func (q *queue) tenantStatus(t *Tenant) map[string]any {
 		"History": []loadPoint{}, "Account": tenantAccount{Name: t.Name, Quota: t.Quota, Usage: q.account(t, q.computeUsage(now), now), Suspended: t.Suspended}}
 	if t.can(accessHosting) {
 		out["Hosting"] = q.hostingView(t)
+	}
+	if t.can(accessCompute) {
+		out["Storage"] = q.storageView(&t.ID)
 	}
 	return out
 }
