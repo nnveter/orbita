@@ -51,6 +51,16 @@ func (q *queue) submit(a request, now time.Time) (any, error) {
 		}
 		t.Module = digest(a.Binary)
 	}
+	if t.Kind == "program" {
+		if len(a.Binary) == 0 || len(a.Binary) > maxCode {
+			return nil, bad("Загрузите программу или zip-архив проекта до 32 МиБ")
+		}
+		t.File = cleanFile(t.File)
+		if t.Command == "" && !runnable(t.File) {
+			return nil, bad("Укажите команду запуска, например: python main.py")
+		}
+		t.Module = digest(a.Binary)
+	}
 	if a.Mode != "" && a.Mode != "auto" && a.Mode != "single" && a.Mode != "distributed" && a.Mode != "parallel" {
 		return nil, bad("Неизвестный режим")
 	}
@@ -85,7 +95,7 @@ func (q *queue) submit(a request, now time.Time) (any, error) {
 		}
 		db.Jobs = append(db.Jobs, Job{Task: t, ID: rand.Text(), Created: now.Unix(), State: "pending"})
 	}
-	if t.Kind == "wasm" {
+	if t.Kind == "wasm" || t.Kind == "program" {
 		if err := atomicWrite(q.module(t.Module), a.Binary); err != nil {
 			return nil, err
 		}
@@ -276,6 +286,27 @@ func (q *queue) api(admin, worker string) http.Handler {
 			q.Unlock()
 			w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
 			w.Write(buf.Bytes())
+			return
+		}
+		if platform, ok := strings.CutPrefix(path, "/agent/"); ok && r.Method == "GET" {
+			// The admin downloads from the panel; a device fetches its own copy with its key.
+			key, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+			allowed := isAdmin(r)
+			if !allowed && len(key) >= 32 && len(key) <= 256 {
+				h := digest([]byte(key))
+				q.Lock()
+				for _, k := range q.Keys {
+					allowed = allowed || subtle.ConstantTimeCompare([]byte(k), []byte(h)) == 1
+				}
+				q.Unlock()
+				allowed = allowed || worker != "" && subtle.ConstantTimeCompare([]byte(key), []byte(worker)) == 1
+			}
+			if !allowed {
+				http.Error(w, "Нужен ключ администратора или устройства", 401)
+				return
+			}
+			http.NewResponseController(w).SetWriteDeadline(time.Now().Add(10 * time.Minute))
+			serveAgent(w, platform)
 			return
 		}
 		if r.Method == "GET" {
@@ -486,7 +517,7 @@ func (q *queue) serveModule(w http.ResponseWriter, r *http.Request, p Poll, key 
 	file := ""
 	if n := q.nodes[p.Session]; n.Key == key && n.Name == p.Name {
 		id := r.URL.Query().Get("id")
-		if j, ok := q.find(id); ok && j.Kind == "wasm" && q.leases[id].Owner == p.Session {
+		if j, ok := q.find(id); ok && (j.Kind == "wasm" || j.Kind == "program") && q.leases[id].Owner == p.Session {
 			file = q.module(j.Module)
 		}
 	}

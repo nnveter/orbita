@@ -106,14 +106,14 @@ func (a *request) readSubmit(q *queue, r *http.Request) error {
 		if err != nil || meta.FormName() != "task" {
 			return bad("Нет параметров задачи")
 		}
-		raw = io.LimitReader(meta, 16<<20)
+		raw = io.LimitReader(meta, 64<<20)
 	}
 	if err := json.NewDecoder(raw).Decode(a); err != nil || a.Stream != nil {
 		return bad("Некорректные параметры задачи")
 	}
 	if mr != nil {
 		part, err := mr.NextPart()
-		if err != nil || part.FormName() != "input" || a.Input != "" || len(a.Batch) > 0 || a.Kind != "local" && a.Kind != "wasm" {
+		if err != nil || part.FormName() != "input" || a.Input != "" || len(a.Batch) > 0 || a.Kind != "local" && a.Kind != "wasm" && a.Kind != "program" {
 			return bad("Ожидается один файл входных данных")
 		}
 		if a.Mode == "parallel" || a.Mode == "distributed" || a.Split {
@@ -129,7 +129,7 @@ func (a *request) readSubmit(q *queue, r *http.Request) error {
 		}
 		return nil
 	}
-	if a.Kind != "local" && a.Kind != "wasm" {
+	if a.Kind != "local" && a.Kind != "wasm" && a.Kind != "program" {
 		if a.Input != "" || len(a.Batch) > 0 {
 			return bad("Для π входные данные не нужны")
 		}

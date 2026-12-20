@@ -146,6 +146,17 @@ func execute(parent context.Context, j Job, programs map[string]Program, base, k
 		}
 		defer releaseModule(m)
 		err = runWASM(ctx, m.binary, j.Task, stdin, output, m.compiled)
+	case "program":
+		if !node.Code {
+			err = errors.New("this agent does not run uploaded code; start it with -allow-code")
+			return
+		}
+		var m *cachedModule
+		if m, err = acquireModule(ctx, base, key, node, j); err != nil {
+			return
+		}
+		defer releaseModule(m)
+		err = runProgram(ctx, m, j, stdin, output)
 	default:
 		err = errors.New("unsupported task")
 	}
@@ -251,7 +262,7 @@ func fetchModule(ctx context.Context, base, key string, node Node, j Job) ([]byt
 		return nil, fmt.Errorf("module: %s", resp.Status)
 	}
 	var binary []byte
-	body := io.LimitReader(resp.Body, 2*maxModule)
+	body := io.LimitReader(resp.Body, 2*maxCode)
 	if strings.HasPrefix(resp.Header.Get("Content-Type"), "application/json") {
 		err = json.NewDecoder(body).Decode(&binary) // Main before 1.3
 	} else {
@@ -260,7 +271,7 @@ func fetchModule(ctx context.Context, base, key string, node Node, j Job) ([]byt
 	if err != nil {
 		return nil, err
 	}
-	if len(binary) > maxModule || digest(binary) != j.Module {
+	if len(binary) > maxCode || digest(binary) != j.Module {
 		return nil, errors.New("module mismatch")
 	}
 	return binary, nil

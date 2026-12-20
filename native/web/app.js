@@ -2,7 +2,7 @@
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => '&#' + c.charCodeAt(0) + ';');
 const states = { running: 'Выполняется', pending: 'В очереди', done: 'Готово', failed: 'Ошибка', cancelled: 'Отменена' };
-const kinds = { pi: 'Расчёт π', wasm: 'WebAssembly', local: 'Программа' };
+const kinds = { pi: 'Расчёт π', wasm: 'WebAssembly', local: 'Профиль', program: 'Свой код' };
 const merges = { pi: 'сумма вкладов π', json: 'массив JSON', sum: 'сумма чисел', lines: 'по строкам' };
 const audits = {
   submit: 'Новая задача',
@@ -50,7 +50,7 @@ const ago = (t) => {
 };
 const stamp = (t) => (t ? new Date(t * 1000).toLocaleString('ru-RU', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', second: '2-digit' }) : '—');
 const jobName = (j) => j.Name || kinds[j.Kind] || j.ID;
-const kindIcon = (j) => (j.GPU ? 'gpu' : j.Kind || 'pi');
+const kindIcon = (j) => (j.GPU ? 'gpu' : j.Kind === 'program' ? 'upload' : j.Kind || 'pi');
 // Duration text. Running tasks tick every second through data-since.
 function elapsed(j) {
   if (j.State === 'running' && j.Started) return `<span data-since="${j.Started}">${span(now() / 1000 - j.Started)}</span>`;
@@ -664,6 +664,7 @@ function renderNodes() {
     <span>Свободно <b>${n.Paused ? 0 : n.Free.CPU} CPU, ${mib(n.Paused ? 0 : n.Free.MiB)}</b></span>
     <span>GPU <b>${esc(n.GPU) || 'нет'}</b>${n.GPU && !n.GPUFree ? ' занята' : ''}</span>
     <span>Профили <b>${esc((n.Profiles || []).join(', ')) || 'нет'}</b></span>
+    <span>Свой код <b>${n.Code ? 'разрешён' : 'запрещён'}</b></span>
     <span>Агент <b>${esc(n.Version || 'до 1.3')}</b>${n.Version !== data.Version ? ' <span class="warnTag">обновите</span>' : ''}</span>
   </div></div>
   <div class="ops">
@@ -719,6 +720,9 @@ function why(j) {
   if (j.Kind === 'local' && !c.some((n) => n.Profiles?.includes(j.Profile)))
     return r(`Ни на одном устройстве нет профиля ${j.Profile}.`, `Нет профиля ${j.Profile}`, true);
   if (j.Kind === 'local') c = c.filter((n) => n.Profiles?.includes(j.Profile));
+  if (j.Kind === 'program' && !c.some((n) => n.Code))
+    return r('Ни одно подходящее устройство не разрешает загружаемый код. Запустите агент с флагом -allow-code.', 'Нет устройств для кода', true);
+  if (j.Kind === 'program') c = c.filter((n) => n.Code);
   if (j.GPU && !c.some((n) => n.GPU)) return r('Нет устройства с видеокартой.', 'Нет видеокарты', true);
   if (j.GPU && !c.some((n) => n.GPUFree)) return r('Видеокарта занята другой задачей.', 'Видеокарта занята');
   if (!c.some((n) => n.Total.CPU >= j.CPU && n.Total.MiB >= j.MiB))
@@ -760,7 +764,8 @@ async function openJob(id, keep = false) {
 <div class="byWorker">${[...per].map(([w, v]) => `<div><b>${esc(w)}</b><span>готово ${v.done}${v.running ? `, в работе ${v.running}` : ''}</span></div>`).join('')}</div></div>`;
     }
     const facts = [
-      ['Тип', esc(j.Profile ? `Программа ${j.Profile}` : kinds[j.Kind])],
+      ['Тип', esc(j.Profile ? `Профиль ${j.Profile}` : kinds[j.Kind])],
+      j.Kind === 'program' ? ['Код', `<code>${esc(j.File)}</code>${j.Command ? `, команда <code>${esc(j.Command)}</code>` : ''}`] : null,
       ['Ресурсы', `${j.CPU} CPU, ${mib(j.MiB)}${j.GPU ? ', GPU' : ''}${j.Plan ? `, по ${mib(j.Plan.PartMiB)} на часть` : ''}`],
       j.Plan && j.Plan.Merge ? ['Объединение', merges[j.Plan.Merge]] : null,
       ['Тайм-аут', span(j.Timeout || 300) + (j.Plan ? ' на часть' : '')],
@@ -821,6 +826,7 @@ ${meters(n)}
 <dt>Память</dt><dd>${mib(n.UsedMiB)} из ${mib(n.Total.MiB)}, свободно ${mib(n.Free.MiB)}</dd>
 <dt>Видеокарта</dt><dd>${esc(n.GPU) || 'нет'}${n.GPU && !n.GPUFree ? ', занята' : ''}</dd>
 <dt>Профили</dt><dd>${esc((n.Profiles || []).join(', ')) || 'нет'}</dd>
+<dt>Свой код</dt><dd>${n.Code ? 'разрешён' : 'запрещён, агент запущен без -allow-code'}</dd>
 <dt>Большие входы</dt><dd>${n.InputStream ? 'поддерживаются' : 'нет, обновите агент'}</dd>
 <dt>Последний ответ</dt><dd>${ago(n.Seen)}</dd>
 </dl>
@@ -835,20 +841,31 @@ ${meters(n)}
 }
 
 /* New task */
+async function base64(file) {
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  let bin = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(bin);
+}
 function createJob(target = '') {
   const profiles = [...new Set(data.Nodes.flatMap((n) => n.Profiles || []))].sort();
   sheet(
     'Новая задача',
     `<form id="jobForm" class="grid">
 <div class="segmented" role="radiogroup" aria-label="Тип">
-  <label><input type="radio" name="kind" value="pi" checked>${icon('pi', 16)}Тест CPU</label>
-  <label><input type="radio" name="kind" value="local">${icon('local', 16)}Программа</label>
-  <label><input type="radio" name="kind" value="wasm">${icon('wasm', 16)}WASM</label>
+  <label title="Проверочный расчёт числа π"><input type="radio" name="kind" value="pi" checked>${icon('pi', 16)}Тест</label>
+  <label title="Загрузить программу, скрипт или zip-архив проекта"><input type="radio" name="kind" value="program">${icon('upload', 16)}Свой код</label>
+  <label title="Программа, заранее установленная на устройстве"><input type="radio" name="kind" value="local">${icon('local', 16)}Профиль</label>
+  <label title="Модуль WebAssembly, работает на любом агенте"><input type="radio" name="kind" value="wasm">${icon('wasm', 16)}WASM</label>
 </div>
+<p class="hint" id="kindHint"></p>
 <label>Название<input id="fName" maxlength="120" placeholder="Например, обработка выборки"></label>
 <div id="piFields"><label>Число шагов<input id="fSteps" type="number" value="10000000" min="2" max="10000000000"></label></div>
-<div id="localFields" hidden class="grid" style="display:grid;gap:16px"><label>Профиль программы<input id="fProfile" list="profileList" autocomplete="off" placeholder="${esc(profiles[0] || 'stats')}"></label><datalist id="profileList">${profiles.map((p) => `<option value="${esc(p)}">`).join('')}</datalist>
-<label class="check"><input type="checkbox" id="fGPU">Нужна видеокарта NVIDIA</label></div>
+<div id="programFields" hidden style="display:grid;gap:16px"><label>Файл программы или zip с проектом, до 32 МиБ<input id="fCode" type="file"></label>
+<label>Команда запуска<input id="fCommand" placeholder="Например: python main.py" autocomplete="off" spellcheck="false"></label>
+<p class="hint">Для одного файла .py, .exe, .sh, .bat или .js команду можно не указывать. Команда выполняется в папке проекта. Программа получает строку входа в stdin и пишет ответ в stdout. Номер части лежит в CLUSTER_PART, временная папка — в CLUSTER_TMP. Запускается только на устройствах, где разрешён загружаемый код.</p></div>
+<div id="localFields" hidden><label>Профиль программы<input id="fProfile" list="profileList" autocomplete="off" placeholder="${esc(profiles[0] || 'stats')}"></label><datalist id="profileList">${profiles.map((p) => `<option value="${esc(p)}">`).join('')}</datalist></div>
+<label class="check" id="gpuRow" hidden><input type="checkbox" id="fGPU">Нужна видеокарта NVIDIA</label>
 <div id="wasmFields" hidden><label>Модуль WASI, до 8 МиБ<input id="fWasm" type="file" accept=".wasm"></label></div>
 <div id="inputFields" hidden><label>Входные данные, stdin<textarea id="fInput" rows="4" placeholder="Текст или JSON. Для распределения: одна строка — одна часть."></textarea></label></div>
 <label>Выполнение<select id="fMode" style="width:100%">
@@ -874,15 +891,26 @@ function createJob(target = '') {
     return m === 'distributed' || (m === 'auto' && kind() !== 'pi' && lines().length > 1);
   };
   const lines = () => $('fInput').value.split(/\r?\n/).filter((s) => s.trim());
-  let retriesTouched = false;
+  let retriesTouched = false,
+    budgetTouched = false;
   $('fRetries').oninput = () => (retriesTouched = true);
+  $('fCPU').addEventListener('input', () => (budgetTouched = true));
+  $('fMem').addEventListener('input', () => (budgetTouched = true));
   function sync() {
     const k = kind(),
       m = $('fMode').value,
       pi = k === 'pi';
     $('piFields').hidden = !pi;
     $('localFields').hidden = k !== 'local';
+    $('programFields').hidden = k !== 'program';
+    $('gpuRow').hidden = k !== 'local' && k !== 'program';
     $('wasmFields').hidden = k !== 'wasm';
+    $('kindHint').textContent = {
+      pi: 'Проверочный расчёт числа π. Удобно, чтобы убедиться, что устройства получают работу.',
+      program: 'Ваш код: exe, скрипт или zip с проектом. Каждая строка входа может стать отдельной частью на разных устройствах.',
+      local: 'Программа, которую владелец устройства заранее описал в profiles.json.',
+      wasm: 'Модуль WebAssembly (WASI). Изолирован и работает на любом агенте.',
+    }[k];
     $('inputFields').hidden = pi;
     $('parallelOpt').disabled = pi;
     if (pi && m === 'parallel') $('fMode').value = 'auto';
@@ -896,6 +924,14 @@ function createJob(target = '') {
     $('memLbl').textContent = g ? 'Памяти на группу, МиБ' : 'Память, МиБ';
     $('toLbl').textContent = g ? 'Тайм-аут части, с' : 'Тайм-аут, с';
     if (!retriesTouched) $('fRetries').value = g ? 2 : 0;
+    // For a group the CPU field is a budget; default to enough slots for all parts.
+    if (!budgetTouched && g && k !== 'pi') {
+      const per = +$('fPart').value || 256;
+      const free = data.Nodes.filter((n) => !n.Paused && (k !== 'program' || n.Code)).reduce((s, n) => s + n.Free.CPU, 0);
+      const cpu = Math.max(2, Math.min(lines().length, free || 2, 512));
+      $('fCPU').value = cpu;
+      $('fMem').value = cpu * per;
+    }
     $('fHint').textContent =
       m === 'parallel'
         ? 'Каждая непустая строка станет отдельной задачей со своим результатом.'
@@ -911,8 +947,10 @@ function createJob(target = '') {
     fit();
   }
   function fit() {
-    const t = { Kind: kind(), CPU: +$('fCPU').value, MiB: +$('fMem').value, Profile: $('fProfile').value.trim(), GPU: kind() === 'local' && $('fGPU').checked, Target: $('fTarget').value };
-    const nodes = data.Nodes.filter((n) => !n.Paused && (!t.Target || n.Name === t.Target) && (!t.GPU || n.GPUFree) && (t.Kind !== 'local' || n.Profiles?.includes(t.Profile)));
+    const t = { Kind: kind(), CPU: +$('fCPU').value, MiB: +$('fMem').value, Profile: $('fProfile').value.trim(), GPU: !$('gpuRow').hidden && $('fGPU').checked, Target: $('fTarget').value };
+    const nodes = data.Nodes.filter(
+      (n) => !n.Paused && (!t.Target || n.Name === t.Target) && (!t.GPU || n.GPUFree) && (t.Kind !== 'local' || n.Profiles?.includes(t.Profile)) && (t.Kind !== 'program' || n.Code),
+    );
     const g = !$('groupFields').hidden;
     const per = +$('fPart').value || 256;
     const size = t.Kind === 'pi' ? +$('fParts').value || Math.min(512, Math.max(2, 2 * Math.min(t.CPU, Math.floor(t.MiB / per)))) : lines().length;
@@ -920,6 +958,8 @@ function createJob(target = '') {
     let ok = true,
       text;
     if (t.Kind === 'local' && !t.Profile) [ok, text] = [false, 'Укажите профиль программы.'];
+    else if (t.Kind === 'program' && !data.Nodes.some((n) => n.Code))
+      [ok, text] = [false, 'Ни одно устройство не разрешает загружаемый код. При подключении отметьте «Разрешить загружаемый код» или запустите агент с флагом -allow-code.'];
     else if (g && (size < 2 || size > 512)) [ok, text] = [false, 'Нужно от 2 до 512 частей.'];
     else if (g && !slots) [ok, text] = [false, 'Сейчас нет свободного места даже для одной части. Группа подождёт в очереди.'];
     else if (g) text = `${count(size, 'часть', 'части', 'частей')}, одновременно до ${slots}.`;
@@ -959,10 +999,16 @@ function createJob(target = '') {
       if (k === 'wasm') {
         const file = $('fWasm').files[0];
         if (!file || file.size > 8 << 20) throw Error('Выберите модуль .wasm до 8 МиБ');
-        const bytes = new Uint8Array(await file.arrayBuffer());
-        let bin = '';
-        for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-        t.Binary = btoa(bin);
+        t.Binary = await base64(file);
+        t.Name ||= file.name;
+      }
+      if (k === 'program') {
+        const file = $('fCode').files[0];
+        if (!file || file.size > 32 << 20) throw Error('Выберите программу или zip-архив до 32 МиБ');
+        t.Binary = await base64(file);
+        t.File = file.name;
+        t.Command = $('fCommand').value.trim();
+        t.GPU = $('fGPU').checked;
         t.Name ||= file.name;
       }
       if (k === 'local') {
@@ -990,36 +1036,146 @@ function createJob(target = '') {
   };
 }
 
-/* Pairing a device */
+/* Pairing a device: issue a key and hand out ready-to-run commands */
 function pair() {
   modal(
     'Подключить устройство',
-    `<form id="pairForm" class="grid"><label>Имя устройства<input id="pName" maxlength="64" placeholder="Home-PC" required pattern="[\\p{L}0-9._\\-]{1,64}"></label>
-<div class="cols"><label>CPU<input id="pCPU" type="number" value="2" min="1" max="4096" required></label><label>Память, МиБ<input id="pMem" type="number" value="2048" min="128" required></label></div>
-<p class="hint">Имя без пробелов. Ключ показывается один раз, сохраните его сразу.</p>
-<div class="actions"><button class="primary">Выпустить ключ</button></div></form>`,
+    `<form id="pairForm" class="grid">
+<label>Имя устройства<input id="pName" maxlength="64" placeholder="Home-PC" required pattern="[\\p{L}0-9._\\-]{1,64}" autocomplete="off"></label>
+<div class="lbl">Где будет работать агент
+<div class="segmented" role="radiogroup" aria-label="Платформа">
+  <label><input type="radio" name="platform" value="windows" checked>${icon('windows', 16)}Windows</label>
+  <label><input type="radio" name="platform" value="linux">${icon('linux', 16)}Linux</label>
+  <label><input type="radio" name="platform" value="docker">${icon('docker', 16)}Docker</label>
+</div></div>
+<label class="check"><input type="checkbox" id="pMax" checked>Отдать кластеру все ресурсы устройства</label>
+<div class="cols" id="pLimits" hidden><label>CPU<input id="pCPU" type="number" value="2" min="1" max="4096"></label><label>Память, МиБ<input id="pMem" type="number" value="2048" min="128"></label></div>
+<p class="hint" id="pMaxHint">Агент возьмёт все процессоры и почти всю память, оставив системе до 2 ГиБ.</p>
+<label class="check"><input type="checkbox" id="pGPU">Есть видеокарта NVIDIA, разрешить задачи с GPU</label>
+<label class="check"><input type="checkbox" id="pCode">Разрешить загружаемый код (exe, скрипты, проекты)</label>
+<p class="hint" id="pCodeHint" hidden>Агент будет запускать программы, которые вы загружаете в панели, с правами своей учётной записи. Включайте только на своих устройствах. Надёжнее всего запускать такой агент в Docker.</p>
+<div class="actions"><button class="primary">Выпустить ключ и получить команды</button></div></form>`,
   );
+  const f = $('pairForm');
+  const sync = () => {
+    $('pLimits').hidden = $('pMax').checked;
+    $('pMaxHint').hidden = !$('pMax').checked;
+    $('pCodeHint').hidden = !$('pCode').checked;
+  };
+  f.oninput = sync;
+  sync();
   $('pName').focus();
-  $('pairForm').onsubmit = async (e) => {
+  f.onsubmit = async (e) => {
     e.preventDefault();
+    const btn = f.querySelector('button.primary');
+    btn.disabled = true;
     try {
-      const name = $('pName').value.trim(),
-        cpu = +$('pCPU').value,
-        mem = +$('pMem').value;
-      const res = await act('issue', { Name: name });
-      const local = location.protocol === 'http:';
-      const base = local ? 'http://127.0.0.1:' + location.port : location.origin;
-      const cmd = `worker -server ${base} -name ${name} -cpu ${cpu} -memory-mib ${mem}`;
-      modal(
-        'Ключ для ' + name,
-        `<p class="hint" style="margin:0 0 10px">Ключ больше не будет показан. Сохраните его в надёжном месте.</p><pre id="secret" class="secret">${esc(res.Token)}</pre><div class="row"><button data-copy="secret">${icon('copy', 16)}Скопировать ключ</button></div>
-<h3>Windows, PowerShell</h3><pre id="winCmd">$env:CLUSTER_WORKER_TOKEN = Read-Host 'Ключ устройства'
-.\\cluster.exe ${esc(cmd)}</pre><div class="row"><button data-copy="winCmd">${icon('copy', 16)}Скопировать</button></div>
-<h3>Docker</h3><p class="hint" style="margin:0 0 10px">Запишите в worker.env строку CLUSTER_WORKER_TOKEN=ключ и загрузите образ из комплекта.</p>
-<pre id="dockerCmd">docker run -d ${local ? '--network container:orbita-main ' : ''}--env-file worker.env --cpus=${cpu} --memory=${mem}m --memory-swap=${mem}m local/cluster-node:${esc(data.Version || '1.3')} ${esc(local ? cmd.replace(base, 'http://127.0.0.1:8080') : cmd)} -profiles /opt/orbita/docker.json</pre><div class="row"><button data-copy="dockerCmd">${icon('copy', 16)}Скопировать</button></div>`,
-      );
+      const o = {
+        name: $('pName').value.trim(),
+        platform: f.platform.value,
+        max: $('pMax').checked,
+        cpu: +$('pCPU').value,
+        mem: +$('pMem').value,
+        gpu: $('pGPU').checked,
+        code: $('pCode').checked,
+      };
+      const res = await act('issue', { Name: o.name });
+      showPairing(o, res.Token);
     } catch (err) {
       fail(err);
+    } finally {
+      btn.disabled = false;
+    }
+  };
+}
+
+function pairingCommands(o, key) {
+  const local = location.protocol === 'http:';
+  const base = local ? 'http://127.0.0.1:' + location.port : location.origin;
+  const res = o.max ? '-cpu max -memory-mib max' : `-cpu ${o.cpu} -memory-mib ${o.mem}`;
+  const extra = (o.gpu ? ' -gpu' : '') + (o.code ? ' -allow-code' : '');
+  const args = (server) => `worker -server ${server} -name ${o.name} ${res}${extra}`;
+  const ps = (s) => s.replace(/'/g, "''");
+  const win = {
+    script: [
+      '@echo off',
+      'rem Orbita agent for ' + o.name + '. Keep this file private: it contains the device key.',
+      'cd /d "%~dp0"',
+      'set "CLUSTER_WORKER_TOKEN=' + key + '"',
+      'if not exist "%~dp0cluster.exe" (',
+      '  echo Downloading the agent from Main...',
+      `  powershell -NoProfile -Command "Invoke-WebRequest -UseBasicParsing -Headers @{Authorization='Bearer %CLUSTER_WORKER_TOKEN%'} -Uri '${base}/agent/windows-amd64' -OutFile '%~dp0cluster.exe'"`,
+      ')',
+      '"%~dp0cluster.exe" ' + args(base),
+      'pause',
+      '',
+    ].join('\r\n'),
+    oneLiner: `$env:CLUSTER_WORKER_TOKEN='${ps(key)}'; Invoke-WebRequest -UseBasicParsing -Headers @{Authorization="Bearer $env:CLUSTER_WORKER_TOKEN"} -Uri '${base}/agent/windows-amd64' -OutFile cluster.exe; .\\cluster.exe ${args(base)}`,
+  };
+  const linux = [
+    "export CLUSTER_WORKER_TOKEN='" + key + "'",
+    `curl -fsSL -H "Authorization: Bearer $CLUSTER_WORKER_TOKEN" ${base}/agent/linux-amd64 -o orbita-agent && chmod +x orbita-agent`,
+    './orbita-agent ' + args(base),
+  ].join('\n');
+  const dockerServer = local ? 'http://127.0.0.1:8080' : base;
+  const limits = o.max ? '' : ` --cpus=${o.cpu} --memory=${o.mem}m --memory-swap=${o.mem}m`;
+  const docker = [
+    `docker run -d --name orbita-${o.name.toLowerCase()} --restart unless-stopped${local ? ' --network container:orbita-main' : ''}${limits}${o.gpu ? ' --gpus all' : ''} \\`,
+    `  --read-only --tmpfs /tmp:exec,size=2g --cap-drop=ALL --security-opt=no-new-privileges \\`,
+    `  -e CLUSTER_WORKER_TOKEN=${key} \\`,
+    `  local/cluster-node:${data.Version || '1.3'} ${args(dockerServer)} -profiles /opt/orbita/docker.json`,
+  ].join('\n');
+  return { local, base, win, linux, docker };
+}
+
+function showPairing(o, key) {
+  const c = pairingCommands(o, key);
+  const block = (id, title, text, note = '') =>
+    `<h3>${title}</h3>${note ? `<p class="hint" style="margin:0 0 10px">${note}</p>` : ''}<pre id="${id}">${esc(text)}</pre><div class="row"><button type="button" data-copy="${id}">${icon('copy', 16)}Скопировать</button></div>`;
+  let html = `<p class="hint" style="margin:0 0 12px">Ключ показывается один раз. Он уже вписан в команды ниже, отдельно его сохранять не обязательно.</p>
+<div class="keyline"><pre id="secret" class="secret">${esc(key)}</pre><button type="button" data-copy="secret" title="Скопировать ключ">${icon('copy', 16)}</button></div>`;
+  if (c.local)
+    html += `<p class="fit wait">Main открыт по локальному адресу. Команды сработают только на этом компьютере. Для других устройств откройте панель через HTTPS-адрес VPS.</p>`;
+  if (o.platform === 'windows')
+    html += `<h3>Самый простой способ</h3><p class="hint" style="margin:0 0 10px">Скачайте установщик на устройство и запустите двойным щелчком. Он сам загрузит агент с Main и подключит устройство.</p>
+<div class="row"><button type="button" class="primary" data-file="win">${icon('download', 16)}Скачать установщик orbita-${esc(o.name)}.cmd</button><button type="button" data-agent="windows-amd64">${icon('download', 16)}cluster.exe</button></div>
+${block('winCmd', 'Или одной командой в PowerShell', c.win.oneLiner)}`;
+  if (o.platform === 'linux')
+    html += `<div class="row"><button type="button" class="primary" data-file="sh">${icon('download', 16)}Скачать скрипт orbita-${esc(o.name)}.sh</button><button type="button" data-agent="linux-amd64">${icon('download', 16)}Агент для Linux</button></div>
+${block('linuxCmd', 'Команды для терминала', c.linux, 'Агент работает, пока открыт терминал. Для постоянной работы оформите его службой systemd или используйте Docker.')}`;
+  if (o.platform === 'docker')
+    html += block(
+      'dockerCmd',
+      'Команда Docker',
+      c.docker,
+      'Сначала загрузите образ из комплекта: docker load -i bin/cluster-amd64.tar. Контейнер перезапускается вместе с Docker.' +
+        (o.max ? ' Лимиты не заданы, поэтому контейнер видит все ресурсы, выделенные Docker.' : ''),
+    );
+  html += `<p class="hint" style="margin-top:20px">Устройство появится на вкладке «Устройства» через несколько секунд после запуска.</p>`;
+  modal('Подключение ' + o.name, html);
+  const save = (name, text, type) => {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([text], { type }));
+    a.download = name;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  };
+  $('modalBody').onclick = async (e) => {
+    const b = e.target.closest('button');
+    if (!b) return;
+    if (b.dataset.file === 'win') save(`orbita-${o.name}.cmd`, c.win.script, 'application/octet-stream');
+    if (b.dataset.file === 'sh') save(`orbita-${o.name}.sh`, '#!/bin/sh\nset -e\n' + c.linux + '\n', 'text/x-sh');
+    if (b.dataset.agent) {
+      b.disabled = true;
+      try {
+        const r = await fetch('/agent/' + b.dataset.agent, { headers: { Authorization: 'Bearer ' + key } });
+        if (!r.ok) throw Error((await r.text()).slice(0, 200) || 'Агент недоступен');
+        save(b.dataset.agent === 'windows-amd64' ? 'cluster.exe' : 'orbita-agent', await r.blob(), 'application/octet-stream');
+      } catch (err) {
+        fail(err);
+      } finally {
+        b.disabled = false;
+      }
     }
   };
 }

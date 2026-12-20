@@ -97,7 +97,7 @@ func (q *queue) submitGroup(a request, now time.Time) (Job, error) {
 			inputs[i] = fmt.Sprintf("%d %d %d", t.Steps, lo, hi)
 		}
 	} else {
-		if t.Kind != "local" && t.Kind != "wasm" {
+		if t.Kind != "local" && t.Kind != "wasm" && t.Kind != "program" {
 			return Job{}, bad("Тип задачи не поддерживает распределение")
 		}
 		if p.Merge == "" {
@@ -141,7 +141,7 @@ func (q *queue) submitGroup(a request, now time.Time) (Job, error) {
 		}
 		db.Jobs = append(db.Jobs, Job{ID: rand.Text(), Parent: root.ID, Index: i + 1, Task: part, State: "pending", Created: root.Created})
 	}
-	if part.Kind == "wasm" {
+	if part.Kind == "wasm" || part.Kind == "program" {
 		if e := atomicWrite(q.module(part.Module), a.Binary); e != nil {
 			return Job{}, e
 		}

@@ -2,6 +2,7 @@
 !bin/
 bin/*
 !bin/cluster
+!bin/cluster.exe
 !examples/
 examples/*
 !examples/stats.py

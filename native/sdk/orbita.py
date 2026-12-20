@@ -114,8 +114,13 @@ class Cluster:
             time.sleep(0.5)
 
     def map(self, fn, values, *, cpu=4, memory_mib=1024, part_mib=256, target='',
-            gpu=False, timeout=600, chunksize=2000, retries=2, priority=0, inflight=4):
-        """Pass a profile name, a Path to a WASI module, or an arithmetic Python function.
+            gpu=False, timeout=600, chunksize=2000, retries=2, priority=0, inflight=4,
+            command=''):
+        """Pass a profile name, a Path to a WASI module, a Path to your own program
+        (exe, script or zipped project with `command`), or an arithmetic Python function.
+
+        Your own code runs only on agents started with -allow-code. Each value
+        becomes one line of stdin for one run; the result is the list of outputs.
 
         Up to `inflight` groups wait in the queue at once, so the cluster keeps
         working while earlier results are collected. Failed parts are retried
@@ -142,8 +147,12 @@ class Cluster:
                     yield code + ' '.join(map(str, batch))
         else:
             module = fn if isinstance(fn, Path) else None
-            if module:
+            if module and module.suffix.lower() == '.wasm':
                 common.update(Kind='wasm', Name=module.name)
+            elif module:
+                if module.stat().st_size > 32 << 20:
+                    raise ValueError("Program or project archive must be at most 32 MiB")
+                common.update(Kind='program', Name=module.name, File=module.name, Command=command)
             else:
                 common.update(Kind='local', Profile=fn, Name=fn)
             def blocks():

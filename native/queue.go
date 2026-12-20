@@ -23,6 +23,9 @@ const leaseTTL = 30 * time.Second
 // even when the agent keeps heartbeating.
 const deadlineGrace = 30 * time.Second
 const maxModule = 8 << 20
+
+// maxCode limits an uploaded program or zipped project.
+const maxCode = 32 << 20
 const maxOutput = 64 << 10
 
 // Larger outputs live in their own files so that jobs.json stays small.
@@ -47,6 +50,9 @@ type Task struct {
 	GPU                                        bool
 	Retries                                    int `json:",omitempty"`
 	Priority                                   int `json:",omitempty"`
+	// Command and File describe uploaded code ("program" tasks).
+	Command string `json:",omitempty"`
+	File    string `json:",omitempty"`
 }
 
 func (t Task) valid() bool {
@@ -63,6 +69,8 @@ func (t Task) valid() bool {
 		return len(t.Module) == 64 && safeName.MatchString(t.Module) && !t.GPU && t.CPU == 1
 	case "local":
 		return safeName.MatchString(t.Profile) && t.Module == ""
+	case "program":
+		return len(t.Module) == 64 && safeName.MatchString(t.Module) && safeName.MatchString(t.File) && len(t.Command) <= 1024 && !strings.ContainsAny(t.Command, "\x00\n\r")
 	}
 	return false
 }
@@ -110,6 +118,8 @@ type Node struct {
 	GPU               string
 	UsedCPU, UsedMiB  float64
 	Version           string `json:",omitempty"`
+	// Code is set when the device owner allows uploaded programs.
+	Code bool `json:",omitempty"`
 }
 type Poll struct {
 	Node
@@ -349,7 +359,7 @@ func (q *queue) settle(db *database, i int, r Result, worker string, now time.Ti
 // eligible reports whether node n could ever run j, ignoring current load.
 func (q *queue) eligible(j Job, n Node) bool {
 	return !q.Paused[n.Name] && (j.Stream == nil || n.InputStream) && (j.Target == "" || j.Target == n.Name) &&
-		j.Resources.fits(n.Resources) && (!j.GPU || n.GPU != "") && (j.Kind != "local" || slices.Contains(n.Profiles, j.Profile))
+		j.Resources.fits(n.Resources) && (!j.GPU || n.GPU != "") && (j.Kind != "local" || slices.Contains(n.Profiles, j.Profile)) && (j.Kind != "program" || n.Code)
 }
 
 func (q *queue) poll(p Poll, now time.Time, key string) ([]Job, error) {
@@ -376,7 +386,7 @@ func (q *queue) poll(p Poll, now time.Time, key string) ([]Job, error) {
 				return
 			}
 			j := q.Jobs[i]
-			if j.State != "pending" || j.Plan != nil || q.leases[id].Owner != "" || j.Target != "" && j.Target != p.Name || j.Kind == "local" && !slices.Contains(p.Profiles, j.Profile) {
+			if j.State != "pending" || j.Plan != nil || q.leases[id].Owner != "" || j.Target != "" && j.Target != p.Name || j.Kind == "local" && !slices.Contains(p.Profiles, j.Profile) || j.Kind == "program" && !p.Code {
 				return
 			}
 			q.leases[id] = lease{Owner: p.Session, Until: now.Add(leaseTTL), Started: now}
@@ -611,6 +621,7 @@ type nodeStatus struct {
 	Seen                         int64
 	Running                      int
 	Paused, GPUFree, InputStream bool
+	Code                         bool
 }
 type summary struct {
 	Progress
@@ -623,7 +634,7 @@ func (q *queue) status() any {
 	list := []*nodeStatus{}
 	for session, p := range q.nodes {
 		n := &nodeStatus{Name: p.Name, OS: p.OS, GPU: p.GPU, Version: p.Version, Profiles: p.Profiles, Total: p.Resources, Free: p.Resources,
-			UsedCPU: p.UsedCPU, UsedMiB: p.UsedMiB, Seen: p.Seen.Unix(), Paused: q.Paused[p.Name], GPUFree: p.GPU != "", InputStream: p.InputStream}
+			UsedCPU: p.UsedCPU, UsedMiB: p.UsedMiB, Seen: p.Seen.Unix(), Paused: q.Paused[p.Name], GPUFree: p.GPU != "", InputStream: p.InputStream, Code: p.Code}
 		nodes[session] = n
 		list = append(list, n)
 	}

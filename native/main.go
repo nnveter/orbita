@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"runtime"
 	"runtime/debug"
 	"time"
@@ -113,13 +114,18 @@ func main() {
 	}
 	base := f.String("server", env("CLUSTER_SERVER", "http://127.0.0.1:8080"), "Main HTTPS origin")
 	var r Resources
-	if cmd == "worker" || cmd == "submit" {
+	cpuFlag, memFlag := &amount{v: 1}, &amount{v: 512}
+	if cmd == "submit" {
 		f.IntVar(&r.CPU, "cpu", 1, "logical CPUs")
 		f.IntVar(&r.MiB, "memory-mib", 512, "memory budget in MiB")
 	}
-	var name, target, profiles, profile, wasm, input, title string
+	if cmd == "worker" {
+		f.Var(cpuFlag, "cpu", "logical CPUs to offer, or max for all of them")
+		f.Var(memFlag, "memory-mib", "memory to offer in MiB, or max for all but a small reserve")
+	}
+	var name, target, profiles, profile, wasm, program, command, input, title string
 	var plan Plan
-	var gpu bool
+	var gpu, allowCode bool
 	var timeout, retries, priority int
 	var wait time.Duration
 	var id string
@@ -130,6 +136,7 @@ func main() {
 		f.BoolVar(&gpu, "gpu", false, "enable one NVIDIA GPU")
 		f.StringVar(&name, "name", host, "unique worker name")
 		f.DurationVar(&wait, "wait", 5*time.Second, "long-poll wait for new work (0 = poll every second)")
+		f.BoolVar(&allowCode, "allow-code", false, "run programs uploaded by the administrator (trusted clusters only)")
 	}
 	if cmd == "download" {
 		f.StringVar(&id, "id", "", "task ID")
@@ -140,6 +147,8 @@ func main() {
 		f.IntVar(&plan.PartMiB, "part-mib", 0, "memory per part in MiB")
 		f.IntVar(&plan.Parts, "parts", 0, "pi intervals (0 = automatic)")
 		f.StringVar(&wasm, "wasm", "", "WASI module file")
+		f.StringVar(&program, "program", "", "program, script or zipped project to upload")
+		f.StringVar(&command, "command", "", "how to start the uploaded program, e.g. \"python main.py\"")
 		f.StringVar(&profile, "profile", "", "preinstalled program")
 		f.StringVar(&title, "name", "", "task name")
 		f.StringVar(&input, "input", "", "stdin text file")
@@ -162,14 +171,15 @@ func main() {
 	u.Path = ""
 	if cmd == "worker" {
 		secret := token("WORKER")
-		if !r.valid() || !safeName.MatchString(name) {
-			log.Fatal("invalid capacity or name (minimum 1 CPU, 128 MiB)")
-		}
 		cap, err := capacity()
 		if err != nil {
 			log.Fatal(err)
 		}
 		log.Printf("device capacity: %d CPU, %d MiB", cap.CPU, cap.MiB)
+		r = Resources{cpuFlag.resolve(cap.CPU), memFlag.resolve(cap.MiB - min(2048, cap.MiB/10))}
+		if !r.valid() || !safeName.MatchString(name) {
+			log.Fatal("invalid capacity or name (minimum 1 CPU, 128 MiB)")
+		}
 		if !r.fits(cap) {
 			log.Fatal("requested resources exceed device or container capacity")
 		}
@@ -181,7 +191,10 @@ func main() {
 		if wait < 0 || wait > maxWait {
 			log.Fatal("wait must be between 0 and 20s")
 		}
-		n := Node{InputStream: true, Resources: r, Name: name, OS: runtime.GOOS, Session: rand.Text(), Version: version}
+		n := Node{InputStream: true, Resources: r, Name: name, OS: runtime.GOOS, Session: rand.Text(), Version: version, Code: allowCode}
+		if allowCode {
+			log.Print("uploaded programs are allowed on this device (-allow-code)")
+		}
 		programs, err := configure(&n, profiles, gpu)
 		if err != nil {
 			log.Fatal(err)
@@ -203,6 +216,16 @@ func main() {
 			if err != nil || len(data) > maxModule {
 				log.Fatal("invalid wasm file")
 			}
+			t.Module = digest(data)
+		}
+		if program != "" {
+			t.Kind = "program"
+			data, err = os.ReadFile(program)
+			if err != nil || len(data) == 0 || len(data) > maxCode {
+				log.Fatal("program must be a readable file up to 32 MiB")
+			}
+			t.File = cleanFile(filepath.Base(program))
+			t.Command = command
 			t.Module = digest(data)
 		}
 		if plan.Mode != "distributed" && !t.valid() {

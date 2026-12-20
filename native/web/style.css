@@ -1881,3 +1881,39 @@ details.more {
     padding-inline: 18px;
   }
 }
+
+.keyline {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px;
+  align-items: center;
+  & pre {
+    margin: 0;
+  }
+  & button {
+    height: 100%;
+  }
+}
+.body h3 + .hint {
+  margin-top: -2px;
+}
+
+input[type='file'] {
+  color: var(--muted);
+  font-size: 13px;
+  &::file-selector-button {
+    height: 34px;
+    margin-right: 12px;
+    padding: 0 14px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: var(--surface);
+    color: var(--ink);
+    font: inherit;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  &::file-selector-button:hover {
+    background: var(--hover);
+  }
+}

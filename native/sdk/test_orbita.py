@@ -34,7 +34,7 @@ class FakeCluster(orbita.Cluster):
             spec = self.jobs[body['ID']]
             spec['_done'] = True
             rows = spec.get('Batch') or [spec['Input']]
-            if 'Profile' in spec:
+            if spec.get('Kind') in ('local', 'program'):
                 out = [f'<{r}>' for r in rows]
             else:
                 out = [' '.join(str(int(x) ** 2 + 1) for x in r.split(';', 1)[1].split()) for r in rows]
@@ -70,6 +70,17 @@ class MapTest(unittest.TestCase):
     def test_profiles(self):
         c = FakeCluster()
         self.assertEqual(c.map('stats', ['1 2', '3 4', '5']), ['<1 2>', '<3 4>', '<5>'])
+
+    def test_uploads_own_program(self):
+        import tempfile, pathlib
+        with tempfile.TemporaryDirectory() as d:
+            script = pathlib.Path(d) / 'job.py'
+            script.write_text('print(input())')
+            c = FakeCluster()
+            self.assertEqual(c.map(script, ['a', 'b'], command='python job.py'), ['<a>', '<b>'])
+            spec = c.jobs['J0']
+            self.assertEqual((spec['Kind'], spec['File'], spec['Command']), ('program', 'job.py', 'python job.py'))
+            self.assertTrue(spec['Binary'])
 
     def test_cancels_outstanding_groups_on_error(self):
         c = FakeCluster(fail_after=2)
