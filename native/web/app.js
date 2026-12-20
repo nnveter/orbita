@@ -59,6 +59,7 @@ function elapsed(j) {
 }
 
 let key = sessionStorage.getItem('admin') || '';
+let role = sessionStorage.getItem('role') || 'admin';
 let data = { Nodes: [], Jobs: [], Keys: [] };
 let view = 'home',
   page = 0,
@@ -285,8 +286,11 @@ $('auth').onsubmit = async (e) => {
   $('problem').textContent = '';
   $('enter').disabled = true;
   try {
-    await api('status');
-    connect();
+    const who = await api('hosting/whoami');
+    role = who.Role === 'tenant' ? 'tenant' : 'admin';
+    sessionStorage.setItem('role', role);
+    if (role === 'tenant') startTenant();
+    else connect();
   } catch (err) {
     $('problem').textContent = err.message;
     key = '';
@@ -298,7 +302,11 @@ function logout() {
   key = '';
   seen = null;
   stream?.abort();
+  stopTenant();
+  role = 'admin';
+  document.body.classList.remove('tenant');
   sessionStorage.removeItem('admin');
+  sessionStorage.removeItem('role');
   for (const d of document.querySelectorAll('dialog')) d.close();
   $('app').hidden = true;
   $('login').hidden = false;
@@ -308,9 +316,13 @@ $('logout').onclick = logout;
 document.querySelectorAll('.host').forEach((n) => (n.textContent = location.host));
 
 /* Navigation */
-const titles = { home: 'Обзор', jobs: 'Задачи', nodes: 'Устройства', log: 'Журнал' };
+const titles = { home: 'Обзор', jobs: 'Задачи', hosting: 'Хостинг', nodes: 'Устройства', log: 'Журнал' };
 function route() {
   view = titles[location.hash.slice(1)] ? location.hash.slice(1) : 'home';
+  if (role === 'tenant') view = 'hosting';
+  $('new').hidden = view === 'hosting';
+  $('newProject').hidden = view !== 'hosting';
+  $('add').hidden = role === 'tenant';
   page = 0;
   for (const a of document.querySelectorAll('.rail nav a'))
     a.hash === '#' + view ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current');
@@ -368,11 +380,17 @@ function lede() {
     if (!n) return 'Нет подключённых устройств. Подключите компьютер, чтобы запускать задачи.';
     return `${count(n, 'устройство', 'устройства', 'устройств')} в сети: <b>${nf(t.cpu, 0)} CPU</b> и <b>${mib(t.mem)}</b>. Сейчас нагрузка ${nf(t.usedCPU)} CPU, свободно для новых задач ${nf(t.freeCPU, 0)} CPU.`;
   }
+  if (view === 'hosting') return hostingLede();
   if (view === 'jobs')
     return `${count(data.Jobs.length, 'задача', 'задачи', 'задач')} в истории, ${c.running} выполняется, ${c.pending} в очереди.`;
   return 'Действия администратора и отказы во входе, новые сверху.';
 }
 function render() {
+  if (role === 'tenant') {
+    $('lede').innerHTML = hostingLede();
+    renderHosting();
+    return;
+  }
   if (!seen) return;
   const c = tally();
   $('navJobs').textContent = c.running + c.pending || '';
@@ -381,6 +399,7 @@ function render() {
   if (view === 'home') renderHome(c);
   if (view === 'jobs') renderJobs(c);
   if (view === 'nodes') renderNodes();
+  if (view === 'hosting') renderHosting();
   markSelected();
 }
 const rank = (j) => ({ running: 0, pending: 1 })[j.State] ?? 2;
@@ -400,7 +419,7 @@ function track(total, parts, used, unit, ticks) {
   const segs = parts
     .map((p) => {
       const w = total ? Math.min(100 - x, (p.v / total) * 100) : 0;
-      const html = `<span class="seg${p.gpu ? ' gpu' : ''}" data-open="${p.id}" style="left:${x}%;width:${w}%;--h:${hue(p.id)}" title="${esc(p.name)}: ${p.label}. Нажмите, чтобы открыть"></span>`;
+      const html = `<span class="seg${p.gpu ? ' gpu' : ''}" ${p.svc ? 'data-svc' : 'data-open'}="${p.id}" style="left:${x}%;width:${w}%;--h:${hue(p.id)}" title="${esc(p.name)}: ${p.label}. Нажмите, чтобы открыть"></span>`;
       x += w;
       return html;
     })
@@ -414,8 +433,8 @@ const nodeLabel = (n) =>
 const osName = (os) => ({ windows: 'Windows', linux: 'Linux', darwin: 'macOS' })[os] || os;
 function meters(n) {
   const tasks = n.Tasks || [];
-  const cpu = tasks.map((t) => ({ id: t.ID, name: t.Name || 'Задача', v: t.CPU, gpu: t.GPU, label: t.CPU + ' CPU' }));
-  const mem = tasks.map((t) => ({ id: t.ID, name: t.Name || 'Задача', v: t.MiB, label: mib(t.MiB) }));
+  const cpu = tasks.map((t) => ({ id: t.ID, svc: t.Service, name: (t.Service ? 'Сервис ' : '') + (t.Name || 'Задача'), v: t.CPU, gpu: t.GPU, label: t.CPU + ' CPU' }));
+  const mem = tasks.map((t) => ({ id: t.ID, svc: t.Service, name: (t.Service ? 'Сервис ' : '') + (t.Name || 'Задача'), v: t.MiB, label: mib(t.MiB) }));
   return `<div class="meters">${track(n.Total.CPU, cpu, n.UsedCPU, 'cpu', true)}${track(n.Total.MiB, mem, null, 'mem')}</div>`;
 }
 function lanes(ns) {
@@ -808,6 +827,7 @@ function refreshSheet() {
     if (n) openNode(n.Name, true);
   }
   if (sheetState.type === 'new') sheetState.update?.();
+  sheetState.refresh?.();
 }
 
 function openNode(name, keep = false) {
@@ -1053,6 +1073,9 @@ function pair() {
 <p class="hint" id="pMaxHint">Агент возьмёт все процессоры и почти всю память, оставив системе до 2 ГиБ.</p>
 <label class="check"><input type="checkbox" id="pGPU">Есть видеокарта NVIDIA, разрешить задачи с GPU</label>
 <label class="check"><input type="checkbox" id="pCode">Разрешить загружаемый код (exe, скрипты, проекты)</label>
+<label class="check"><input type="checkbox" id="pHost">Разрешить хостинг сайтов и приложений</label>
+<div class="cols" id="pHostRow" hidden><label>Порт для прямого доступа с Main<input id="pPort" type="number" min="1" max="65535" placeholder="Необязательно, например 8790"></label></div>
+<p class="hint" id="pHostHint" hidden>Без порта трафик к сайтам идёт через исходящий туннель, белый IP не нужен. С открытым портом Main сам проверит прямой доступ и будет ходить напрямую, это быстрее.</p>
 <p class="hint" id="pCodeHint" hidden>Агент будет запускать программы, которые вы загружаете в панели, с правами своей учётной записи. Включайте только на своих устройствах. Надёжнее всего запускать такой агент в Docker.</p>
 <div class="actions"><button class="primary">Выпустить ключ и получить команды</button></div></form>`,
   );
@@ -1061,6 +1084,7 @@ function pair() {
     $('pLimits').hidden = $('pMax').checked;
     $('pMaxHint').hidden = !$('pMax').checked;
     $('pCodeHint').hidden = !$('pCode').checked;
+    $('pHostRow').hidden = $('pHostHint').hidden = !$('pHost').checked;
   };
   f.oninput = sync;
   sync();
@@ -1078,6 +1102,8 @@ function pair() {
         mem: +$('pMem').value,
         gpu: $('pGPU').checked,
         code: $('pCode').checked,
+        host: $('pHost').checked,
+        port: $('pHost').checked ? +$('pPort').value || 0 : 0,
       };
       const res = await act('issue', { Name: o.name });
       showPairing(o, res.Token);
@@ -1093,7 +1119,7 @@ function pairingCommands(o, key) {
   const local = location.protocol === 'http:';
   const base = local ? 'http://127.0.0.1:' + location.port : location.origin;
   const res = o.max ? '-cpu max -memory-mib max' : `-cpu ${o.cpu} -memory-mib ${o.mem}`;
-  const extra = (o.gpu ? ' -gpu' : '') + (o.code ? ' -allow-code' : '');
+  const extra = (o.gpu ? ' -gpu' : '') + (o.code ? ' -allow-code' : '') + (o.host ? ' -allow-hosting' : '') + (o.port ? ` -host-listen :${o.port}` : '');
   const args = (server) => `worker -server ${server} -name ${o.name} ${res}${extra}`;
   const ps = (s) => s.replace(/'/g, "''");
   const win = {
@@ -1120,7 +1146,7 @@ function pairingCommands(o, key) {
   const dockerServer = local ? 'http://127.0.0.1:8080' : base;
   const limits = o.max ? '' : ` --cpus=${o.cpu} --memory=${o.mem}m --memory-swap=${o.mem}m`;
   const docker = [
-    `docker run -d --name orbita-${o.name.toLowerCase()} --restart unless-stopped${local ? ' --network container:orbita-main' : ''}${limits}${o.gpu ? ' --gpus all' : ''} \\`,
+    `docker run -d --name orbita-${o.name.toLowerCase()} --restart unless-stopped${local ? ' --network container:orbita-main' : ''}${o.port && !local ? ` -p ${o.port}:${o.port}` : ''}${limits}${o.gpu ? ' --gpus all' : ''} \\`,
     `  --read-only --tmpfs /tmp:exec,size=2g --cap-drop=ALL --security-opt=no-new-privileges \\`,
     `  -e CLUSTER_WORKER_TOKEN=${key} \\`,
     `  local/cluster-node:${data.Version || '1.3'} ${args(dockerServer)} -profiles /opt/orbita/docker.json`,
@@ -1230,7 +1256,7 @@ document.addEventListener('keydown', (e) => {
     go('jobs');
     $('query').focus();
   } else if (e.key === '?') help();
-  else if (['1', '2', '3', '4'].includes(e.key)) go(['home', 'jobs', 'nodes', 'log'][+e.key - 1]);
+  else if (['1', '2', '3', '4', '5'].includes(e.key) && role !== 'tenant') go(['home', 'jobs', 'hosting', 'nodes', 'log'][+e.key - 1]);
 });
 
 document.addEventListener('click', async (e) => {
@@ -1238,6 +1264,10 @@ document.addEventListener('click', async (e) => {
   if (!b) return;
   const d = b.dataset;
   try {
+    if (d.svc) {
+      e.preventDefault();
+      return openServiceById(d.svc);
+    }
     if (d.open) {
       e.preventDefault();
       return await openJob(d.open);
@@ -1327,6 +1357,4 @@ document.addEventListener('click', async (e) => {
   }
 });
 
-route();
-if (key) connect();
-else $('token').focus();
+// Startup continues in hosting.js, which knows about invited users.

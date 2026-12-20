@@ -11,6 +11,7 @@
     <link rel="stylesheet" href="/style.css" />
     <script defer src="/art.js"></script>
     <script defer src="/app.js"></script>
+    <script defer src="/hosting.js"></script>
   </head>
   <body>
     <div id="login">
@@ -35,6 +36,7 @@
         <nav aria-label="Разделы">
           <a href="#home"><span data-icon="overview"></span><b>Обзор</b></a>
           <a href="#jobs"><span data-icon="tasks"></span><b>Задачи</b><em id="navJobs"></em></a>
+          <a href="#hosting"><span data-icon="globe"></span><b>Хостинг</b><em id="navHosting"></em></a>
           <a href="#nodes"><span data-icon="devices"></span><b>Устройства</b><em id="navNodes"></em></a>
           <a href="#log"><span data-icon="journal"></span><b>Журнал</b></a>
         </nav>
@@ -57,6 +59,7 @@
           <div class="actions">
             <button id="add" aria-label="Подключить устройство" title="Подключить устройство"><span data-icon="link"></span><span class="txt">Подключить устройство</span></button>
             <button id="new" class="primary"><span data-icon="plus"></span>Новая задача<kbd>N</kbd></button>
+            <button id="newProject" class="primary" hidden><span data-icon="plus"></span>Новый проект</button>
           </div>
         </header>
         <div id="offline" role="status" hidden></div>
@@ -111,6 +114,11 @@
             <div class="head"><h2>Ключи устройств</h2></div>
             <div id="keyList" class="keys"></div>
           </div>
+        </section>
+
+        <section id="view-hosting" class="view" hidden>
+          <div id="hostTabs" class="chips" role="tablist" aria-label="Разделы хостинга"></div>
+          <div id="hostBody"></div>
         </section>
 
         <section id="view-log" class="view" hidden>

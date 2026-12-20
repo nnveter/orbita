@@ -756,7 +756,8 @@ func (q *queue) proxy(w http.ResponseWriter, r *http.Request, id, prefix string)
 		}
 		starting := false
 		for _, rep := range q.replicas {
-			starting = starting || rep.Service == id && rep.State != "running"
+			// Wait only for replicas whose agent is syncing with Main.
+			starting = starting || rep.Service == id && rep.State != "running" && q.hosts[rep.Session] != nil
 		}
 		waking = len(routes) == 0 && !stopped && (asleep || starting)
 	}
@@ -766,7 +767,7 @@ func (q *queue) proxy(w http.ResponseWriter, r *http.Request, id, prefix string)
 		return
 	}
 	if waking {
-		routes = q.awaitRoutes(r.Context(), id, 45*time.Second)
+		routes = q.awaitRoutes(r.Context(), id, 30*time.Second)
 	}
 	if stopped || len(routes) == 0 {
 		w.Header().Set("Retry-After", "10")
@@ -1518,12 +1519,13 @@ func (q *queue) hostingAgent(w http.ResponseWriter, r *http.Request, path, worke
 		if wait := min(time.Duration(m.WaitMS)*time.Millisecond, maxWait); wait > 0 && sameSpecs(specs, m.Replicas) {
 			http.NewResponseController(w).SetWriteDeadline(now.Add(wait + 15*time.Second))
 			deadline := time.NewTimer(wait)
-			for sameSpecs(specs, m.Replicas) {
+			for expired := false; !expired && sameSpecs(specs, m.Replicas); {
 				changed := q.changed
 				q.Unlock()
 				select {
 				case <-changed:
 				case <-deadline.C:
+					expired = true
 				case <-r.Context().Done():
 				}
 				q.Lock()
@@ -1533,13 +1535,6 @@ func (q *queue) hostingAgent(w http.ResponseWriter, r *http.Request, path, worke
 					return
 				}
 				specs = q.sync(m, remoteIP(r), time.Now())
-				select {
-				case <-deadline.C:
-					deadline.Reset(0)
-				default:
-					continue
-				}
-				break
 			}
 			deadline.Stop()
 		}

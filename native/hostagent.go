@@ -385,20 +385,25 @@ func (h *hoster) prepare(s replicaSpec) (string, error) {
 	req.Header.Set("Authorization", "Bearer "+h.key)
 	req.Header.Set("X-Orbita-Name", h.node.Name)
 	req.Header.Set("X-Orbita-Session", h.node.Session)
-	archive := dir + ".download"
+	// Several agents may share this cache (one computer, one user), so each
+	// unpacks into its own folder and moves it into place atomically.
+	work, err := os.MkdirTemp(filepath.Dir(dir), name+".tmp-*")
+	if err != nil {
+		return "", err
+	}
+	defer os.RemoveAll(work)
+	archive := filepath.Join(work, "code.download")
 	if err := fetchToFile(ctx, req, archive, s.Module); err != nil {
 		return "", err
 	}
-	defer os.Remove(archive)
-	os.RemoveAll(dir)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	unpacked := filepath.Join(work, "code")
+	if err := os.MkdirAll(unpacked, 0o755); err != nil {
 		return "", err
 	}
 	if zr, err := zip.OpenReader(archive); err == nil {
-		err = extractFiles(zr.File, dir, s.Strip)
+		err = extractFiles(zr.File, unpacked, s.Strip)
 		zr.Close()
 		if err != nil {
-			os.RemoveAll(dir)
 			return "", err
 		}
 	} else {
@@ -406,11 +411,22 @@ func (h *hoster) prepare(s replicaSpec) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		if err := os.WriteFile(filepath.Join(dir, cleanFile(s.File)), data, 0o755); err != nil {
+		if err := os.WriteFile(filepath.Join(unpacked, cleanFile(s.File)), data, 0o755); err != nil {
 			return "", err
 		}
 	}
-	return target, os.WriteFile(filepath.Join(dir, ".ready"), nil, 0o644)
+	if err := os.WriteFile(filepath.Join(unpacked, ".ready"), nil, 0o644); err != nil {
+		return "", err
+	}
+	if err := os.Rename(unpacked, dir); err != nil {
+		if _, e := os.Stat(filepath.Join(dir, ".ready")); e != nil {
+			os.RemoveAll(dir) // a broken earlier attempt
+			if err := os.Rename(unpacked, dir); err != nil {
+				return "", err
+			}
+		}
+	}
+	return target, nil
 }
 
 func freePort() (int, error) {
