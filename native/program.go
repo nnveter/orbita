@@ -119,14 +119,11 @@ var unpackMu sync.Mutex
 
 // unpack prepares the project directory for a module digest once per agent.
 func unpack(m *cachedModule, file string) (string, error) {
-	base, err := os.UserCacheDir()
-	if err != nil || base == "" {
-		base = os.TempDir()
-	}
-	dir := filepath.Join(base, "orbita", "code", m.digest)
+	dir := filepath.Join(workDir("code"), m.digest)
 	unpackMu.Lock()
 	defer unpackMu.Unlock()
 	if _, err := os.Stat(filepath.Join(dir, ".ready")); err == nil {
+		touch(dir)
 		return dir, nil
 	}
 	os.RemoveAll(dir)
@@ -239,7 +236,7 @@ func runProgram(ctx context.Context, m *cachedModule, j Job, stdin io.Reader, ou
 			args[0] = local
 		}
 	}
-	tmp, err := os.MkdirTemp("", "orbita-run-*")
+	tmp, err := os.MkdirTemp(workDir("tmp"), "run-*")
 	if err != nil {
 		return err
 	}

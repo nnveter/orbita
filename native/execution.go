@@ -38,32 +38,10 @@ func configure(n *Node, file string, gpu bool) (map[string]Program, error) {
 		n.GPU = strings.TrimSpace(string(b))
 	}
 	if file != "" {
-		b, e := os.ReadFile(file)
-		if e != nil {
-			return nil, e
+		var err error
+		if programs, n.Profiles, err = loadProfiles(file); err != nil {
+			return nil, err
 		}
-		if e = json.Unmarshal(b, &programs); e != nil {
-			return nil, e
-		}
-		if len(programs) > 64 {
-			return nil, errors.New("up to 64 profiles")
-		}
-		for name, p := range programs {
-			if !safeName.MatchString(name) {
-				return nil, fmt.Errorf("invalid profile %q", name)
-			}
-			path, e := exec.LookPath(p.Command)
-			if e != nil {
-				return nil, e
-			}
-			p.Command, e = filepath.Abs(path)
-			if e != nil {
-				return nil, e
-			}
-			programs[name] = p
-			n.Profiles = append(n.Profiles, name)
-		}
-		sort.Strings(n.Profiles)
 	}
 	return programs, nil
 }
@@ -290,4 +268,36 @@ func fetchModule(ctx context.Context, base, key string, node Node, j Job) ([]byt
 		return nil, errors.New("module mismatch")
 	}
 	return binary, nil
+}
+
+// loadProfiles reads the device owner's program profiles.
+func loadProfiles(file string) (map[string]Program, []string, error) {
+	programs := map[string]Program{}
+	b, e := os.ReadFile(file)
+	if e != nil {
+		return nil, nil, e
+	}
+	if e = json.Unmarshal(b, &programs); e != nil {
+		return nil, nil, e
+	}
+	if len(programs) > 64 {
+		return nil, nil, errors.New("up to 64 profiles")
+	}
+	var names []string
+	for name, p := range programs {
+		if !safeName.MatchString(name) {
+			return nil, nil, fmt.Errorf("invalid profile %q", name)
+		}
+		path, e := exec.LookPath(p.Command)
+		if e != nil {
+			return nil, nil, e
+		}
+		if p.Command, e = filepath.Abs(path); e != nil {
+			return nil, nil, e
+		}
+		programs[name] = p
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return programs, names, nil
 }

@@ -57,6 +57,7 @@ type Project struct {
 	Resources
 	Replicas, MaxReplicas int
 	BuildMiB              int
+	DiskMiB               int    `json:",omitempty"`
 	Production            string `json:",omitempty"`
 	Created, Updated      int64
 }
@@ -273,6 +274,7 @@ type projectRequest struct {
 	Env                         map[string]string
 	Resources
 	Replicas, MaxReplicas, BuildMiB int
+	DiskMiB                         int
 	Binary                          []byte
 	File                            string
 	Domain, Prefix                  string
@@ -368,6 +370,9 @@ func settingsFrom(p *Project, a projectRequest) error {
 	if a.BuildMiB < 256 || a.BuildMiB > 1<<20 {
 		return bad("Памяти для сборки от 256 МиБ")
 	}
+	if a.DiskMiB < 0 || a.DiskMiB > 1<<30 {
+		return bad("Диск на копию не может быть отрицательным")
+	}
 	health := a.Health
 	if health == "" {
 		health = "/"
@@ -391,7 +396,7 @@ func settingsFrom(p *Project, a projectRequest) error {
 	p.Root, p.Output = strings.Trim(a.Root, "/"), strings.Trim(a.Output, "/")
 	p.Framework, p.Install, p.Build, p.Start = clip(a.Framework, 40), strings.TrimSpace(a.Install), strings.TrimSpace(a.Build), strings.TrimSpace(a.Start)
 	p.Kind, p.Health, p.OS, p.SPA, p.Sleep, p.Env = a.Kind, health, a.OS, a.SPA, a.Sleep, a.Env
-	p.Resources, p.Replicas, p.MaxReplicas, p.BuildMiB = a.Resources, a.Replicas, a.MaxReplicas, a.BuildMiB
+	p.Resources, p.Replicas, p.MaxReplicas, p.BuildMiB, p.DiskMiB = a.Resources, a.Replicas, a.MaxReplicas, a.BuildMiB, a.DiskMiB
 	if p.MaxReplicas != 0 && p.MaxReplicas < p.Replicas {
 		p.MaxReplicas = p.Replicas
 	}
@@ -696,7 +701,7 @@ func (q *queue) runDeployment(id string) {
 	}
 	t := Task{Kind: "build", Name: "Сборка " + proj.Name, Module: d.Code, File: "source.zip", Command: script, Root: proj.Root,
 		ArtifactDir: art, Deploy: d.ID, OS: proj.OS, Shared: proj.Owner != "", BuildEnv: env,
-		Resources: Resources{CPU: 1, MiB: proj.BuildMiB}, Timeout: 1800, Retries: 1}
+		Resources: Resources{CPU: 1, MiB: proj.BuildMiB}, Timeout: 1800, Retries: 1, DiskMiB: 2048}
 	if len(q.Jobs) >= 2000 {
 		d.State, d.Error = "error", "Очередь задач заполнена. Удалите старые задачи."
 		q.save(db)
@@ -847,7 +852,7 @@ func (q *queue) syncServices(db *database, now time.Time) {
 	}
 	for _, p := range db.Projects {
 		base := Service{Owner: p.Owner, Kind: p.Kind, Command: p.Start, Health: p.Health, Env: p.Env, Resources: p.Resources,
-			SPA: p.SPA, Project: p.ID, File: "source.zip"}
+			SPA: p.SPA, Project: p.ID, File: "source.zip", DiskMiB: p.DiskMiB}
 		if d, ok := deps[p.Production]; ok && d.State == "ready" {
 			s := base
 			s.ID, s.Name, s.Deployment, s.Module, s.Dir = "p-"+p.ID, p.Name, d.ID, d.Artifact, d.Dir

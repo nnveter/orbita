@@ -61,6 +61,8 @@ type Task struct {
 	OS          string            `json:",omitempty"`
 	Shared      bool              `json:",omitempty"`
 	BuildEnv    map[string]string `json:",omitempty"`
+	// DiskMiB is scratch space a run (or each part of a group) needs.
+	DiskMiB int `json:",omitempty"`
 }
 
 // relPath reports whether p is a safe relative folder inside a project.
@@ -83,7 +85,7 @@ func (t Task) valid() bool {
 	if !t.Resources.valid() || len(t.Name) > 160 || t.Timeout < 0 || t.Timeout > 86400 || t.Target != "" && !safeName.MatchString(t.Target) {
 		return false
 	}
-	if t.Retries < 0 || t.Retries > maxRetries || t.Priority < -maxPriority || t.Priority > maxPriority {
+	if t.Retries < 0 || t.Retries > maxRetries || t.Priority < -maxPriority || t.Priority > maxPriority || t.DiskMiB < 0 || t.DiskMiB > 1<<30 {
 		return false
 	}
 	switch t.Kind {
@@ -149,6 +151,16 @@ type Node struct {
 	Code bool `json:",omitempty"`
 	// Hosting is set when the device accepts long-running services.
 	Hosting bool `json:",omitempty"`
+	// DiskMiB is the disk space offered for work, FreeDiskMiB what is free now.
+	DiskMiB     int `json:",omitempty"`
+	FreeDiskMiB int `json:",omitempty"`
+	// What the device allows at most: the panel may change settings within it.
+	Capacity        Resources `json:",omitzero"`
+	CapacityDiskMiB int       `json:",omitempty"`
+	CanCode         bool      `json:",omitempty"`
+	CanHosting      bool      `json:",omitempty"`
+	GPUName         string    `json:",omitempty"`
+	ConfigRev       int       `json:",omitempty"`
 }
 type Poll struct {
 	Node
@@ -177,6 +189,8 @@ type database struct {
 	Tenants  []Tenant        `json:",omitempty"`
 	Invites  []Invite        `json:",omitempty"`
 	Shared   map[string]bool `json:",omitempty"`
+	// Agents holds settings changed in the panel, applied without a restart.
+	Agents map[string]AgentSettings `json:",omitempty"`
 	// Projects: git or upload driven apps with deployments and domains.
 	Projects    []Project    `json:",omitempty"`
 	Deployments []Deployment `json:",omitempty"`
@@ -415,13 +429,13 @@ func (q *queue) settle(db *database, i int, r Result, worker string, now time.Ti
 // eligible reports whether node n could ever run j, ignoring current load.
 func (q *queue) eligible(j Job, n Node) bool {
 	return !q.Paused[n.Name] && (j.Stream == nil || n.InputStream) && (j.Target == "" || j.Target == n.Name) &&
-		j.Resources.fits(n.Resources) && (!j.GPU || n.GPU != "") && (j.Kind != "local" || slices.Contains(n.Profiles, j.Profile)) && (j.Kind != "program" && j.Kind != "build" || n.Code) &&
+		j.Resources.fits(n.Resources) && j.DiskMiB <= n.DiskMiB && (!j.GPU || n.GPU != "") && (j.Kind != "local" || slices.Contains(n.Profiles, j.Profile)) && (j.Kind != "program" && j.Kind != "build" || n.Code) &&
 		(j.OS == "" || j.OS == n.OS) && (!j.Shared || q.Shared[n.Name])
 }
 
 func (q *queue) poll(p Poll, now time.Time, key string) ([]Job, error) {
 	for session, old := range q.nodes {
-		if (old.Name == p.Name && session != p.Session) || (session == p.Session && (old.Key != key || old.Name != p.Name || old.Resources != p.Resources)) {
+		if (old.Name == p.Name && session != p.Session) || (session == p.Session && (old.Key != key || old.Name != p.Name)) {
 			return nil, bad("Имя устройства уже занято. После отключения подождите 30 секунд.")
 		}
 	}
@@ -511,6 +525,9 @@ func (q *queue) poll(p Poll, now time.Time, key string) ([]Job, error) {
 		free.CPU -= held.CPU
 		free.MiB -= held.MiB
 	}
+	// Disk: the offered budget minus what runs here, never more than is free now.
+	disk := p.DiskMiB - q.reservedDisk(p.Session)
+	measured := p.FreeDiskMiB
 	gpu := p.GPU != ""
 	assigned := []Job{}
 	take := func(j Job) {
@@ -523,6 +540,10 @@ func (q *queue) poll(p Poll, now time.Time, key string) ([]Job, error) {
 		q.leases[j.ID] = l
 		free.CPU -= j.CPU
 		free.MiB -= j.MiB
+		disk -= j.DiskMiB
+		if l.Started.Equal(now) {
+			measured -= j.DiskMiB // new work will fill the volume
+		}
 		if j.GPU {
 			gpu = false
 		}
@@ -592,7 +613,7 @@ func (q *queue) poll(p Poll, now time.Time, key string) ([]Job, error) {
 			best := -1
 			for _, i := range candidates {
 				j := q.Jobs[i]
-				if picked[i] || !j.Resources.fits(free) || j.GPU && !gpu {
+				if picked[i] || !j.Resources.fits(free) || j.GPU && !gpu || j.DiskMiB > 0 && (j.DiskMiB > disk || j.DiskMiB > measured) {
 					continue
 				}
 				if best >= 0 && !better(j, q.Jobs[best]) {
@@ -686,6 +707,12 @@ type nodeStatus struct {
 	Paused, GPUFree, InputStream bool
 	Code, Hosting                bool
 	Replicas                     int
+	DiskMiB, FreeDiskMiB         int
+	DiskHeld                     int
+	Capacity                     Resources
+	CapacityDiskMiB, ConfigRev   int
+	CanCode, CanHosting          bool
+	GPUName                      string
 }
 type summary struct {
 	Progress
@@ -698,7 +725,9 @@ func (q *queue) status() any {
 	list := []*nodeStatus{}
 	for session, p := range q.nodes {
 		n := &nodeStatus{Name: p.Name, OS: p.OS, GPU: p.GPU, Version: p.Version, Profiles: p.Profiles, Total: p.Resources, Free: p.Resources,
-			UsedCPU: p.UsedCPU, UsedMiB: p.UsedMiB, Seen: p.Seen.Unix(), Paused: q.Paused[p.Name], GPUFree: p.GPU != "", InputStream: p.InputStream, Code: p.Code, Hosting: p.Hosting}
+			UsedCPU: p.UsedCPU, UsedMiB: p.UsedMiB, Seen: p.Seen.Unix(), Paused: q.Paused[p.Name], GPUFree: p.GPU != "", InputStream: p.InputStream, Code: p.Code, Hosting: p.Hosting,
+			DiskMiB: p.DiskMiB, FreeDiskMiB: p.FreeDiskMiB, DiskHeld: q.reservedDisk(session),
+			Capacity: p.Capacity, CapacityDiskMiB: p.CapacityDiskMiB, ConfigRev: p.ConfigRev, CanCode: p.CanCode, CanHosting: p.CanHosting, GPUName: p.GPUName}
 		nodes[session] = n
 		list = append(list, n)
 	}
@@ -765,5 +794,12 @@ func (q *queue) status() any {
 		keys = append(keys, k)
 	}
 	sort.Strings(keys)
-	return map[string]any{"Nodes": list, "Jobs": jobs, "Keys": keys, "Version": version, "Now": time.Now().UnixMilli(), "Since": q.started.Unix(), "History": q.history, "Hosting": q.hostingView(nil)}
+	return map[string]any{"Nodes": list, "Jobs": jobs, "Keys": keys, "Version": version, "Now": time.Now().UnixMilli(), "Since": q.started.Unix(), "History": q.history, "Hosting": q.hostingView(nil),
+		"Agents": q.Agents, "MainDisk": mainDisk(q.file)}
+}
+
+// mainDisk reports free and total space where Main keeps its queue.
+func mainDisk(file string) map[string]int {
+	free, total := freeDiskMiB(filepath.Dir(file))
+	return map[string]int{"Free": free, "Total": total}
 }

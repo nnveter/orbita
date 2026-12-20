@@ -94,6 +94,10 @@ func (a *request) stageLines(q *queue, r io.Reader) error {
 	return nil
 }
 func (a *request) readSubmit(q *queue, r *http.Request) error {
+	// Large inputs are staged on Main's disk; refuse what cannot fit.
+	if free, _ := freeDiskMiB(filepath.Dir(q.file)); r.ContentLength > 0 && free > 0 && r.ContentLength>>20 > int64(free)-1024 {
+		return bad(fmt.Sprintf("На диске Main свободно %d МиБ, а данные займут %d МиБ. Освободите место или передайте данные иначе.", free, r.ContentLength>>20))
+	}
 	var mr *multipart.Reader
 	var raw io.Reader = r.Body
 	if strings.HasPrefix(r.Header.Get("Content-Type"), "multipart/form-data") {

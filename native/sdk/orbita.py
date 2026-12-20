@@ -115,10 +115,11 @@ class Cluster:
 
     def map(self, fn, values, *, cpu=4, memory_mib=1024, part_mib=256, target='',
             gpu=False, timeout=600, chunksize=2000, retries=2, priority=0, inflight=4,
-            command=''):
+            command='', disk_mib=0):
         """Pass a profile name, a Path to a WASI module, a Path to your own program
         (exe, script or zipped project with `command`), or an arithmetic Python function.
 
+        disk_mib reserves scratch disk space for every run on the device.
         Your own code runs only on agents started with -allow-code. Each value
         becomes one line of stdin for one run; the result is the list of outputs.
 
@@ -127,7 +128,7 @@ class Cluster:
         `retries` times, preferably on another device.
         """
         common = dict(CPU=cpu, MiB=memory_mib, PartMiB=part_mib, Target=target, GPU=gpu,
-                      Retries=retries, Priority=priority)
+                      Retries=retries, Priority=priority, DiskMiB=disk_mib)
         if not (1 <= chunksize <= 2400 and 128 <= part_mib <= memory_mib and cpu >= 1):
             raise ValueError("Check chunksize (1..2400), CPU and memory")
         if not (0 <= retries <= 10 and -10 <= priority <= 10 and 1 <= inflight <= 16):

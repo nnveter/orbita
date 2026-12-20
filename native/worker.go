@@ -55,8 +55,9 @@ func check(j Job, node Node, free Resources, seen map[string]bool) error {
 	return nil
 }
 
-func run(base, secret string, node Node, programs map[string]Program, wait time.Duration) {
-	log.Printf("%s: offering %d CPU / %d MiB to %s", node.Name, node.CPU, node.MiB, base)
+func run(a *agent) {
+	base, secret, wait := a.base, a.key, a.wait
+	log.Printf("%s: offering %d CPU / %d MiB / %d GiB disk to %s", a.node.Name, a.node.CPU, a.node.MiB, a.node.DiskMiB>>10, base)
 	active := map[string]computation{}
 	results := map[string]Result{}
 	// wake interrupts an idle long poll as soon as a task finishes.
@@ -74,7 +75,11 @@ func run(base, secret string, node Node, programs map[string]Program, wait time.
 			default:
 			}
 		}
+		// Settings changed in the panel apply here, between polls.
+		a.refresh()
+		node, programs := a.node, a.programs
 		node.UsedCPU, node.UsedMiB = usage()
+		node.FreeDiskMiB, _ = freeDiskMiB(workRoot)
 		ids := make([]string, 0, len(active))
 		for id := range active {
 			ids = append(ids, id)

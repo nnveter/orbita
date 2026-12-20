@@ -229,7 +229,7 @@ func TestGitHubProjectBuildPreviewRollbackAndDomains(t *testing.T) {
 	if err := projectCall(t, s.URL, "admin", projectRequest{Action: "settings", PublicURL: "https://cluster.test"}, &ok); err != nil {
 		t.Fatal(err)
 	}
-	builder := Node{Resources: Resources{2, 2048}, Name: "builder", OS: osName(), Session: "builderbuilder01", Code: true}
+	builder := Node{Resources: Resources{2, 2048}, Name: "builder", OS: osName(), Session: "builderbuilder01", Code: true, DiskMiB: 8192, FreeDiskMiB: 8192}
 	host := Node{Resources: Resources{2, 512}, Name: "host", OS: osName(), Session: "hosthosthosthost", Hosting: true}
 	defer close(keepOnline(t, s.URL, host))
 	hs, err := startHosting(s.URL, "worker", host, "", "")

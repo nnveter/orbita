@@ -128,7 +128,9 @@ func main() {
 	}
 	base := f.String("server", env("CLUSTER_SERVER", "http://127.0.0.1:8080"), "Main HTTPS origin")
 	var r Resources
-	cpuFlag, memFlag := &amount{v: 1}, &amount{v: 512}
+	cpuFlag, memFlag, diskFlag := &amount{v: 1}, &amount{v: 512}, &amount{max: true}
+	var diskMiB int
+	workFolder := ""
 	if cmd == "submit" {
 		f.IntVar(&r.CPU, "cpu", 1, "logical CPUs")
 		f.IntVar(&r.MiB, "memory-mib", 512, "memory budget in MiB")
@@ -136,6 +138,11 @@ func main() {
 	if cmd == "worker" {
 		f.Var(cpuFlag, "cpu", "logical CPUs to offer, or max for all of them")
 		f.Var(memFlag, "memory-mib", "memory to offer in MiB, or max for all but a small reserve")
+		f.Var(diskFlag, "disk-mib", "disk space in the work folder to offer in MiB, or max (default) for all free space but a reserve")
+		f.StringVar(&workFolder, "work-dir", "", "folder for runs, builds and the code cache (default: user cache folder)")
+	}
+	if cmd == "submit" {
+		f.IntVar(&diskMiB, "disk-mib", 0, "disk space each run or part needs, in MiB")
 	}
 	var name, target, profiles, profile, wasm, program, command, input, title string
 	var plan Plan
@@ -209,7 +216,17 @@ func main() {
 		if wait < 0 || wait > maxWait {
 			log.Fatal("wait must be between 0 and 20s")
 		}
-		n := Node{InputStream: true, Resources: r, Name: name, OS: runtime.GOOS, Session: rand.Text(), Version: version, Code: allowCode, Hosting: allowHosting}
+		if workFolder != "" {
+			if workRoot, err = filepath.Abs(workFolder); err != nil {
+				log.Fatal(err)
+			}
+		}
+		freeDisk, totalDisk := freeDiskMiB(workRoot)
+		capDisk := max(0, totalDisk-diskReserve(totalDisk))
+		disk := min(diskFlag.resolve(max(0, freeDisk-diskReserve(totalDisk))), capDisk)
+		log.Printf("work folder %s: %d GiB free, offering %d GiB", workRoot, freeDisk>>10, disk>>10)
+		n := Node{InputStream: true, Resources: r, Name: name, OS: runtime.GOOS, Session: rand.Text(), Version: version, Code: allowCode,
+			DiskMiB: disk, Capacity: cap, CapacityDiskMiB: capDisk, CanCode: allowCode, CanHosting: allowHosting}
 		if allowCode {
 			log.Print("uploaded programs are allowed on this device (-allow-code)")
 		}
@@ -217,18 +234,28 @@ func main() {
 		if err != nil {
 			log.Fatal(err)
 		}
+		n.GPUName = n.GPU
+		a := &agent{base: u.String(), key: secret, node: n, programs: programs, wait: wait, launch: r, launchDisk: disk,
+			profilesFile: profiles, hostListen: hostListen, hostPublic: hostPublic}
 		if allowHosting {
-			if _, err := startHosting(u.String(), secret, n, hostListen, hostPublic); err != nil {
+			if a.hoster, err = startHosting(u.String(), secret, n, hostListen, hostPublic); err != nil {
 				log.Fatal(err)
 			}
+			a.node.Hosting = true
 			log.Print("hosting of services is enabled on this device (-allow-hosting)")
 		}
-		run(u.String(), secret, n, programs, wait)
+		go func() {
+			for {
+				pruneCache(a.launchDisk)
+				time.Sleep(10 * time.Minute)
+			}
+		}()
+		run(a)
 		return
 	}
 	var payload any
 	if cmd == "submit" {
-		t := Task{Resources: r, Name: title, Steps: steps, Target: target, Kind: "pi", GPU: gpu, Timeout: timeout, Retries: retries, Priority: priority}
+		t := Task{Resources: r, Name: title, Steps: steps, Target: target, Kind: "pi", GPU: gpu, Timeout: timeout, Retries: retries, Priority: priority, DiskMiB: diskMiB}
 		var data []byte
 		if profile != "" {
 			t.Kind = "local"

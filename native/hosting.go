@@ -78,6 +78,8 @@ type Service struct {
 	Preview    bool   `json:",omitempty"`
 	// OS pins built apps to the system they were built for.
 	OS string `json:",omitempty"`
+	// DiskMiB is disk space each copy needs (data, uploads, caches).
+	DiskMiB int `json:",omitempty"`
 }
 
 const sleepAfter = 15 * time.Minute
@@ -206,6 +208,33 @@ func (q *queue) reserved(session string) Resources {
 	return r
 }
 
+// reservedDisk sums disk held on a device by running tasks and service copies.
+func (q *queue) reservedDisk(session string) int {
+	n := 0
+	for _, j := range q.Jobs {
+		if l, ok := q.leases[j.ID]; ok && l.Owner == session && j.State == "pending" {
+			n += j.DiskMiB
+		}
+	}
+	for _, r := range q.replicas {
+		if r.Session == session {
+			if s := q.service(r.Service); s != nil {
+				n += s.DiskMiB
+			}
+		}
+	}
+	return n
+}
+
+// diskFits tells whether a service copy's disk fits on a device.
+func (q *queue) diskFits(s *Service, session string, extra int) bool {
+	if s.DiskMiB == 0 {
+		return true
+	}
+	p := q.nodes[session]
+	return s.DiskMiB <= p.DiskMiB-q.reservedDisk(session)+extra && s.DiskMiB <= p.FreeDiskMiB+extra
+}
+
 // free is what a device can still give: offered minus tasks minus services.
 func (q *queue) free(session string) Resources {
 	p := q.nodes[session]
@@ -257,7 +286,7 @@ func (q *queue) bestHost(s *Service, taken []*replica, now time.Time, skip strin
 			continue
 		}
 		free := q.free(session)
-		if !s.Resources.fits(free) {
+		if !s.Resources.fits(free) || !q.diskFits(s, session, 0) {
 			continue
 		}
 		score := q.routeCost(session) + float64(free.MiB-s.MiB)/32
@@ -442,7 +471,7 @@ func (q *queue) makeRoom(s *Service, live map[string][]*replica, now time.Time) 
 		if !q.hostAllowed(s, p) || q.avoid[s.ID+"/"+p.Name].After(now) || slices.ContainsFunc(live[s.ID], func(r *replica) bool { return r.Session == session }) {
 			continue
 		}
-		if s.CPU > p.CPU || s.MiB > p.MiB {
+		if s.CPU > p.CPU || s.MiB > p.MiB || s.DiskMiB > p.DiskMiB {
 			continue
 		}
 		free := q.free(session)
@@ -454,8 +483,9 @@ func (q *queue) makeRoom(s *Service, live map[string][]*replica, now time.Time) 
 		}
 		sort.Slice(cand, func(i, j int) bool { return q.service(cand[i].Service).MiB > q.service(cand[j].Service).MiB })
 		opt := option{session: session}
+		freedDisk := 0
 		for _, r := range cand {
-			if s.Resources.fits(free) {
+			if s.Resources.fits(free) && q.diskFits(s, session, freedDisk) {
 				break
 			}
 			o := q.service(r.Service)
@@ -473,8 +503,9 @@ func (q *queue) makeRoom(s *Service, live map[string][]*replica, now time.Time) 
 			}
 			free.CPU += o.CPU
 			free.MiB += o.MiB
+			freedDisk += o.DiskMiB
 		}
-		if !s.Resources.fits(free) {
+		if !s.Resources.fits(free) || !q.diskFits(s, session, freedDisk) {
 			continue
 		}
 		if best == nil || len(opt.move) < len(best.move) || len(opt.move) == len(best.move) && len(opt.evict) < len(best.evict) {
@@ -920,6 +951,7 @@ type serviceRequest struct {
 	Env                                           map[string]string
 	Resources
 	Replicas int
+	DiskMiB  int
 	Binary   []byte
 }
 
@@ -987,7 +1019,10 @@ func (q *queue) changeService(who role, a serviceRequest, now time.Time) (any, e
 		if a.Replicas < 1 || a.Replicas > maxReplicas || a.CPU < 0 || a.CPU > 64 || a.MiB < 64 || a.MiB > 1<<20 {
 			return nil, bad("Реплик от 1 до 16, CPU от 0 до 64, памяти от 64 МиБ")
 		}
-		s.Resources, s.Replicas = a.Resources, a.Replicas
+		if a.DiskMiB < 0 || a.DiskMiB > 1<<30 {
+			return nil, bad("Диск на копию не может быть отрицательным")
+		}
+		s.Resources, s.Replicas, s.DiskMiB = a.Resources, a.Replicas, a.DiskMiB
 		if len(a.Binary) > 0 {
 			if len(a.Binary) > maxCode {
 				return nil, bad("Архив больше 32 МиБ")
@@ -1252,7 +1287,7 @@ func (q *queue) whyWaiting(s *Service) string {
 			continue
 		}
 		allowed++
-		if s.Resources.fits(q.free(session)) {
+		if s.Resources.fits(q.free(session)) && q.diskFits(s, session, 0) {
 			room++
 		}
 	}
@@ -1263,6 +1298,8 @@ func (q *queue) whyWaiting(s *Service) string {
 		return "Ни одно устройство не открыто для сервисов пользователей. Включите это на вкладке «Хостинг»."
 	case allowed == 0:
 		return "Все устройства с хостингом на паузе."
+	case room == 0 && s.DiskMiB > 0:
+		return "Не хватает свободных CPU, памяти или места на диске на устройствах с хостингом."
 	case room == 0:
 		return "Не хватает свободных CPU или памяти на устройствах с хостингом."
 	}

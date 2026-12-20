@@ -25,6 +25,7 @@ type bad string
 func (e bad) Error() string { return string(e) }
 
 type request struct {
+	Agent *AgentSettings `json:",omitempty"`
 	Plan
 	Task
 	ID, Action string
@@ -109,6 +110,35 @@ func (q *queue) action(a request, now time.Time) (any, error) {
 		return q.readAudit(300), nil
 	case "purge":
 		return q.purge()
+	case "configure", "configure-reset", "reload-profiles":
+		if !safeName.MatchString(a.Name) {
+			return nil, bad("Некорректное имя устройства")
+		}
+		db.Agents = maps.Clone(q.Agents)
+		if db.Agents == nil {
+			db.Agents = map[string]AgentSettings{}
+		}
+		old := db.Agents[a.Name]
+		next := AgentSettings{Rev: old.Rev + 1, Updated: now.Unix(), Profiles: old.Profiles}
+		switch a.Action {
+		case "configure":
+			s := a.Agent
+			if s == nil || s.CPU < 0 || s.CPU > 4096 || s.MiB != 0 && (s.MiB < 128 || s.MiB > 1<<30) || s.DiskMiB < 0 || s.DiskMiB > 1<<30 {
+				return nil, bad("CPU от 1, памяти от 128 МиБ, диск не отрицательный")
+			}
+			for _, v := range []string{s.Code, s.Hosting, s.GPU} {
+				if v != "" && v != "on" && v != "off" {
+					return nil, bad("Переключатели: on, off или пусто")
+				}
+			}
+			next.CPU, next.MiB, next.DiskMiB, next.Code, next.Hosting, next.GPU = s.CPU, s.MiB, s.DiskMiB, s.Code, s.Hosting, s.GPU
+		case "reload-profiles":
+			next = old
+			next.Rev, next.Updated = old.Rev+1, now.Unix()
+			next.Profiles++
+		}
+		db.Agents[a.Name] = next
+		return next, q.save(db)
 	case "pause", "resume", "issue", "revoke":
 		if !safeName.MatchString(a.Name) {
 			return nil, bad("Имя устройства должно содержать от 1 до 64 букв, цифр, точек, дефисов или подчёркиваний")
@@ -337,7 +367,7 @@ func (q *queue) api(admin, worker string) http.Handler {
 			w.Write(b)
 			return
 		}
-		isWorker := path == "/poll" || path == "/module" || path == "/input"
+		isWorker := path == "/poll" || path == "/module" || path == "/input" || path == "/config"
 		key, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 		if !ok || r.Method != "POST" || len(key) > 256 || (!isWorker && subtle.ConstantTimeCompare([]byte(key), []byte(admin)) != 1) {
 			if !isWorker {
@@ -432,6 +462,11 @@ func (q *queue) api(admin, worker string) http.Handler {
 				}
 			}
 			switch path {
+			case "/config":
+				out := q.Agents[p.Name]
+				q.Unlock()
+				writeReply(w, out, nil)
+				return
 			case "/input":
 				q.serveInput(w, r, p, h)
 				return

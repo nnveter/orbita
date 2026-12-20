@@ -19,6 +19,9 @@ const audits = {
 };
 const nf = (n, d = 1) => Number(n || 0).toLocaleString('ru-RU', { maximumFractionDigits: d });
 const mib = (m) => (m >= 1024 ? nf(m / 1024) + ' ГиБ' : nf(m, 0) + ' МиБ');
+const gib = (m) => (m >= 1 << 20 ? nf(m / (1 << 20)) + ' ТиБ' : m >= 1024 ? nf(m / 1024, 0) + ' ГиБ' : nf(m, 0) + ' МиБ');
+// Disk the scheduler can still hand out: budget minus held, never above what is free.
+const diskFree = (n) => Math.max(0, Math.min((n.DiskMiB || 0) - (n.DiskHeld || 0), n.FreeDiskMiB || 0));
 const plural = (n, one, few, many) => {
   const a = Math.abs(n) % 100,
     b = a % 10;
@@ -445,7 +448,7 @@ function lanes(ns) {
       (n) => `<div class="lane" data-node="${esc(n.Name)}" role="button" tabindex="0" data-focus="lane-${esc(n.Name)}" aria-label="${esc(n.Name)}">
   <div class="who" title="${esc(n.Name)}"><b><i class="dot ${nodeState(n)}"></i><span>${esc(n.Name)}</span></b><small>${esc(osName(n.OS))}, ${nodeLabel(n).toLowerCase()}</small></div>
   ${meters(n)}
-  <div class="nums"><b>${nf(n.UsedCPU)} / ${n.Total.CPU} CPU</b><span>${mib(n.UsedMiB)} / ${mib(n.Total.MiB)}</span></div>
+  <div class="nums"><b>${nf(n.UsedCPU)} / ${n.Total.CPU} CPU</b><span>${mib(n.UsedMiB)} / ${mib(n.Total.MiB)}</span>${n.DiskMiB ? `<span title="Свободно для задач на диске">диск ${gib(diskFree(n))}</span>` : ''}</div>
 </div>`,
     )
     .join('');
@@ -537,6 +540,11 @@ function attention() {
     const w = why(groupNeed(j));
     if (w.blocked) add('warn', 'Не запустится: ' + jobName(j), w.text, `data-open="${j.ID}"`, 'Открыть');
   }
+  const md = data.MainDisk;
+  if (md?.Total && md.Free < Math.max(5120, md.Total / 20))
+    add('bad', 'На Main заканчивается место', `Свободно ${gib(md.Free)} из ${gib(md.Total)}. Удалите старые задачи и результаты, иначе Main не примет новые данные.`, 'data-go="jobs"', 'Задачи');
+  for (const n of data.Nodes.filter((n) => n.DiskMiB && n.FreeDiskMiB < Math.max(2048, n.DiskMiB / 20)))
+    add('warn', `На ${n.Name} мало места`, `Свободно ${gib(n.FreeDiskMiB)}. Задачи с запросом диска туда не пойдут.`, `data-agent-settings="${esc(n.Name)}"`, 'Настройки');
   for (const n of data.Nodes.filter((n) => n.Paused))
     add('warn', `${n.Name} на паузе`, 'Новые задачи на это устройство не выдаются.', `data-do="resume" data-name="${esc(n.Name)}"`, 'Возобновить');
   for (const n of data.Nodes.filter((n) => n.Version !== data.Version))
@@ -643,7 +651,7 @@ function rows(list, full) {
 <td><div class="task"><span class="kind${running ? ' tint' : ''}" ${running ? `style="--h:${hue(j.ID)};color:#fff"` : ''}>${icon(kindIcon(j), 16)}</span><div><b>${esc(jobName(j))}</b><small>${esc(j.Profile || kinds[j.Kind] || '')}${j.Plan ? ', ' + count(j.Plan.Parts, 'часть', 'части', 'частей') : ''}</small></div></div></td>
 <td>${stateCell(j)}</td>
 <td data-label="Устройство:">${where(j)}</td>
-<td data-label="Ресурсы:">${j.CPU} CPU, ${mib(j.MiB)}${j.GPU ? ', GPU' : ''}</td>
+<td data-label="Ресурсы:">${j.CPU} CPU, ${mib(j.MiB)}${j.GPU ? ', GPU' : ''}${j.DiskMiB ? ', диск ' + gib(j.DiskMiB) : ''}</td>
 ${full ? `<td data-label="Приоритет:">${prio(j.Priority || 0)}</td><td data-label="Создана:" title="${stamp(j.Created)}">${ago(j.Created)}</td>` : ''}
 <td data-label="Время:">${elapsed(j)}</td></tr>`;
     })
@@ -681,6 +689,7 @@ function renderNodes() {
     <span>CPU <b>${nf(n.UsedCPU)} / ${n.Total.CPU}</b></span>
     <span>Память <b>${mib(n.UsedMiB)} / ${mib(n.Total.MiB)}</b></span>
     <span>Свободно <b>${n.Paused ? 0 : n.Free.CPU} CPU, ${mib(n.Paused ? 0 : n.Free.MiB)}</b></span>
+    <span>Диск <b>${n.DiskMiB ? gib(diskFree(n)) + ' из ' + gib(n.DiskMiB) : 'не сообщается'}</b></span>
     <span>GPU <b>${esc(n.GPU) || 'нет'}</b>${n.GPU && !n.GPUFree ? ' занята' : ''}</span>
     <span>Профили <b>${esc((n.Profiles || []).join(', ')) || 'нет'}</b></span>
     <span>Свой код <b>${n.Code ? 'разрешён' : 'запрещён'}</b></span>
@@ -688,6 +697,7 @@ function renderNodes() {
   </div></div>
   <div class="ops">
     <button data-do="${n.Paused ? 'resume' : 'pause'}" data-name="${esc(n.Name)}" data-focus="p-${esc(n.Name)}" title="${n.Paused ? 'Снова выдавать задачи этому устройству' : 'Не выдавать новые задачи, текущие доработают'}">${icon(n.Paused ? 'play' : 'pause', 16)}${n.Paused ? 'Возобновить' : 'Пауза'}</button>
+    <button class="ghost" data-agent-settings="${esc(n.Name)}">Настройки</button>
     <button class="ghost" data-node="${esc(n.Name)}">Подробнее</button>
   </div>
 </div>`,
@@ -744,6 +754,9 @@ function why(j) {
   if (j.Kind === 'program') c = c.filter((n) => n.Code);
   if (j.GPU && !c.some((n) => n.GPU)) return r('Нет устройства с видеокартой.', 'Нет видеокарты', true);
   if (j.GPU && !c.some((n) => n.GPUFree)) return r('Видеокарта занята другой задачей.', 'Видеокарта занята');
+  if (j.DiskMiB && !c.some((n) => (n.DiskMiB || 0) >= j.DiskMiB))
+    return r(`Ни одно устройство не отдаёт ${gib(j.DiskMiB)} диска. Увеличьте диск в настройках устройства или уменьшите запрос.`, `Нужно ${gib(j.DiskMiB)} диска`, true);
+  if (j.DiskMiB && !c.some((n) => diskFree(n) >= j.DiskMiB)) return r('Подходящие устройства сейчас без свободного места на диске.', 'Ждёт места на диске');
   if (!c.some((n) => n.Total.CPU >= j.CPU && n.Total.MiB >= j.MiB))
     return r('Задача больше любого устройства. Уменьшите лимиты или выберите распределённый режим.', 'Больше любого устройства', true);
   if (!c.some((n) => n.Free.CPU >= j.CPU && n.Free.MiB >= j.MiB))
@@ -844,6 +857,8 @@ ${meters(n)}
 <dl class="facts" style="margin-top:20px">
 <dt>Процессор</dt><dd>нагрузка ${nf(n.UsedCPU)} из ${n.Total.CPU} CPU, свободно ${n.Free.CPU}</dd>
 <dt>Память</dt><dd>${mib(n.UsedMiB)} из ${mib(n.Total.MiB)}, свободно ${mib(n.Free.MiB)}</dd>
+<dt>Диск</dt><dd>${n.DiskMiB ? `для задач ${gib(n.DiskMiB)}, занято ${gib(n.DiskHeld || 0)}, свободно на томе ${gib(n.FreeDiskMiB || 0)}` : 'агент не сообщает, обновите его'}</dd>
+<dt>Настройки</dt><dd>${settingsState(n)}</dd>
 <dt>Видеокарта</dt><dd>${esc(n.GPU) || 'нет'}${n.GPU && !n.GPUFree ? ', занята' : ''}</dd>
 <dt>Профили</dt><dd>${esc((n.Profiles || []).join(', ')) || 'нет'}</dd>
 <dt>Свой код</dt><dd>${n.Code ? 'разрешён' : 'запрещён, агент запущен без -allow-code'}</dd>
@@ -851,13 +866,68 @@ ${meters(n)}
 <dt>Последний ответ</dt><dd>${ago(n.Seen)}</dd>
 </dl>
 <h3>Выполняется</h3>${tasks ? `<div class="byWorker">${tasks}</div>` : '<p class="muted">Ничего</p>'}
-<div class="actions"><button data-history="${esc(n.Name)}">${icon('tasks', 16)}Задачи устройства</button><button data-do="${n.Paused ? 'resume' : 'pause'}" data-name="${esc(n.Name)}">${icon(n.Paused ? 'play' : 'pause', 16)}${n.Paused ? 'Возобновить' : 'Пауза'}</button><button class="primary" data-create="${esc(n.Name)}">${icon('plus', 16)}Задача на этом устройстве</button></div>`;
+<div class="actions"><button data-agent-settings="${esc(n.Name)}">${icon('settings', 16)}Настройки</button><button data-history="${esc(n.Name)}">${icon('tasks', 16)}Задачи устройства</button><button data-do="${n.Paused ? 'resume' : 'pause'}" data-name="${esc(n.Name)}">${icon(n.Paused ? 'play' : 'pause', 16)}${n.Paused ? 'Возобновить' : 'Пауза'}</button><button class="primary" data-create="${esc(n.Name)}">${icon('plus', 16)}Задача на этом устройстве</button></div>`;
   if (keep) {
     put($('sheetBody'), html);
     return;
   }
   $('sheetBody')._html = html;
   sheet(n.Name, html, { type: 'node', id: name });
+}
+
+/* Device settings changed live from the panel */
+function settingsState(n) {
+  const s = data.Agents?.[n.Name];
+  if (!s || !s.Rev) return 'как при запуске';
+  return n.ConfigRev === s.Rev ? 'изменены в панели, применены' : 'применяются…';
+}
+function agentSettings(name) {
+  const n = data.Nodes.find((x) => x.Name === name);
+  if (!n) return toast('Устройство не в сети, настройки применятся при подключении');
+  const s = data.Agents?.[name] || {};
+  const cap = n.Capacity || n.Total;
+  const sw = (id, label, can, cur, why) => `<label>${label}<select id="${id}" ${can ? '' : 'disabled'} style="width:100%">
+<option value="">Как при запуске</option><option value="on" ${cur === 'on' ? 'selected' : ''}>Включено</option><option value="off" ${cur === 'off' ? 'selected' : ''}>Выключено</option></select>${can ? '' : `<small class="muted">${why}</small>`}</label>`;
+  modal(
+    'Настройки ' + name,
+    `<form id="agentForm" class="grid">
+<p class="hint" style="margin:0">Изменения применяются без перезапуска агента за несколько секунд. Выполняющиеся задачи доработают с прежними ресурсами. Пустое поле — как при запуске.</p>
+<div class="cols"><label>CPU, до ${cap.CPU}<input id="aCPU" type="number" min="1" max="${cap.CPU}" value="${s.CPU || ''}" placeholder="${n.Total.CPU}"></label>
+<label>Память, МиБ, до ${cap.MiB}<input id="aMiB" type="number" min="128" max="${cap.MiB}" value="${s.MiB || ''}" placeholder="${n.Total.MiB}"></label>
+<label>Диск, ГиБ${n.CapacityDiskMiB ? ', до ' + Math.floor(n.CapacityDiskMiB / 1024) : ''}<input id="aDisk" type="number" min="0" step="1" ${n.CapacityDiskMiB ? `max="${Math.floor(n.CapacityDiskMiB / 1024)}"` : 'disabled'} value="${s.DiskMiB ? Math.round(s.DiskMiB / 1024) : ''}" placeholder="${Math.round((n.DiskMiB || 0) / 1024)}"></label></div>
+<div class="cols">${sw('aCode', 'Свой код', n.CanCode, s.Code, 'агент запущен без -allow-code')}${sw('aHosting', 'Хостинг', n.CanHosting, s.Hosting, 'агент запущен без -allow-hosting')}${sw('aGPU', 'Видеокарта', !!n.GPUName, s.GPU, 'видеокарта не включена при запуске')}</div>
+<p class="hint">Включить код или хостинг можно только в пределах того, что владелец устройства разрешил при запуске. Выключенный хостинг переносит копии сервисов на другие устройства.</p>
+<div class="actions"><button type="button" data-agent-action="reload-profiles">${icon('repeat', 16)}Перечитать профили</button><button type="button" data-agent-action="configure-reset">Как при запуске</button><button class="primary">Применить</button></div></form>`,
+  );
+  const f = $('agentForm');
+  const send = async (action, agent) => {
+    await act(action, { Name: name, Agent: agent });
+    toast({ configure: 'Настройки отправлены устройству', 'configure-reset': 'Вернутся настройки запуска', 'reload-profiles': 'Устройство перечитает профили' }[action]);
+    closeLayer($('modal'));
+  };
+  f.onsubmit = async (e) => {
+    e.preventDefault();
+    try {
+      await send('configure', {
+        CPU: +$('aCPU').value || 0,
+        MiB: +$('aMiB').value || 0,
+        DiskMiB: Math.round((+$('aDisk').value || 0) * 1024),
+        Code: $('aCode').value,
+        Hosting: $('aHosting').value,
+        GPU: $('aGPU').value,
+      });
+    } catch (err) {
+      fail(err);
+    }
+  };
+  for (const b of f.querySelectorAll('[data-agent-action]'))
+    b.onclick = async () => {
+      try {
+        await send(b.dataset.agentAction);
+      } catch (err) {
+        fail(err);
+      }
+    };
 }
 
 /* New task */
@@ -898,7 +968,7 @@ function createJob(target = '') {
 <div id="groupFields" hidden class="cols"><label>Памяти на часть, МиБ<input id="fPart" type="number" min="128" value="256"></label><label id="partsRow">Число частей<input id="fParts" type="number" min="2" max="512" placeholder="Авто"></label><label id="mergeRow">Объединение<select id="fMerge" style="width:100%"><option value="json">Массив JSON</option><option value="lines">По строкам</option><option value="sum">Сумма чисел</option></select></label></div>
 <div class="cols"><label><span id="cpuLbl">CPU</span><input id="fCPU" type="number" min="1" max="4096" value="1" required></label><label><span id="memLbl">Память, МиБ</span><input id="fMem" type="number" min="128" value="512" required></label><label><span id="toLbl">Тайм-аут, с</span><input id="fTimeout" type="number" min="1" max="86400" value="300" required></label></div>
 <label>Устройство<select id="fTarget" style="width:100%"><option value="">Любое подходящее</option>${data.Nodes.map((n) => `<option value="${esc(n.Name)}">${esc(n.Name)}, свободно ${n.Free.CPU} CPU и ${mib(n.Free.MiB)}${n.Paused ? ', пауза' : ''}</option>`).join('')}</select></label>
-<details class="more"><summary>Повторы и приоритет</summary><div class="cols"><label>Повторов при ошибке<input id="fRetries" type="number" min="0" max="10" value="0"></label><label>Приоритет, от −10 до 10<input id="fPriority" type="number" min="-10" max="10" value="0"></label></div><p class="hint">Повтор запускается на другом устройстве, если оно есть. Задачи с большим приоритетом получают ресурсы первыми.</p></details>
+<details class="more"><summary>Диск, повторы и приоритет</summary><div class="cols"><label>Диск на запуск или часть, ГиБ<input id="fDisk" type="number" min="0" step="0.5" value="0"></label><label>Повторов при ошибке<input id="fRetries" type="number" min="0" max="10" value="0"></label><label>Приоритет, от −10 до 10<input id="fPriority" type="number" min="-10" max="10" value="0"></label></div><p class="hint">Диск — место для данных одного запуска. Main отправит задачу только на устройство, где оно есть. Для распределённой задачи место нужно каждой части.</p><p class="hint">Повтор запускается на другом устройстве, если оно есть. Задачи с большим приоритетом получают ресурсы первыми.</p></details>
 <p id="fFit" class="fit" role="status"></p>
 <div class="actions"><button type="button" class="close-form">Отмена</button><button class="primary">Поставить в очередь</button></div>
 </form>`,
@@ -967,9 +1037,15 @@ function createJob(target = '') {
     fit();
   }
   function fit() {
-    const t = { Kind: kind(), CPU: +$('fCPU').value, MiB: +$('fMem').value, Profile: $('fProfile').value.trim(), GPU: !$('gpuRow').hidden && $('fGPU').checked, Target: $('fTarget').value };
+    const t = { Kind: kind(), CPU: +$('fCPU').value, MiB: +$('fMem').value, Profile: $('fProfile').value.trim(), GPU: !$('gpuRow').hidden && $('fGPU').checked, Target: $('fTarget').value, DiskMiB: Math.round((+$('fDisk').value || 0) * 1024) };
     const nodes = data.Nodes.filter(
-      (n) => !n.Paused && (!t.Target || n.Name === t.Target) && (!t.GPU || n.GPUFree) && (t.Kind !== 'local' || n.Profiles?.includes(t.Profile)) && (t.Kind !== 'program' || n.Code),
+      (n) =>
+        !n.Paused &&
+        (!t.Target || n.Name === t.Target) &&
+        (!t.GPU || n.GPUFree) &&
+        (t.Kind !== 'local' || n.Profiles?.includes(t.Profile)) &&
+        (t.Kind !== 'program' || n.Code) &&
+        (!t.DiskMiB || diskFree(n) >= t.DiskMiB),
     );
     const g = !$('groupFields').hidden;
     const per = +$('fPart').value || 256;
@@ -1011,6 +1087,7 @@ function createJob(target = '') {
         Name: $('fName').value.trim(),
         Steps: +$('fSteps').value || 0,
         Retries: +$('fRetries').value || 0,
+        DiskMiB: Math.round((+$('fDisk').value || 0) * 1024),
         Priority: +$('fPriority').value || 0,
         PartMiB: g ? +$('fPart').value : 0,
         Parts: g && k === 'pi' ? +$('fParts').value || 0 : 0,
@@ -1071,6 +1148,8 @@ function pair() {
 <label class="check"><input type="checkbox" id="pMax" checked>Отдать кластеру все ресурсы устройства</label>
 <div class="cols" id="pLimits" hidden><label>CPU<input id="pCPU" type="number" value="2" min="1" max="4096"></label><label>Память, МиБ<input id="pMem" type="number" value="2048" min="128"></label></div>
 <p class="hint" id="pMaxHint">Агент возьмёт все процессоры и почти всю память, оставив системе до 2 ГиБ.</p>
+<label>Папка для данных и кэша<input id="pWork" placeholder="Необязательно, например D:\\orbita или /data/orbita" autocomplete="off" spellcheck="false"></label>
+<p class="hint">Агент кладёт туда временные файлы задач, сборки и кэш кода и отдаёт кластеру свободное место этого диска. Выберите большой диск, если задачи работают с большими данными.</p>
 <label class="check"><input type="checkbox" id="pGPU">Есть видеокарта NVIDIA, разрешить задачи с GPU</label>
 <label class="check"><input type="checkbox" id="pCode">Разрешить загружаемый код (exe, скрипты, проекты)</label>
 <label class="check"><input type="checkbox" id="pHost">Разрешить хостинг сайтов и приложений</label>
@@ -1103,6 +1182,7 @@ function pair() {
         gpu: $('pGPU').checked,
         code: $('pCode').checked,
         host: $('pHost').checked,
+        work: $('pWork').value.trim(),
         port: $('pHost').checked ? +$('pPort').value || 0 : 0,
       };
       const res = await act('issue', { Name: o.name });
@@ -1119,7 +1199,7 @@ function pairingCommands(o, key) {
   const local = location.protocol === 'http:';
   const base = local ? 'http://127.0.0.1:' + location.port : location.origin;
   const res = o.max ? '-cpu max -memory-mib max' : `-cpu ${o.cpu} -memory-mib ${o.mem}`;
-  const extra = (o.gpu ? ' -gpu' : '') + (o.code ? ' -allow-code' : '') + (o.host ? ' -allow-hosting' : '') + (o.port ? ` -host-listen :${o.port}` : '');
+  const extra = (o.gpu ? ' -gpu' : '') + (o.code ? ' -allow-code' : '') + (o.host ? ' -allow-hosting' : '') + (o.port ? ` -host-listen :${o.port}` : '') + (o.work ? ` -work-dir "${o.work.replace(/"/g, '')}"` : '');
   const args = (server) => `worker -server ${server} -name ${o.name} ${res}${extra}`;
   const ps = (s) => s.replace(/'/g, "''");
   const win = {
@@ -1273,6 +1353,7 @@ document.addEventListener('click', async (e) => {
       return await openJob(d.open);
     }
     if (d.go) return go(d.go);
+    if (d.agentSettings) return agentSettings(d.agentSettings);
     if (d.job && b.tagName === 'TR') return await openJob(d.job);
     if (d.node && !d.do) return openNode(d.node);
     if (d.status !== undefined) {

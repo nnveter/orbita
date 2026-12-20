@@ -28,7 +28,7 @@ func runBuild(ctx context.Context, m *cachedModule, j Job, out io.Writer, base, 
 	defer func() {
 		out.Write([]byte(log.String()))
 	}()
-	work, err := os.MkdirTemp("", "orbita-build-*")
+	work, err := os.MkdirTemp(workDir("tmp"), "build-*")
 	if err != nil {
 		return err
 	}
@@ -42,11 +42,7 @@ func runBuild(ctx context.Context, m *cachedModule, j Job, out io.Writer, base, 
 		return err
 	}
 	dir := filepath.Join(src, filepath.FromSlash(j.Root))
-	cache, err := os.UserCacheDir()
-	if err != nil || cache == "" {
-		cache = filepath.Join(work, "cache")
-	}
-	cache = filepath.Join(cache, "orbita", "build-cache")
+	cache := workDir("build-cache")
 	home := filepath.Join(work, "home")
 	os.MkdirAll(home, 0o755)
 	env := []string{"PATH=" + os.Getenv("PATH"), "HOME=" + home, "USERPROFILE=" + home, "TMP=" + work, "TEMP=" + work, "TMPDIR=" + work,

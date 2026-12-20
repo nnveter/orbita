@@ -384,7 +384,7 @@ function settingsFields(v) {
 <label class="check"><input type="checkbox" id="sSleep" ${v.Sleep ? 'checked' : ''}>Засыпать без посетителей через 15 минут, первый запрос разбудит</label>
 <label>Переменные окружения<textarea id="sEnv" rows="3" placeholder="DATABASE_URL=postgres://...&#10;API_KEY=...">${esc(env)}</textarea></label>
 <details class="more"><summary>Дополнительно</summary><div class="grid">
-<div class="cols"><label>Гарантированных CPU<input id="sCPU" type="number" min="0" max="64" value="${v.CPU || 0}"></label><label>Памяти для сборки, МиБ<input id="sBuildMiB" type="number" min="256" value="${v.BuildMiB || 1536}"></label></div>
+<div class="cols"><label>Гарантированных CPU<input id="sCPU" type="number" min="0" max="64" value="${v.CPU || 0}"></label><label>Диск на копию, ГиБ<input id="sDisk" type="number" min="0" step="0.5" value="${(v.DiskMiB || 0) / 1024}"></label><label>Памяти для сборки, МиБ<input id="sBuildMiB" type="number" min="256" value="${v.BuildMiB || 1536}"></label></div>
 <div class="cols"><label>Путь проверки здоровья<input id="sHealth" value="${esc(v.Health || '/')}"></label><label>ОС устройств<select id="sOS" style="width:100%"><option value="">Любая</option><option value="linux" ${v.OS === 'linux' ? 'selected' : ''}>Linux</option><option value="windows" ${v.OS === 'windows' ? 'selected' : ''}>Windows</option></select></label></div>
 <p class="hint">Приложение получает порт в переменной PORT и путь в BASE_PATH. Собранное приложение работает на устройствах той же ОС, где шла сборка.</p>
 </div></details>`;
@@ -422,6 +422,7 @@ function readSettings() {
     Health: $('sHealth').value.trim() || '/',
     OS: $('sOS').value,
     BuildMiB: +$('sBuildMiB').value || 1536,
+    DiskMiB: Math.round((+$('sDisk').value || 0) * 1024),
   };
 }
 

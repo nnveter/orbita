@@ -20,12 +20,19 @@ func capacity() (Resources, error) {
 	return Resources{runtime.NumCPU(), int(status.TotalPhys >> 20)}, nil
 }
 
+// limit puts the agent and its programs into a job object, or updates the
+// limits of that job when settings change in the panel.
 func limit(r Resources) error {
-	job, err := windows.CreateJobObject(nil, nil)
-	if err != nil {
-		return err
+	job := workerJob
+	fresh := job == 0
+	if fresh {
+		var err error
+		if job, err = windows.CreateJobObject(nil, nil); err != nil {
+			return err
+		}
+		workerJob = job
 	}
-	workerJob = job
+	var err error
 	var info windows.JOBOBJECT_EXTENDED_LIMIT_INFORMATION
 	info.BasicLimitInformation.LimitFlags = windows.JOB_OBJECT_LIMIT_JOB_MEMORY | windows.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
 	info.JobMemoryLimit = uintptr(r.MiB) << 20
@@ -38,6 +45,9 @@ func limit(r Resources) error {
 	_, err = windows.SetInformationJobObject(job, windows.JobObjectCpuRateControlInformation, uintptr(unsafe.Pointer(&rate)), uint32(unsafe.Sizeof(rate)))
 	if err != nil {
 		return err
+	}
+	if !fresh {
+		return nil
 	}
 	return windows.AssignProcessToJobObject(job, windows.CurrentProcess())
 }

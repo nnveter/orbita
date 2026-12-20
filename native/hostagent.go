@@ -268,6 +268,9 @@ func (h *hoster) apply(specs []replicaSpec) {
 
 // halt stops a replica. Called with h.mu held.
 func (h *hoster) halt(r *hosted) {
+	if r.dir != "" {
+		active.Delete(codeRoot(r.dir))
+	}
 	r.halted = true
 	r.alive = false
 	if r.stop != nil {
@@ -347,6 +350,7 @@ func (h *hoster) launch(r *hosted) {
 		return
 	}
 	r.dir, r.port, r.stop, r.alive, r.err = dir, port, stop, true, ""
+	active.Store(codeRoot(dir), true)
 	h.mu.Unlock()
 	h.poke()
 	go func() { h.fail(r, gen, <-done) }()
@@ -358,19 +362,16 @@ func (h *hoster) prepare(s replicaSpec) (string, error) {
 	if !relPath(s.Dir) {
 		return "", errors.New("unsafe folder in deployment")
 	}
-	base, err := os.UserCacheDir()
-	if err != nil || base == "" {
-		base = os.TempDir()
-	}
 	name := s.Module
 	if s.Strip {
 		name += "-s"
 	}
-	dir := filepath.Join(base, "orbita", "code", name)
+	dir := filepath.Join(workDir("code"), name)
 	target := filepath.Join(dir, filepath.FromSlash(s.Dir))
 	unpackMu.Lock()
 	defer unpackMu.Unlock()
 	if _, err := os.Stat(filepath.Join(dir, ".ready")); err == nil {
+		touch(dir)
 		return target, nil
 	}
 	if err := os.MkdirAll(filepath.Dir(dir), 0o755); err != nil {
@@ -501,7 +502,7 @@ func (h *hoster) startApp(s replicaSpec, dir string, port int, out io.Writer) (f
 			args[0] = local
 		}
 	}
-	tmp, err := os.MkdirTemp("", "orbita-svc-*")
+	tmp, err := os.MkdirTemp(workDir("tmp"), "svc-*")
 	if err != nil {
 		return nil, nil, err
 	}
@@ -683,4 +684,15 @@ func (h *hoster) stopAll() {
 	for _, r := range h.reps {
 		h.halt(r)
 	}
+}
+
+// codeRoot returns the cache folder that contains dir.
+func codeRoot(dir string) string {
+	root := filepath.Join(workRoot, "code")
+	rel, err := filepath.Rel(root, dir)
+	if err != nil {
+		return dir
+	}
+	first, _, _ := strings.Cut(filepath.ToSlash(rel), "/")
+	return filepath.Join(root, first)
 }
