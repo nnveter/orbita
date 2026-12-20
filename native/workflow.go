@@ -17,6 +17,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -199,7 +200,7 @@ func deliver(target string, ev cloudEvent) {
 
 // runImage runs a task in a container: stdin and stdout are the task's,
 // CPU and memory are enforced by Docker, files are mounted read-only.
-func runImage(ctx context.Context, j Job, stdin io.Reader, out io.Writer, node Node) error {
+func runImage(ctx context.Context, j Job, stdin io.Reader, out io.Writer, node Node, outDir string) error {
 	dir, err := os.MkdirTemp(workDir("tmp"), "task-*")
 	if err != nil {
 		return err
@@ -213,7 +214,13 @@ func runImage(ctx context.Context, j Job, stdin io.Reader, out io.Writer, node N
 		args = append(args, "--gpus", "all")
 	}
 	for k, v := range j.Env {
+		if k == "CLUSTER_MESH_URL" {
+			v = strings.NewReplacer("//127.0.0.1", "//host.docker.internal", "//localhost", "//host.docker.internal").Replace(v)
+		}
 		args = append(args, "-e", k+"="+v)
+	}
+	if j.MeshToken != "" {
+		args = append(args, "--add-host", "host.docker.internal:host-gateway")
 	}
 	for i, f := range j.Files {
 		local := filepath.Join(dir, fmt.Sprintf("file%d", i))
@@ -225,6 +232,19 @@ func runImage(ctx context.Context, j Job, stdin io.Reader, out io.Writer, node N
 			return err
 		}
 		args = append(args, "-v", local+":"+f.Path+":ro")
+	}
+	// Results: /output, and the folders of the paths a TES task names.
+	mounts := map[string]string{}
+	if outDir != "" {
+		args = append(args, "-v", outDir+":"+outputInBox, "-e", "CLUSTER_OUTPUT="+outputInBox)
+		for _, p := range j.OutPaths {
+			d := path.Dir(p)
+			if mounts[d] == "" && d != outputInBox {
+				mounts[d] = filepath.Join(dir, fmt.Sprintf("mount%d", len(mounts)))
+				os.MkdirAll(mounts[d], 0o777)
+				args = append(args, "-v", mounts[d]+":"+d)
+			}
+		}
 	}
 	if j.Workdir != "" {
 		args = append(args, "-w", j.Workdir)
@@ -239,7 +259,10 @@ func runImage(ctx context.Context, j Job, stdin io.Reader, out io.Writer, node N
 		return cmd.Process.Kill()
 	}
 	cmd.WaitDelay = 10 * time.Second
-	return cmd.Run()
+	if err := cmd.Run(); err != nil {
+		return err
+	}
+	return collectOutputs(mounts, j.OutPaths, outDir)
 }
 
 func fetchTo(ctx context.Context, src, dest string) error {

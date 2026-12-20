@@ -218,7 +218,7 @@ func extractFiles(files []*zip.File, dir string, strip bool) error {
 }
 
 // runProgram starts uploaded code with stdin and the task budget in the env.
-func runProgram(ctx context.Context, m *cachedModule, j Job, stdin io.Reader, out io.Writer) error {
+func runProgram(ctx context.Context, m *cachedModule, j Job, stdin io.Reader, out io.Writer, outDir string) error {
 	dir, err := unpack(m, j.File)
 	if err != nil {
 		return err
@@ -252,7 +252,7 @@ func runProgram(ctx context.Context, m *cachedModule, j Job, stdin io.Reader, ou
 		visible = "0"
 	}
 	cmd.Env = append(baseEnv(j), "CUDA_VISIBLE_DEVICES="+visible, "CLUSTER_TMP="+tmp, "TMP="+tmp, "TEMP="+tmp, "TMPDIR="+tmp,
-		"CLUSTER_PART="+fmt.Sprint(j.Index), "CLUSTER_TASK="+j.ID, "HOME="+tmp)
+		"CLUSTER_PART="+fmt.Sprint(j.Index), "CLUSTER_TASK="+j.ID, "HOME="+tmp, "CLUSTER_OUTPUT="+outDir)
 	return cmd.Run()
 }
 

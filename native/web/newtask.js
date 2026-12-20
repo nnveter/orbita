@@ -60,8 +60,8 @@ function createJob(target = '', dataset = '') {
     `<form id="taskForm" class="grid taskform">
 <section><h3>Что запустить</h3><div class="kindCards">${allowed.map(card).join('')}</div><p class="hint" id="whatHint"></p>
 <div class="grid" id="w-grep"><div class="cols"><label>Искомый текст<input id="tPattern" maxlength="1024" placeholder="Например: /me" autocomplete="off" spellcheck="false"></label><label>Считать<select id="tCount"><option value="lines">Строки, содержащие текст</option><option value="matches">Все вхождения</option></select></label></div></div>
-<div class="grid" id="w-program" hidden><label>Программа или zip-архив проекта, до 32 МиБ<input id="tCode" type="file"></label><label>Команда запуска<input id="tCommand" placeholder="Например: python main.py. Для одного файла можно не указывать" autocomplete="off" spellcheck="false"></label></div>
-<div class="grid" id="w-image" hidden><label>Образ<input id="tImage" placeholder="Например: python:3.13-slim или ghcr.io/owner/tool:1.0" autocomplete="off" spellcheck="false"></label><label>Команда<input id="tArgs" placeholder="Например: python -c &quot;import sys; print(len(sys.stdin.read().split()))&quot;" autocomplete="off" spellcheck="false"></label><p class="hint">Запускается на устройствах с Docker (агент с -allow-docker и -allow-code) с ограничением CPU и памяти. Входные данные поступают в stdin, результат — stdout.</p></div>
+<div class="grid" id="w-program" hidden><label>Программа или zip-архив проекта, до 32 МиБ<input id="tCode" type="file"></label><label>Команда запуска<input id="tCommand" placeholder="Например: python main.py. Для одного файла можно не указывать" autocomplete="off" spellcheck="false"></label><p class="hint">Программа читает stdin и пишет результат в stdout; файлы, записанные в папку из переменной CLUSTER_OUTPUT, сохраняются в хранилище и прикрепляются к задаче.</p></div>
+<div class="grid" id="w-image" hidden><label>Образ<input id="tImage" placeholder="Например: python:3.13-slim или ghcr.io/owner/tool:1.0" autocomplete="off" spellcheck="false"></label><label>Команда<input id="tArgs" placeholder="Например: python -c &quot;import sys; print(len(sys.stdin.read().split()))&quot;" autocomplete="off" spellcheck="false"></label><p class="hint">Запускается на устройствах с Docker (агент с -allow-docker и -allow-code) с ограничением CPU и памяти. Входные данные поступают в stdin, результат — stdout; файлы, записанные в /output, сохраняются в хранилище.</p></div>
 <div class="grid" id="w-local" hidden><label>Программа устройства<select id="tProfile">${profiles.map((p) => `<option>${esc(p)}</option>`).join('') || '<option value="">На устройствах нет профилей</option>'}</select></label></div>
 <div class="grid" id="w-wasm" hidden><label>Модуль WASI, до 8 МиБ<input id="tWasm" type="file" accept=".wasm"></label></div>
 <div class="grid" id="w-pi" hidden><div class="cols"><label>Число шагов<input id="tSteps" type="number" min="2" value="100000000"></label><label>Частей<input id="tParts" type="number" min="2" max="512" placeholder="Автоматически"></label></div></div>
@@ -80,7 +80,9 @@ function createJob(target = '', dataset = '') {
 
 <section id="mergeSection" hidden><h3>Результат</h3><label><span class="sr">Объединение</span><select id="tMerge">${Object.entries(mergeNames)
       .map(([k, t]) => `<option value="${k}">${t}</option>`)
-      .join('')}</select></label></section>
+      .join('')}</select></label>
+<label class="check" id="specRow"><input type="checkbox" id="tSpec" checked>Повторять медленные части на других устройствах: засчитывается результат, полученный первым</label>
+<label class="check" id="meshRow"><input type="checkbox" id="tMesh">Части обмениваются данными: все запускаются одновременно и получают адрес обмена CLUSTER_MESH_URL (барьер, allreduce, общий словарь; в Python — класс Mesh из orbita.py)</label></section>
 
 <section><h3 id="resTitle">Ресурсы</h3>
 <div class="cols"><label>CPU<input id="tCPU" type="number" min="1" max="4096" value="1"></label><label>Память, МиБ<input id="tMem" type="number" min="128" step="128" value="512"></label><label>Тайм-аут, мин<input id="tTimeout" type="number" min="1" max="1440" value="10"></label></div>
@@ -144,6 +146,8 @@ function createJob(target = '', dataset = '') {
     if (w === 'grep' && s === 'none') f.src.value = 'text';
     for (const k of Object.keys(dataKinds)) $('d-' + k) && ($('d-' + k).hidden = k !== src());
     $('mergeSection').hidden = !many() || w === 'pi';
+    $('meshRow').hidden = !['program', 'image', 'local'].includes(w) || $('tMerge').value === 'separate';
+    $('specRow').hidden = $('tMerge').value === 'separate' || (!$('meshRow').hidden && $('tMesh').checked);
     f.querySelector('#tMerge option[value=separate]').hidden = src() === 'file';
     if (src() === 'file' && $('tMerge').value === 'separate') $('tMerge').value = 'sum';
     if (!mergeTouched) $('tMerge').value = w === 'grep' ? 'sum' : 'json';
@@ -187,6 +191,8 @@ function createJob(target = '', dataset = '') {
     else if (!fits.length) [ok, text] = [false, `Ни одно подходящее устройство не располагает ${cpu} CPU и ${mib(mem)} для одного запуска.`];
     else if (many() && w !== 'pi' && !n) [ok, text] = [false, src() === 'file' ? 'Выберите файл из хранилища.' : 'Добавьте хотя бы один запуск.'];
     else if (many() && n > 512) [ok, text] = [false, 'Допускается не более 512 запусков; укрупните шаг или объедините строки.'];
+    else if (many() && !$('meshRow').hidden && $('tMesh').checked)
+      text = `${count(n, 'часть', 'части', 'частей')} по ${cpu} CPU и ${mib(mem)} запустятся одновременно, когда место найдётся для всех; сейчас свободно мест: ${slots}. Части обмениваются данными через Main.`;
     else if (many()) {
       const conc = Math.min(n || 512, +$('tConc').value || Infinity, Math.max(slots, 0));
       const what = merge() === 'separate' ? 'отдельными задачами' : `результат: ${(mergeNames[merge()] || 'сумма').toLowerCase()}`;
@@ -198,7 +204,7 @@ function createJob(target = '', dataset = '') {
     $('tSummary').textContent = text;
   }
   sheetState.update = summary;
-  f.oninput = (e) => (['what', 'src'].includes(e.target.name) ? sync() : summary());
+  f.oninput = (e) => (['what', 'src'].includes(e.target.name) || ['tMesh', 'tMerge'].includes(e.target.id) ? sync() : summary());
   f.querySelector('.close-form').onclick = () => closeLayer($('sheet'));
   sync();
 
@@ -267,8 +273,9 @@ function createJob(target = '', dataset = '') {
         t.Name ||= 'Проверка кластера';
       } else if (many()) {
         if (n > 512) throw Error('Допускается не более 512 запусков');
-        const conc = Math.max(1, Math.min(n || 1, +$('tConc').value || n || 1));
-        Object.assign(t, { CPU: cpu * conc, MiB: mem * conc, PartCPU: cpu, PartMiB: mem, DiskMiB: Math.round((+$('tDiskMany').value || 0) * 1024) });
+        const mesh = !$('meshRow').hidden && $('tMesh').checked;
+        const conc = mesh ? n : Math.max(1, Math.min(n || 1, +$('tConc').value || n || 1));
+        Object.assign(t, { CPU: cpu * conc, MiB: mem * conc, PartCPU: cpu, PartMiB: mem, DiskMiB: Math.round((+$('tDiskMany').value || 0) * 1024), Mesh: mesh, NoSpec: !$('tSpec').checked });
         if (s === 'file') {
           if (!file()) throw Error('Выберите файл из хранилища');
           Object.assign(t, { Dataset: file().ID, Mode: 'distributed', Merge: merge() });

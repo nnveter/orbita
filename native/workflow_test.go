@@ -157,8 +157,8 @@ func TestTES(t *testing.T) {
 	if code, list := do("GET", "/tasks?name_prefix=hel", ""); code != 200 || len(list["tasks"].([]any)) != 1 {
 		t.Fatal("list", code, list)
 	}
-	if code, _ := do("POST", "/tasks", `{"executors":[{"image":"alpine","command":["true"]}],"outputs":[{"path":"/out","url":"s3://x"}]}`); code != 400 {
-		t.Fatal("outputs must be refused", code)
+	if code, _ := do("POST", "/tasks", `{"executors":[{"image":"alpine","command":["true"]}],"outputs":[{"path":"relative","url":"s3://x"}]}`); code != 400 {
+		t.Fatal("a relative output path must be refused", code)
 	}
 	if code, _ := do("POST", "/tasks/"+id+":cancel", ""); code != 200 {
 		t.Fatal("cancel", code)
@@ -213,10 +213,53 @@ func TestImageTask(t *testing.T) {
 	j := Job{ID: "IMG1", Task: Task{Kind: "image", Image: "busybox:1.36", Args: []string{"sh", "-c", "cat /in/a.txt; echo $GREETING; wc -w"}, Resources: Resources{1, 128}, Timeout: 120,
 		Env: map[string]string{"GREETING": "hello"}, Files: []TaskFile{{Path: "/in/a.txt", Content: "from file"}}, Input: "one two three"}}
 	var out bytes.Buffer
-	if err := runImage(context.Background(), j, strings.NewReader(j.Input), &out, Node{Name: "t"}); err != nil {
+	if err := runImage(context.Background(), j, strings.NewReader(j.Input), &out, Node{Name: "t"}, t.TempDir()); err != nil {
 		t.Fatal(err, out.String())
 	}
 	if s := out.String(); !strings.Contains(s, "from file") || !strings.Contains(s, "hello") || !strings.Contains(s, "3") {
 		t.Fatal(s)
+	}
+}
+
+// A slow part of a nearly finished group gets a copy on another device;
+// the copy's result completes the group and the slow run is dropped.
+func TestSpeculativeCopy(t *testing.T) {
+	q, _ := newQueue(t)
+	now := time.Now()
+	var root Job
+	q.Lock()
+	out, err := q.submit(request{Task: Task{Kind: "local", Profile: "stats", Resources: Resources{4, 1024}, Timeout: 600}, Plan: Plan{Mode: "distributed", PartMiB: 256, Merge: "lines"}, Batch: []string{"1", "2", "3", "4"}}, now)
+	q.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	root = out.(Job)
+	a, b := node("a", 4), node("b", 4)
+	a.Profiles, b.Profiles = []string{"stats"}, []string{"stats"}
+	got, _ := q.poll(Poll{Node: a}, now, "k")
+	if len(got) != 4 {
+		t.Fatal("a takes all parts", len(got))
+	}
+	results := map[string]Result{}
+	for _, j := range got[:3] {
+		results[j.ID] = Result{Output: "ok", DurationMS: 1000}
+	}
+	slow := got[3]
+	q.poll(Poll{Node: a, Active: []string{slow.ID}, Results: results}, now, "k")
+	later := now.Add(2 * time.Minute)
+	q.leases[slow.ID] = lease{Owner: a.Session, Until: later.Add(time.Minute), Started: now}
+	copies, _ := q.poll(Poll{Node: b}, later, "k")
+	if len(copies) != 1 || copies[0].Spec != slow.ID || copies[0].Index != slow.Index {
+		t.Fatal("b should get a copy of the slow part", copies)
+	}
+	q.poll(Poll{Node: b, Results: map[string]Result{copies[0].ID: {Output: "fast", DurationMS: 500}}}, later, "k")
+	r, _ := q.find(root.ID)
+	o, _ := q.find(slow.ID)
+	c, _ := q.find(copies[0].ID)
+	if r.State != "done" || o.State != "done" || o.Output != "fast" || c.State != "cancelled" {
+		t.Fatal("the copy's result counts", r.State, o.State, o.Output, c.State)
+	}
+	if v := q.groupView(r, byGroup(q.Jobs)[r.ID], true); len(v.Items) != 4 || v.Completed != 4 {
+		t.Fatal("a copy is not a part", len(v.Items), v.Completed)
 	}
 }

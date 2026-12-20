@@ -114,6 +114,7 @@ func main() {
 				q.reconcileBuilds()
 				q.failBrokenDeps(now)
 				q.runSchedules(now)
+				q.dropMesh()
 				q.sendNotifications()
 				q.pruneDeployments()
 				q.pruneLiveLogs(now)

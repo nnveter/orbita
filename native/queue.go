@@ -92,6 +92,11 @@ type Task struct {
 	// InputFrom feeds the result of a finished task as input (a reduce
 	// step after a distributed map).
 	InputFrom string `json:",omitempty"`
+	// OutPaths are files inside a container to keep as outputs (TES).
+	OutPaths []string `json:",omitempty"`
+	// MeshToken and MeshParts let parts of a group talk through Main.
+	MeshToken string `json:",omitempty"`
+	MeshParts int    `json:",omitempty"`
 }
 
 // TaskFile is a file placed into a container: inline content or a URL the
@@ -187,6 +192,10 @@ type Job struct {
 	Stored    bool     `json:",omitempty"`
 	// Notified: the CloudEvents notification was sent.
 	Notified bool `json:",omitempty"`
+	// Outputs are files the task (or its parts) left in storage.
+	Outputs []OutputFile `json:",omitempty"`
+	// Spec is the part this job copies to outrun a slow device.
+	Spec string `json:",omitempty"`
 }
 
 // root groups the parts of one distributed task for fair sharing.
@@ -272,9 +281,9 @@ type database struct {
 	Files []StoredFile    `json:",omitempty"`
 }
 type counters struct {
-	Polls, Results, Failed, Retried, Timeouts, Submitted, Saves uint64
-	SaveSeconds                                                 float64
-	SavedBytes                                                  int
+	Polls, Results, Failed, Retried, Timeouts, Submitted, Saves, Speculated uint64
+	SaveSeconds                                                             float64
+	SavedBytes                                                              int
 }
 
 // loadPoint is one point of the cluster load history shown on the overview.
@@ -476,7 +485,7 @@ func (q *queue) deadlines(now time.Time) {
 
 // settle records a result in db.Jobs[i]. Failed tasks with retries left go
 // back to the queue and prefer another device next time.
-func (q *queue) settle(db *database, i int, r Result, worker string, now time.Time) {
+func (q *queue) settleOne(db *database, i int, r Result, worker string, now time.Time) {
 	j := db.Jobs[i]
 	if j.Kind == "pi" && r.Error == "" && (r.Pi < 3 || r.Pi > 4) {
 		r.Error = "invalid pi"
@@ -645,14 +654,36 @@ func (q *queue) poll(p Poll, now time.Time, key string) ([]Job, error) {
 			take(j)
 		}
 	}
+	gang := map[string]bool{}
 	allowed := func(j Job) bool {
 		if j.Parent != "" {
 			g := limits[j.Parent]
 			if g == nil || g.left <= 0 {
 				return false
 			}
+			if j.MeshToken != "" {
+				ok, seen := gang[j.Parent]
+				if !seen {
+					root, _ := q.find(j.Parent)
+					waiting, started := 0, false
+					for _, x := range q.Jobs {
+						if x.Parent == j.Parent && x.Spec == "" && x.State == "pending" {
+							if q.leases[x.ID].Owner == "" {
+								waiting++
+							} else {
+								started = true
+							}
+						}
+					}
+					ok = started || q.gangReady(root, waiting)
+					gang[j.Parent] = ok
+				}
+				if !ok {
+					return false
+				}
+			}
 			// Leave room in the first wave for other eligible machines to poll.
-			if !g.started && g.busy[p.Session] && now.Unix()-j.Created < 3 {
+			if !g.started && g.busy[p.Session] && now.Unix()-j.Created < 3 && j.MeshToken == "" {
 				reserve := 0
 				for id, n := range q.nodes {
 					if !g.busy[id] && q.eligible(j, n.Node) {
@@ -751,6 +782,12 @@ func (q *queue) poll(p Poll, now time.Time, key string) ([]Job, error) {
 			}
 			running[j.root()]++
 			take(j)
+		}
+		// Spare room may outrun a slow part of a nearly finished group.
+		if len(assigned) < maxAssigned {
+			if c, ok := q.straggler(p.Node, free, now); ok {
+				take(c)
+			}
 		}
 	}
 	// The agent already has the input of tasks it is running.
@@ -871,6 +908,7 @@ func (q *queue) status() any {
 		j.Input = ""
 		j.Output = ""
 		j.Avoid = nil
+		j.MeshToken = ""
 		var start int64
 		if l, ok := q.leases[j.ID]; ok {
 			if n := nodes[l.Owner]; n != nil {

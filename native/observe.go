@@ -157,6 +157,7 @@ func (q *queue) metrics(w io.Writer) {
 	put("orbita_job_failures_total", "Tasks that failed after all attempts.", "counter", fmt.Sprintf(" %d", c.Failed))
 	put("orbita_job_retries_total", "Failed attempts sent back to the queue.", "counter", fmt.Sprintf(" %d", c.Retried))
 	put("orbita_job_timeouts_total", "Tasks stopped by Main after their timeout.", "counter", fmt.Sprintf(" %d", c.Timeouts))
+	put("orbita_speculative_copies_total", "Copies of slow parts started on other devices.", "counter", fmt.Sprintf(" %d", c.Speculated))
 	put("orbita_submissions_total", "Accepted submissions.", "counter", fmt.Sprintf(" %d", c.Submitted))
 	put("orbita_queue_saves_total", "Queue snapshots written.", "counter", fmt.Sprintf(" %d", c.Saves))
 	put("orbita_queue_save_seconds_total", "Time spent writing snapshots.", "counter", fmt.Sprintf(" %g", c.SaveSeconds))

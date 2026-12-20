@@ -203,3 +203,64 @@ class Cluster:
                     pass
             raise
         return answer
+
+
+class Mesh:
+    """Data exchange between the parts of a distributed task started with
+    «Части обмениваются данными». Inside a part:
+
+        from orbita import Mesh
+        mesh = Mesh()
+        grad = mesh.allreduce(local_grad, op="mean")   # same result in every part
+        mesh.barrier("epoch-1")
+        mesh.put("best", b"...") ; mesh.get("best", wait=60)
+    """
+
+    def __init__(self):
+        self.url = os.environ["CLUSTER_MESH_URL"]
+        self.token = os.environ["CLUSTER_MESH_TOKEN"]
+        self.part = int(os.environ["CLUSTER_PART"])
+        self.parts = int(os.environ["CLUSTER_PARTS"])
+        self._step = 0
+
+    def _call(self, method, path, body=b"", timeout=660):
+        req = request.Request(self.url + path, data=body if method != "GET" else None, method=method,
+                              headers={"X-Mesh-Token": self.token})
+        with request.urlopen(req, timeout=timeout) as resp:
+            return resp.read()
+
+    def _name(self, name):
+        if name is None:
+            self._step += 1
+            name = f"step-{self._step}"
+        return parse.quote(str(name), safe="")
+
+    def barrier(self, name=None):
+        """Wait until every part reaches the barrier."""
+        self._call("POST", f"/barrier?part={self.part}&name={self._name(name)}")
+
+    def allreduce(self, values, op="sum", name=None):
+        """Combine a list of numbers from every part: sum, mean, max or min."""
+        body = json.dumps([float(v) for v in values]).encode()
+        return json.loads(self._call("POST", f"/allreduce?part={self.part}&op={op}&name={self._name(name)}", body))
+
+    def gather(self, data, name=None):
+        """Collect a string from every part, in part order."""
+        if isinstance(data, str):
+            data = data.encode()
+        return json.loads(self._call("POST", f"/gather?part={self.part}&name={self._name(name)}", data))
+
+    def put(self, key, value):
+        """Share a value with the other parts."""
+        if isinstance(value, str):
+            value = value.encode()
+        self._call("PUT", "/kv/" + parse.quote(key, safe=""), value)
+
+    def get(self, key, wait=0):
+        """Read a shared value, waiting up to `wait` seconds for it; None if absent."""
+        try:
+            return self._call("GET", "/kv/" + parse.quote(key, safe="") + (f"?wait={int(wait)}" if wait else ""))
+        except error.HTTPError as e:
+            if e.code == 404:
+                return None
+            raise

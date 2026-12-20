@@ -124,7 +124,10 @@ func TestHostingTunnelDirectAndFailover(t *testing.T) {
 	})
 
 	// alpha disappears: its replica must move and the site keep working.
+	// Let the last poll of alpha finish, so it cannot bring alpha back.
 	close(stopA)
+	ha.stopAll()
+	time.Sleep(700 * time.Millisecond)
 	q.Lock()
 	delete(q.nodes, a.Session)
 	q.dropHost(a.Session)

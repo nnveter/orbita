@@ -1781,6 +1781,8 @@ func (q *queue) hostingAgent(w http.ResponseWriter, r *http.Request, path, worke
 	switch path {
 	case "storage-tunnel":
 		q.storageTunnel(w, r, h)
+	case "storage-output":
+		q.receiveOutput(w, r, h)
 	case "buildlog":
 		q.receiveBuildLog(w, r, h)
 	case "artifact":

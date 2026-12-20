@@ -895,6 +895,10 @@ async function openJob(id, keep = false) {
     if (j.LastError && active) html += `<h3>Последняя ошибка, задача повторяется</h3><pre class="bad">${esc(j.LastError)}</pre>`;
     if (j.Input) html += `<h3>Входные данные</h3><pre>${esc(j.Input.slice(0, 20000))}</pre>`;
     if (j.Error) html += `<h3>Ошибка</h3><pre class="bad">${esc(j.Error)}</pre>`;
+    if (j.Outputs?.length)
+      html += `<h3>Файлы результата</h3><div class="tableWrap"><table class="files chunks"><tbody>${j.Outputs.slice(0, 200)
+        .map((o) => `<tr data-fopen="${o.File}" tabindex="0"><td><b>${esc(o.Name)}</b>${o.Part ? `<small class="muted">часть ${o.Part}</small>` : ''}</td><td>${gib(o.Size / 1048576)}</td><td><div class="ops"><button class="ghost" data-fget="${o.File}" title="Скачать">${icon('download', 16)}</button></div></td></tr>`)
+        .join('')}</tbody></table></div>${j.Outputs.length > 200 ? `<p class="hint">Показаны первые 200 из ${j.Outputs.length}; все файлы доступны на вкладке «Хранилище».</p>` : ''}`;
     const out = j.Output || (j.Pi ? String(j.Pi) : '');
     const streaming = active && ['local', 'wasm', 'program'].includes(j.Kind) && !j.Plan;
     const pre = $('output');

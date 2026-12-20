@@ -3,7 +3,8 @@ package main
 // GA4GH Task Execution Service (TES) 1.1: a standard REST API for running
 // containerised tasks, used by workflow engines such as Nextflow,
 // Snakemake, Cromwell and Funnel clients. A TES task becomes an "image" task
-// of the cluster; its standard output is returned in the task logs.
+// of the cluster; its standard output is returned in the task logs and its
+// output files are kept in the cluster storage.
 
 import (
 	"encoding/json"
@@ -137,7 +138,11 @@ func (q *queue) tesView(j Job, view string) tesTask {
 			}
 			log.Stderr = j.Error
 		}
-		tl := tesTaskLog{Logs: []tesExecutorLog{log}, Outputs: []any{}, StartTime: log.StartTime, EndTime: log.EndTime}
+		outs := []any{}
+		for _, o := range j.Outputs {
+			outs = append(outs, map[string]any{"url": "orbita://storage/" + o.File, "path": outputInBox + "/" + o.Name, "size_bytes": strconv.FormatInt(o.Size, 10)})
+		}
+		tl := tesTaskLog{Logs: []tesExecutorLog{log}, Outputs: outs, StartTime: log.StartTime, EndTime: log.EndTime}
 		if j.Worker != "" {
 			tl.Metadata = map[string]string{"device": j.Worker}
 		}
@@ -281,9 +286,6 @@ func tesToTask(t tesTask) (Task, error) {
 	if len(t.Executors) != 1 {
 		return Task{}, bad("Поддерживается задача с одним исполнителем (executors)")
 	}
-	if len(t.Outputs) > 0 {
-		return Task{}, bad("Выходные файлы (outputs) не поддерживаются: результат возвращается в stdout журнала задачи")
-	}
 	if len(t.Volumes) > 0 {
 		return Task{}, bad("Тома (volumes) не поддерживаются")
 	}
@@ -300,6 +302,15 @@ func tesToTask(t tesTask) (Task, error) {
 			task.MiB = max(128, int(math.Ceil(res.RAMGB*1024)))
 		}
 		task.DiskMiB = int(math.Ceil(res.DiskGB * 1024))
+	}
+	for _, raw := range t.Outputs {
+		var o struct {
+			Path, URL, Type string
+		}
+		if json.Unmarshal(raw, &o) != nil || !strings.HasPrefix(o.Path, "/") || strings.Contains(o.Path, "..") || len(task.OutPaths) >= 32 {
+			return Task{}, bad("Выходные файлы: до 32 абсолютных путей внутри контейнера")
+		}
+		task.OutPaths = append(task.OutPaths, o.Path)
 	}
 	for _, in := range t.Inputs {
 		if in.Type == "DIRECTORY" {

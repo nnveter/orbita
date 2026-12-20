@@ -89,6 +89,17 @@ func execute(parent context.Context, j Job, programs map[string]Program, base, k
 		}
 		r.DurationMS = time.Since(start).Milliseconds()
 	}()
+	if j.MeshToken != "" {
+		env := map[string]string{}
+		for k, v := range j.Env {
+			env[k] = v
+		}
+		env["CLUSTER_MESH_URL"] = base + "/mesh/" + j.Parent
+		env["CLUSTER_MESH_TOKEN"] = j.MeshToken
+		env["CLUSTER_PARTS"] = fmt.Sprint(j.MeshParts)
+		env["CLUSTER_PART"] = fmt.Sprint(j.Index)
+		j.Env = env
+	}
 	stdin, err := openInput(ctx, base, key, node, j)
 	if err != nil {
 		return
@@ -97,6 +108,22 @@ func execute(parent context.Context, j Job, programs map[string]Program, base, k
 	// Programs of whole tasks stream their output, so the panel shows it
 	// while they run. Parts of distributed tasks report only results.
 	var sink io.Writer = output
+	// Files left in the output folder go to storage after a good run.
+	outDir := ""
+	if j.Kind == "local" || j.Kind == "program" || j.Kind == "image" {
+		if outDir, err = os.MkdirTemp(workDir("tmp"), "out-*"); err != nil {
+			return
+		}
+		defer os.RemoveAll(outDir)
+		defer func() {
+			if err == nil && ctx.Err() == nil {
+				if e := uploadOutputs(ctx, base, key, node, j, outDir); e != nil {
+					err = e
+					r.Error = strings.ToValidUTF8(err.Error(), "?")
+				}
+			}
+		}()
+	}
 	if j.Parent == "" && (j.Kind == "local" || j.Kind == "wasm" || j.Kind == "program" || j.Kind == "image") {
 		live := newLogStream(base, key, node, "job="+j.ID+"&kind=run")
 		defer live.Close()
@@ -111,7 +138,7 @@ func execute(parent context.Context, j Job, programs map[string]Program, base, k
 			err = errors.New("агент не выполняет загружаемый код; требуется запуск с флагом -allow-code")
 			return
 		}
-		err = runImage(ctx, j, stdin, sink, node)
+		err = runImage(ctx, j, stdin, sink, node, outDir)
 	case "grep":
 		var n int64
 		if n, err = search(ctx, stdin, j.Pattern, j.Count == "matches"); err == nil {
@@ -133,7 +160,12 @@ func execute(parent context.Context, j Job, programs map[string]Program, base, k
 		if j.GPU {
 			visible = "0"
 		}
-		cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "PYTHONIOENCODING=utf-8", "CUDA_VISIBLE_DEVICES=" + visible, "OMP_NUM_THREADS=" + fmt.Sprint(j.CPU), "OPENBLAS_NUM_THREADS=" + fmt.Sprint(j.CPU), "CLUSTER_CPU=" + fmt.Sprint(j.CPU), "CLUSTER_MEMORY_MIB=" + fmt.Sprint(j.MiB)}
+		cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "PYTHONIOENCODING=utf-8", "CUDA_VISIBLE_DEVICES=" + visible, "OMP_NUM_THREADS=" + fmt.Sprint(j.CPU), "OPENBLAS_NUM_THREADS=" + fmt.Sprint(j.CPU), "CLUSTER_CPU=" + fmt.Sprint(j.CPU), "CLUSTER_MEMORY_MIB=" + fmt.Sprint(j.MiB), "CLUSTER_OUTPUT=" + outDir}
+		if j.MeshToken != "" {
+			for _, k := range []string{"CLUSTER_MESH_URL", "CLUSTER_MESH_TOKEN", "CLUSTER_PARTS", "CLUSTER_PART"} {
+				cmd.Env = append(cmd.Env, k+"="+j.Env[k])
+			}
+		}
 		if runtime.GOOS == "windows" {
 			cmd.Env = append(cmd.Env, "SystemRoot="+os.Getenv("SystemRoot"), "TEMP="+os.TempDir(), "TMP="+os.TempDir())
 		}
@@ -155,7 +187,7 @@ func execute(parent context.Context, j Job, programs map[string]Program, base, k
 			return
 		}
 		defer releaseModule(m)
-		err = runProgram(ctx, m, j, stdin, sink)
+		err = runProgram(ctx, m, j, stdin, sink, outDir)
 	case "build":
 		if !node.Code {
 			err = errors.New("агент не выполняет сборку проектов; требуется запуск с флагом -allow-code")

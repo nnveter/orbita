@@ -341,6 +341,11 @@ func (q *queue) api(admin, worker string) http.Handler {
 			q.hostingAPI(w, r, admin, worker)
 			return
 		}
+		if strings.HasPrefix(r.URL.Path, "/mesh/") {
+			w.Header().Set("Cache-Control", "no-store")
+			q.meshAPI(w, r)
+			return
+		}
 		if strings.HasPrefix(r.URL.Path, "/ga4gh/tes/v1/") {
 			w.Header().Set("Cache-Control", "no-store")
 			q.tesAPI(w, r, admin)
@@ -350,6 +355,8 @@ func (q *queue) api(admin, worker string) http.Handler {
 			w.Header().Set("Cache-Control", "no-store")
 			if r.URL.Path == "/storage/tunnel" {
 				q.hostingAgent(w, r, "storage-tunnel", worker)
+			} else if r.URL.Path == "/storage/output" {
+				q.hostingAgent(w, r, "storage-output", worker)
 			} else {
 				q.storageAPI(w, r, admin)
 			}

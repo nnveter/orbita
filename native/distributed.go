@@ -24,7 +24,11 @@ type Plan struct {
 	// PartCPU is the CPU of one part (1 by default); the group's CPU and
 	// memory bound how many parts run at once.
 	PartCPU int `json:",omitempty"`
-	Merge   string
+	// NoSpec turns off copies of slow parts, for programs with side effects.
+	NoSpec bool `json:",omitempty"`
+	// Mesh: all parts start together and exchange data through Main.
+	Mesh  bool `json:",omitempty"`
+	Merge string
 }
 type Progress struct {
 	Completed, Running int
@@ -152,6 +156,13 @@ func (q *queue) submitGroup(a request, now time.Time) (Job, error) {
 	if len(q.Jobs)+len(inputs)+1 > 2000 {
 		return Job{}, bad("Недостаточно места в очереди. Удалите устаревшие задачи.")
 	}
+	if p.Mesh {
+		if min(t.CPU/p.PartCPU, t.MiB/p.PartMiB) < p.Parts {
+			return Job{}, bad(fmt.Sprintf("Части, обменивающиеся данными, выполняются одновременно: число одновременных запусков должно быть не меньше числа частей (%d)", p.Parts))
+		}
+		p.NoSpec = true // a copy would join the exchange twice
+		t.MeshToken, t.MeshParts = rand.Text()+rand.Text(), p.Parts
+	}
 	t.Input = ""
 	root := Job{Task: t, ID: rand.Text(), Created: now.Unix(), State: "pending", Plan: &p}
 	db := q.database
@@ -223,7 +234,7 @@ func (q *queue) groupView(root Job, parts []Job, full bool) GroupView {
 func byGroup(jobs []Job) map[string][]Job {
 	out := map[string][]Job{}
 	for _, j := range jobs {
-		if j.Parent != "" {
+		if j.Parent != "" && j.Spec == "" { // copies of slow parts are not parts
 			out[j.Parent] = append(out[j.Parent], j)
 		}
 	}
