@@ -34,7 +34,7 @@ func env(key, fallback string) string {
 	return fallback
 }
 
-var unauthorized = errors.New("access denied: check the token and the worker name")
+var unauthorized = errors.New("доступ запрещён: проверьте ключ и имя устройства")
 var client = &http.Client{Timeout: 8 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 
 func call(base, path, secret string, in, out any) error {
@@ -146,7 +146,7 @@ func main() {
 	}
 	var name, target, profiles, profile, wasm, program, command, input, title string
 	var plan Plan
-	var gpu, allowCode, allowHosting bool
+	var gpu, allowCode, allowHosting, allowDocker bool
 	var hostListen, hostPublic string
 	var timeout, retries, priority int
 	var wait time.Duration
@@ -160,6 +160,7 @@ func main() {
 		f.DurationVar(&wait, "wait", 5*time.Second, "long-poll wait for new work (0 = poll every second)")
 		f.BoolVar(&allowCode, "allow-code", false, "run programs uploaded by the administrator (trusted clusters only)")
 		f.BoolVar(&allowHosting, "allow-hosting", false, "run long-lived services (web apps, sites) assigned by Main")
+		f.BoolVar(&allowDocker, "allow-docker", false, "build and run container projects with Docker (root-equivalent access)")
 		f.StringVar(&hostListen, "host-listen", "", "optional address for direct access from Main, e.g. :8790")
 		f.StringVar(&hostPublic, "host-public", "", "address Main should use for direct access, e.g. 203.0.113.5:8790")
 	}
@@ -235,6 +236,12 @@ func main() {
 			log.Fatal(err)
 		}
 		n.GPUName = n.GPU
+		if allowDocker {
+			if n.Builders = detectBuilders(); len(n.Builders) > 0 {
+				cleanupContainers(n.Name)
+				log.Printf("docker: container builders %v", n.Builders)
+			}
+		}
 		a := &agent{base: u.String(), key: secret, node: n, programs: programs, wait: wait, launch: r, launchDisk: disk,
 			profilesFile: profiles, hostListen: hostListen, hostPublic: hostPublic}
 		if allowHosting {

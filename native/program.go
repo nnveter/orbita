@@ -76,7 +76,7 @@ func splitCommand(s string) ([]string, error) {
 		}
 	}
 	if quoted {
-		return nil, errors.New("unclosed quote in command")
+		return nil, errors.New("в команде не закрыта кавычка")
 	}
 	if started {
 		out = append(out, cur.String())
@@ -169,7 +169,7 @@ func extractFiles(files []*zip.File, dir string, strip bool) error {
 		name := filepath.FromSlash(rel)
 		target := filepath.Join(dir, name)
 		if !inside(target) || filepath.IsAbs(name) {
-			return fmt.Errorf("zip: unsafe path %q", f.Name)
+			return fmt.Errorf("zip: недопустимый путь %q", f.Name)
 		}
 		if f.FileInfo().IsDir() {
 			if err := os.MkdirAll(target, 0o755); err != nil {
@@ -189,14 +189,14 @@ func extractFiles(files []*zip.File, dir string, strip bool) error {
 			in.Close()
 			dest := filepath.FromSlash(string(link))
 			if filepath.IsAbs(dest) || !inside(filepath.Join(filepath.Dir(target), dest)) {
-				return fmt.Errorf("zip: link %q leaves the project", f.Name)
+				return fmt.Errorf("zip: ссылка %q указывает за пределы проекта", f.Name)
 			}
 			os.Symlink(dest, target) // best effort: Windows may refuse links
 			continue
 		}
 		total += int64(f.UncompressedSize64)
 		if total > maxUnpacked {
-			return errors.New("zip: project is larger than 1 GiB unpacked")
+			return errors.New("zip: размер распакованного проекта превышает 1 ГиБ")
 		}
 		in, err := f.Open()
 		if err != nil {

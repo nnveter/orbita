@@ -161,6 +161,8 @@ type Node struct {
 	CanHosting      bool      `json:",omitempty"`
 	GPUName         string    `json:",omitempty"`
 	ConfigRev       int       `json:",omitempty"`
+	// Builders lists container builders available with -allow-docker.
+	Builders []string `json:",omitempty"`
 }
 type Poll struct {
 	Node
@@ -436,7 +438,7 @@ func (q *queue) eligible(j Job, n Node) bool {
 func (q *queue) poll(p Poll, now time.Time, key string) ([]Job, error) {
 	for session, old := range q.nodes {
 		if (old.Name == p.Name && session != p.Session) || (session == p.Session && (old.Key != key || old.Name != p.Name)) {
-			return nil, bad("Имя устройства уже занято. После отключения подождите 30 секунд.")
+			return nil, bad("Имя устройства уже занято. После отключения устройства повторное подключение возможно через 30 секунд.")
 		}
 	}
 	if _, known := q.nodes[p.Session]; !known {
@@ -472,7 +474,7 @@ func (q *queue) poll(p Poll, now time.Time, key string) ([]Job, error) {
 	if len(p.Results) > 0 {
 		for _, r := range p.Results {
 			if len(r.Output) > maxOutput*2 || len(r.Error) > 8192 || r.DurationMS < 0 {
-				return nil, bad("invalid result")
+				return nil, bad("некорректный результат")
 			}
 		}
 		db := q.database
@@ -713,6 +715,7 @@ type nodeStatus struct {
 	CapacityDiskMiB, ConfigRev   int
 	CanCode, CanHosting          bool
 	GPUName                      string
+	Builders                     []string
 }
 type summary struct {
 	Progress
@@ -727,7 +730,7 @@ func (q *queue) status() any {
 		n := &nodeStatus{Name: p.Name, OS: p.OS, GPU: p.GPU, Version: p.Version, Profiles: p.Profiles, Total: p.Resources, Free: p.Resources,
 			UsedCPU: p.UsedCPU, UsedMiB: p.UsedMiB, Seen: p.Seen.Unix(), Paused: q.Paused[p.Name], GPUFree: p.GPU != "", InputStream: p.InputStream, Code: p.Code, Hosting: p.Hosting,
 			DiskMiB: p.DiskMiB, FreeDiskMiB: p.FreeDiskMiB, DiskHeld: q.reservedDisk(session),
-			Capacity: p.Capacity, CapacityDiskMiB: p.CapacityDiskMiB, ConfigRev: p.ConfigRev, CanCode: p.CanCode, CanHosting: p.CanHosting, GPUName: p.GPUName}
+			Capacity: p.Capacity, CapacityDiskMiB: p.CapacityDiskMiB, ConfigRev: p.ConfigRev, CanCode: p.CanCode, CanHosting: p.CanHosting, GPUName: p.GPUName, Builders: p.Builders}
 		nodes[session] = n
 		list = append(list, n)
 	}

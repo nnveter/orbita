@@ -48,8 +48,13 @@ type Quota struct {
 	Domains, BuildMinutes        int
 }
 
+// Unlimited marks a quota field without a limit.
+const Unlimited = -1
+
 func (u Quota) fits(limit Quota) bool {
-	return u.Services <= limit.Services && u.Replicas <= limit.Replicas && u.CPU <= limit.CPU && u.MiB <= limit.MiB && u.Domains <= limit.Domains
+	within := func(used, max int) bool { return max == Unlimited || used <= max }
+	return within(u.Services, limit.Services) && within(u.Replicas, limit.Replicas) && within(u.CPU, limit.CPU) &&
+		within(u.MiB, limit.MiB) && within(u.Domains, limit.Domains)
 }
 
 // Service is a long-running program. Resources apply to each replica; CPU 0
@@ -80,6 +85,7 @@ type Service struct {
 	OS string `json:",omitempty"`
 	// DiskMiB is disk space each copy needs (data, uploads, caches).
 	DiskMiB int `json:",omitempty"`
+	Container
 }
 
 const sleepAfter = 15 * time.Minute
@@ -136,6 +142,7 @@ type replicaSpec struct {
 	SPA      bool   `json:",omitempty"`
 	// Strip removes a single top-level folder when unpacking (git archives).
 	Strip bool `json:",omitempty"`
+	Container
 }
 
 type replicaReport struct {
@@ -269,7 +276,8 @@ func (q *queue) dropHost(session string) {
 
 // hostAllowed tells whether a device may run a service at all.
 func (q *queue) hostAllowed(s *Service, p presence) bool {
-	return p.Hosting && !q.Paused[p.Name] && (s.Owner == "" || q.Shared[p.Name]) && (s.OS == "" || s.OS == p.OS)
+	return p.Hosting && !q.Paused[p.Name] && (s.Owner == "" || q.Shared[p.Name]) && (s.OS == "" || s.OS == p.OS) &&
+		(s.Builder == "" || slices.Contains(p.Builders, s.Builder)) && (s.Device == "" || s.Device == p.Name)
 }
 
 // bestHost picks a device for one more replica of s. It balances latency to
@@ -575,7 +583,7 @@ func (q *queue) sync(m hostSync, observed string, now time.Time) []replicaSpec {
 		s := q.service(r.Service)
 		out = append(out, replicaSpec{ID: r.ID, Service: s.ID, Name: s.Name, Kind: s.Kind, Module: s.Module, File: s.File,
 			Command: s.Command, Health: s.Health, Prefix: q.prefix(s), Env: s.Env, Resources: s.Resources, Revision: r.Revision,
-			Dir: s.Dir, SPA: s.SPA, Strip: s.Project != ""})
+			Dir: s.Dir, SPA: s.SPA, Strip: s.Project != "", Container: s.Container})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	return out
@@ -773,7 +781,9 @@ func (q *queue) proxy(w http.ResponseWriter, r *http.Request, id, prefix string)
 	s := q.service(id)
 	var routes []route
 	stopped, waking := false, false
+	owner := ""
 	if s != nil {
+		owner = s.Owner
 		routes = q.routes(s)
 		if q.traffic[id] == nil {
 			q.traffic[id] = &serviceTraffic{}
@@ -859,6 +869,15 @@ func (q *queue) proxy(w http.ResponseWriter, r *http.Request, id, prefix string)
 		},
 		Transport:     transport,
 		FlushInterval: -1,
+		ModifyResponse: func(resp *http.Response) error {
+			// Under /s/NAME/ a user's site shares the panel's origin. A CSP
+			// sandbox gives it an opaque origin, so it cannot read the
+			// panel's storage or call the API with the administrator's key.
+			if prefix != "" && owner != "" {
+				resp.Header.Add("Content-Security-Policy", "sandbox allow-scripts allow-forms allow-popups allow-modals allow-downloads allow-popups-to-escape-sandbox")
+			}
+			return nil
+		},
 		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, err error) {
 			q.Lock()
 			q.traffic[id].Failures++
@@ -984,7 +1003,7 @@ func (q *queue) changeService(who role, a serviceRequest, now time.Time) (any, e
 				return nil, bad("Имя: от 1 до 40 латинских букв в нижнем регистре, цифр и дефисов, например my-site")
 			}
 			if q.serviceByName(a.Name) != nil {
-				return nil, bad("Сервис с таким именем уже есть")
+				return nil, bad("Сервис с таким именем уже существует")
 			}
 			s = Service{ID: rand.Text(), Name: a.Name, Owner: owner, Created: now.Unix()}
 			if len(a.Binary) == 0 {
@@ -1003,7 +1022,7 @@ func (q *queue) changeService(who role, a serviceRequest, now time.Time) (any, e
 			return nil, bad("Проверьте команду и путь проверки")
 		}
 		if len(a.Env) > 32 {
-			return nil, bad("Не больше 32 переменных окружения")
+			return nil, bad("Допускается не более 32 переменных окружения")
 		}
 		size := 0
 		for k, v := range a.Env {
@@ -1013,11 +1032,11 @@ func (q *queue) changeService(who role, a serviceRequest, now time.Time) (any, e
 			}
 		}
 		if size > 16<<10 {
-			return nil, bad("Переменные окружения больше 16 КиБ")
+			return nil, bad("Объём переменных окружения превышает 16 КиБ")
 		}
 		s.Env = a.Env
 		if a.Replicas < 1 || a.Replicas > maxReplicas || a.CPU < 0 || a.CPU > 64 || a.MiB < 64 || a.MiB > 1<<20 {
-			return nil, bad("Реплик от 1 до 16, CPU от 0 до 64, памяти от 64 МиБ")
+			return nil, bad("Допустимо от 1 до 16 копий, от 0 до 64 CPU и не менее 64 МиБ памяти")
 		}
 		if a.DiskMiB < 0 || a.DiskMiB > 1<<30 {
 			return nil, bad("Диск на копию не может быть отрицательным")
@@ -1025,7 +1044,7 @@ func (q *queue) changeService(who role, a serviceRequest, now time.Time) (any, e
 		s.Resources, s.Replicas, s.DiskMiB = a.Resources, a.Replicas, a.DiskMiB
 		if len(a.Binary) > 0 {
 			if len(a.Binary) > maxCode {
-				return nil, bad("Архив больше 32 МиБ")
+				return nil, bad("Размер архива превышает 32 МиБ")
 			}
 			s.File = cleanFile(a.File)
 			s.Module = digest(a.Binary)
@@ -1045,7 +1064,7 @@ func (q *queue) changeService(who role, a serviceRequest, now time.Time) (any, e
 		db.Services[i].Updated = now.Unix()
 	case "scale":
 		if a.Replicas < 1 || a.Replicas > maxReplicas {
-			return nil, bad("Реплик от 1 до 16")
+			return nil, bad("Допустимо от 1 до 16 копий")
 		}
 		db.Services[i].Replicas = a.Replicas
 		s = db.Services[i]
@@ -1059,8 +1078,9 @@ func (q *queue) changeService(who role, a serviceRequest, now time.Time) (any, e
 	if owner != "" && a.Action != "delete" && a.Action != "stop" {
 		u := q.projectUsage(q.Projects, db.Services, q.Domains, owner)
 		if !u.fits(who.tenant.Quota) {
-			return nil, bad(fmt.Sprintf("Превышена квота: сервисов %d из %d, реплик %d из %d, CPU %d из %d, памяти %d из %d МиБ",
-				u.Services, who.tenant.Services, u.Replicas, who.tenant.Replicas, u.CPU, who.tenant.CPU, u.MiB, who.tenant.MiB))
+			l := who.tenant.Quota
+			return nil, bad(fmt.Sprintf("Превышена квота: проектов %d из %s, копий %d из %s, CPU %d из %s, памяти %d из %s МиБ",
+				u.Services, quotaText(l.Services), u.Replicas, quotaText(l.Replicas), u.CPU, quotaText(l.CPU), u.MiB, quotaText(l.MiB)))
 		}
 	}
 	if len(a.Binary) > 0 {
@@ -1095,7 +1115,7 @@ func (q *queue) hostingAdmin(a hostingAdmin, now time.Time) (any, error) {
 	switch a.Action {
 	case "invite":
 		if a.Days < 1 || a.Days > 365 || a.MaxUses < 1 || a.MaxUses > 1000 || !validQuota(a.Quota) {
-			return nil, bad("Срок от 1 до 365 дней, регистраций от 1 до 1000, лимиты не отрицательные")
+			return nil, bad("Срок действия — от 1 до 365 дней, число регистраций — от 1 до 1000; лимиты неотрицательны либо не ограничены")
 		}
 		code := rand.Text() + rand.Text()
 		inv := Invite{ID: rand.Text(), Hash: digest([]byte(code)), Note: clip(a.Note, 200), Quota: a.Quota,
@@ -1109,7 +1129,7 @@ func (q *queue) hostingAdmin(a hostingAdmin, now time.Time) (any, error) {
 		db.Tenants = slices.Clone(q.Tenants)
 		i := slices.IndexFunc(db.Tenants, func(t Tenant) bool { return t.ID == a.ID })
 		if i < 0 || !validQuota(a.Quota) {
-			return nil, bad("Пользователь не найден или лимиты некорректны")
+			return nil, bad("Пользователь не найден, либо лимиты заданы некорректно")
 		}
 		db.Tenants[i].Quota = a.Quota
 		db.Tenants[i].Suspended = a.Suspended
@@ -1159,7 +1179,8 @@ func (q *queue) hostingAdmin(a hostingAdmin, now time.Time) (any, error) {
 }
 
 func validQuota(u Quota) bool {
-	return u.Services >= 0 && u.Services <= maxServices && u.Replicas >= 0 && u.Replicas <= 1000 && u.CPU >= 0 && u.CPU <= 4096 && u.MiB >= 0 && u.MiB <= 1<<30
+	ok := func(v, max int) bool { return v == Unlimited || v >= 0 && v <= max }
+	return ok(u.Services, maxServices) && ok(u.Replicas, 1000) && ok(u.CPU, 4096) && ok(u.MiB, 1<<30) && ok(u.Domains, 1000) && ok(u.BuildMinutes, 1440)
 }
 
 // join registers a user with an invite code and returns the user's key once.
@@ -1294,6 +1315,10 @@ func (q *queue) whyWaiting(s *Service) string {
 	switch {
 	case hosting == 0:
 		return "Нет устройств с хостингом. Подключите агент с флагом -allow-hosting."
+	case allowed == 0 && s.Device != "":
+		return "Устройство " + s.Device + ", за которым закреплён проект, не в сети, на паузе или не подходит."
+	case allowed == 0 && s.Builder != "":
+		return "Ни одно устройство хостинга не поддерживает сборку «" + s.Builder + "». Требуется агент с флагом -allow-docker и установленным сборщиком."
 	case allowed == 0 && s.Owner != "":
 		return "Ни одно устройство не открыто для сервисов пользователей. Включите это на вкладке «Хостинг»."
 	case allowed == 0:

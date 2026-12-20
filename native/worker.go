@@ -44,13 +44,13 @@ type computation struct {
 func check(j Job, node Node, free Resources, seen map[string]bool) error {
 	switch {
 	case j.ID == "" || seen[j.ID]:
-		return errors.New("duplicate assignment")
+		return errors.New("повторное назначение задачи")
 	case !j.Task.valid():
-		return fmt.Errorf("agent %s cannot run this task kind %q; update the agent", version, j.Kind)
+		return fmt.Errorf("агент %s не поддерживает задачи типа %q; требуется обновление агента", version, j.Kind)
 	case j.GPU && node.GPU == "":
-		return errors.New("no GPU on this agent")
+		return errors.New("на устройстве отсутствует GPU")
 	case !j.Resources.fits(free):
-		return errors.New("assignment exceeds free resources of the agent")
+		return errors.New("назначение превышает свободные ресурсы агента")
 	}
 	return nil
 }

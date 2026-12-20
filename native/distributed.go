@@ -70,7 +70,7 @@ func (q *queue) submitGroup(a request, now time.Time) (Job, error) {
 		p.PartMiB = min(256, t.MiB)
 	}
 	if p.PartMiB < 128 || p.PartMiB > t.MiB {
-		return Job{}, bad("На одну часть нужно от 128 МиБ до общего лимита памяти")
+		return Job{}, bad("Память на часть должна составлять от 128 МиБ до общего лимита памяти")
 	}
 	if !t.Resources.valid() || len(t.Name) > 160 || t.Timeout < 1 || t.Timeout > 86400 {
 		return Job{}, bad("Проверьте параметры задачи")
@@ -114,12 +114,12 @@ func (q *queue) submitGroup(a request, now time.Time) (Job, error) {
 			}
 		}
 		if len(inputs) < 2 || len(inputs) > maxParts {
-			return Job{}, bad("Нужно от 2 до 512 независимых блоков. Одиночная программа выполняется целиком.")
+			return Job{}, bad("Требуется от 2 до 512 независимых блоков. Одиночная программа выполняется целиком.")
 		}
 		p.Parts = len(inputs)
 	}
 	if len(q.Jobs)+len(inputs)+1 > 2000 {
-		return Job{}, bad("Недостаточно места в очереди. Удалите старые задания.")
+		return Job{}, bad("Недостаточно места в очереди. Удалите устаревшие задачи.")
 	}
 	t.Input = ""
 	root := Job{Task: t, ID: rand.Text(), Created: now.Unix(), State: "pending", Plan: &p}

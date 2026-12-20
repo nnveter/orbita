@@ -14,7 +14,7 @@ const projectApi = (body) => hostApi('project', body);
 const absolute = (u) => (u.startsWith('/') ? location.origin + u : u);
 const shortURL = (u) => absolute(u).replace(/^https?:\/\//, '').replace(/\/$/, '');
 const kindName = { static: 'Сайт', app: 'Приложение' };
-const targetName = (d) => (d.Target === 'production' ? 'Продакшен' : d.PR ? `PR #${d.PR}` : 'Превью');
+const targetName = (d) => (d.Target === 'production' ? 'Основная' : d.PR ? `PR #${d.PR}` : 'Предпросмотр');
 const depStates = { queued: 'В очереди', building: 'Сборка', ready: 'Готов', error: 'Ошибка', canceled: 'Отменён' };
 const depClass = { queued: 'pending', building: 'running', ready: 'done', error: 'failed', canceled: 'cancelled' };
 
@@ -31,7 +31,7 @@ function startTenant() {
   const tick = async () => {
     try {
       tenantState = await hostApi('state');
-      setLive(true, 'Обновляется');
+      setLive(true, 'Обновление каждые 3 с');
       render();
       refreshSheet();
     } catch (e) {
@@ -54,8 +54,8 @@ function joinScreen(code) {
   box.id = 'joinForm';
   box.className = 'auth';
   box.innerHTML = `<div class="mark" aria-hidden="true"><i></i></div><h1>Хостинг Орбиты</h1>
-<p>Вас пригласили размещать проекты: сайты, API и приложения. Придумайте имя, под ним вас увидит администратор.</p>
-<label class="field"><span class="sr">Ваше имя</span><input id="joinName" required minlength="2" maxlength="64" placeholder="Ваше имя или название команды" autocomplete="name"></label>
+<p>Вам предоставлена возможность размещать проекты: сайты, API и приложения. Укажите имя, под которым учётная запись будет отображаться администратору.</p>
+<label class="field"><span class="sr">Имя пользователя</span><input id="joinName" required minlength="2" maxlength="64" placeholder="Имя пользователя или название команды" autocomplete="name"></label>
 <small id="joinProblem" role="alert"></small>
 <button class="primary wide">Зарегистрироваться</button>`;
   $('login').append(box);
@@ -70,8 +70,8 @@ function joinScreen(code) {
       });
       if (!res.ok) throw Error((await res.text()).trim());
       const out = await res.json();
-      box.innerHTML = `<div class="mark" aria-hidden="true"><i></i></div><h1>Готово, ${esc(out.Name)}</h1>
-<p>Это ваш ключ для входа. Он показывается один раз, сохраните его в менеджере паролей.</p>
+      box.innerHTML = `<div class="mark" aria-hidden="true"><i></i></div><h1>Регистрация завершена</h1>
+<p>Ключ для входа учётной записи «${esc(out.Name)}» отображается однократно. Сохраните его в менеджере паролей.</p>
 <div class="keyline"><pre id="joinKey" class="secret">${esc(out.Token)}</pre><button type="button" data-copy="joinKey" title="Скопировать">${icon('copy', 16)}</button></div>
 <button type="button" class="primary wide" id="joinEnter">Перейти к проектам</button>`;
       $('joinEnter').onclick = () => {
@@ -94,12 +94,12 @@ function hostingLede() {
     if (!tenantState) return 'Загрузка…';
     const q = h.Quota || {},
       u = h.Usage || {};
-    return `${esc(h.Name)}: проектов <b>${u.Services} из ${q.Services}</b>, памяти <b>${mib(u.MiB)} из ${mib(q.MiB)}</b>, доменов ${u.Domains} из ${q.Domains}${q.BuildMinutes ? `, сборка ${u.BuildMinutes} из ${q.BuildMinutes} мин в сутки` : ''}.`;
+    return `${esc(h.Name)}: проектов <b>${u.Services} из ${lim(q.Services)}</b>, памяти <b>${mib(u.MiB)} из ${lim(q.MiB, mib)}</b>, доменов ${u.Domains} из ${lim(q.Domains)}, сборка ${u.BuildMinutes} из ${lim(q.BuildMinutes)} мин в сутки.`;
   }
   const ps = h.Projects || [];
   const live = ps.filter((p) => p.Service?.Running > 0).length;
   const hosts = h.Hosts || [];
-  if (!hosts.length) return 'Чтобы размещать проекты, подключите устройство с хостингом.';
+  if (!hosts.length) return 'Для размещения проектов необходимо подключить устройство с разрешённым хостингом.';
   return `${count(ps.length, 'проект', 'проекта', 'проектов')}, работают ${live}. ${count(hosts.length, 'устройство принимает', 'устройства принимают', 'устройств принимают')} сервисы, напрямую доступно ${hosts.filter((x) => x.Route === 'direct').length}.`;
 }
 
@@ -128,11 +128,11 @@ function renderHosting() {
 function projectStatus(p) {
   const s = p.Service;
   if (p.State === 'building' || p.State === 'queued') return ['running', 'Сборка'];
-  if (!p.Production) return p.State === 'error' ? ['failed', 'Ошибка сборки'] : ['pending', 'Нет деплоя'];
+  if (!p.Production) return p.State === 'error' ? ['failed', 'Ошибка сборки'] : ['pending', 'Не развёрнут'];
   if (s?.Stopped) return ['cancelled', 'Остановлен'];
   if (s?.Running > 0) return ['done', 'Работает'];
-  if (p.Sleep && !s?.Items?.length) return ['pending', 'Спит'];
-  if (s?.Waiting) return ['pending', 'Ждёт устройство'];
+  if (p.Sleep && !s?.Items?.length) return ['pending', 'Приостановлен'];
+  if (s?.Waiting) return ['pending', 'Ожидает устройство'];
   return ['pending', 'Запускается'];
 }
 function replicaSummary(s) {
@@ -145,10 +145,10 @@ function replicaSummary(s) {
 function projectsTab(h) {
   const ps = h.Projects || [];
   if (!ps.length)
-    return `<div class="start"><h2>Первый проект</h2><ol>
-<li><span class="n">1</span><div><b>Импортируйте репозиторий</b><span>Укажите GitHub-репозиторий. Орбита определит фреймворк, соберёт проект на устройстве и выдаст адрес.</span></div><button class="primary" data-newproject>Новый проект</button></li>
-<li><span class="n">2</span><div><b>Каждый push — новый деплой</b><span>Коммиты в основную ветку попадают в продакшен, другие ветки и pull request'ы получают свои ссылки для проверки.</span></div></li>
-<li><span class="n">3</span><div><b>Подключите домен</b><span>example.com на один проект, example.com/api на другой. Сертификаты выпускаются автоматически.</span></div></li>
+    return `<div class="start"><h2>Создание первого проекта</h2><ol>
+<li><span class="n">1</span><div><b>Импортируйте репозиторий</b><span>Укажите репозиторий GitHub. Орбита определит конфигурацию проекта, выполнит сборку на устройстве и назначит адрес.</span></div><button class="primary" data-newproject>Новый проект</button></li>
+<li><span class="n">2</span><div><b>Автоматическое развёртывание</b><span>Изменения в основной ветке публикуются как основная версия, остальные ветки и запросы на слияние получают отдельные адреса для предварительного просмотра.</span></div></li>
+<li><span class="n">3</span><div><b>Подключите домен</b><span>example.com может обслуживаться одним проектом, а example.com/api — другим. Сертификаты выпускаются автоматически.</span></div></li>
 </ol></div>`;
   return `<div class="projects">${ps
     .map((p) => {
@@ -169,9 +169,9 @@ function projectsTab(h) {
 function devicesTab(h) {
   const hosts = h.Hosts || [];
   if (!hosts.length)
-    return `<div class="start"><h2>Нет устройств с хостингом</h2><ol>
-<li><span class="n">1</span><div><b>Разрешите хостинг на устройстве</b><span>При подключении отметьте «Разрешить хостинг сервисов» или запустите агент с флагом <code>-allow-hosting</code>.</span></div><button data-pair>Подключить устройство</button></li>
-<li><span class="n">2</span><div><b>По желанию откройте порт</b><span>С флагом <code>-host-listen :8790</code> Main проверит, может ли он подключаться к устройству напрямую. Без этого трафик идёт через исходящий туннель, белый IP не нужен.</span></div></li>
+    return `<div class="start"><h2>Устройства с хостингом отсутствуют</h2><ol>
+<li><span class="n">1</span><div><b>Разрешите хостинг на устройстве</b><span>При подключении устройства отметьте параметр «Разрешить хостинг сайтов и приложений» или запустите агент с флагом <code>-allow-hosting</code>.</span></div><button data-pair>Подключить устройство</button></li>
+<li><span class="n">2</span><div><b>Откройте порт (необязательно)</b><span>С флагом <code>-host-listen :8790</code> Main проверяет возможность прямого подключения к устройству. В противном случае трафик передаётся через исходящий туннель, публичный IP-адрес не требуется.</span></div></li>
 </ol></div>`;
   return `<div class="hostlist">${hosts
     .map((x) => {
@@ -185,21 +185,23 @@ function devicesTab(h) {
       return `<div class="hostrow">
   <div class="who"><b><i class="dot ${x.Replicas ? 'busy' : 'idle'}"></i><span>${esc(x.Name)}</span></b><small>${route}</small></div>
   <div class="meters"><div class="track thin"><span class="seg" style="left:0;width:${Math.min(100, (100 * used) / Math.max(1, x.Total.MiB))}%;--h:268"></span></div><small class="muted">${count(x.Replicas, 'копия', 'копии', 'копий')} сервисов, свободно ${mib(x.Free.MiB)} из ${mib(x.Total.MiB)}</small></div>
+  ${x.Builders?.length ? `<small class="muted builders">Docker: ${x.Builders.map((b) => builderNames[b] || b).join(', ')}</small>` : ''}
   <label class="check" title="Разрешить размещать здесь проекты приглашённых пользователей"><input type="checkbox" data-share="${esc(x.Name)}" ${x.Shared ? 'checked' : ''}>Для пользователей</label>
 </div>`;
     })
     .join('')}</div>
-<p class="legend">Проекты пользователей размещаются только на устройствах с отметкой «Для пользователей». Копии одного проекта всегда на разных устройствах. Если устройство пропадает, его копии переезжают на другие.</p>`;
+<p class="legend">Проекты пользователей размещаются только на устройствах с отметкой «Для пользователей». Копии одного проекта всегда располагаются на разных устройствах; при отключении устройства его копии переносятся на другие.</p>`;
 }
 
+const lim = (v, f = (x) => x) => (v === unlimited ? '∞' : f(v));
 const quotaText = (q, u) =>
   [
-    ['проекты', u?.Services, q.Services],
-    ['копии', u?.Replicas, q.Replicas],
-    ['память', u ? mib(u.MiB) : null, mib(q.MiB)],
-    ['CPU', u?.CPU, q.CPU],
-    ['домены', u?.Domains, q.Domains],
-    ['сборка, мин/сут', u?.BuildMinutes, q.BuildMinutes || '∞'],
+    ['проекты', u?.Services, lim(q.Services)],
+    ['копии', u?.Replicas, lim(q.Replicas)],
+    ['память', u ? mib(u.MiB) : null, lim(q.MiB, mib)],
+    ['CPU', u?.CPU, lim(q.CPU)],
+    ['домены', u?.Domains, lim(q.Domains)],
+    ['сборка, мин/сут', u?.BuildMinutes, lim(q.BuildMinutes)],
   ]
     .map(([n, a, b]) => `<span>${n} <b>${a != null ? a + ' / ' : ''}${b}</b></span>`)
     .join('');
@@ -219,7 +221,7 @@ ${
 </div>`,
         )
         .join('')}</div>`
-    : '<p class="quiet">Пока никого. Создайте приглашение и отправьте ссылку человеку, которому хотите дать место для проектов.</p>'
+    : '<p class="quiet">Пользователи отсутствуют. Для предоставления доступа создайте приглашение и передайте ссылку пользователю.</p>'
 }</div>
 <div class="block"><div class="head"><h2>Приглашения</h2></div>
 ${
@@ -255,15 +257,15 @@ https:// {
     : '';
   return `<form id="hostSettings" class="grid narrow">
 <label>Публичный адрес Main<input id="publicURL" placeholder="https://cluster.example.com" value="${esc(s.PublicURL || '')}"></label>
-<p class="hint">Нужен для webhook GitHub, ссылок в статусах коммитов и проверки DNS своих доменов. Без HTTPS-адреса Main проверяет новые коммиты раз в минуту.${!s.PublicURL && location.protocol === 'https:' ? ` <button type="button" class="link" data-fill-url>Подставить ${esc(location.origin)}</button>` : ''}</p>
+<p class="hint">Используется для webhook GitHub, ссылок в статусах коммитов и проверки DNS собственных доменов. При отсутствии HTTPS-адреса Main проверяет наличие новых коммитов один раз в минуту.${!s.PublicURL && location.protocol === 'https:' ? ` <button type="button" class="link" data-fill-url>Подставить ${esc(location.origin)}</button>` : ''}</p>
 <div class="actions"><button class="primary">Сохранить</button></div>
 </form>
 <div class="block"><div class="head"><h2>Адреса проектов</h2></div>
 ${
   h.Domain
-    ? `<p>Проекты доступны по адресам <code>имя.${esc(h.Domain)}</code>, превью — <code>имя-xxxxxx.${esc(h.Domain)}</code>. Свои домены подключаются в настройках проекта.</p>
-<h3>Caddy</h3><p class="hint">Создайте DNS-записи <code>*.${esc(h.Domain)}</code> и своих доменов на VPS. Этот блок Caddyfile выпустит сертификаты для каждого проекта и домена, о котором знает Main.</p><pre id="caddyCfg">${esc(caddy)}</pre><div class="row"><button data-copy="caddyCfg">${icon('copy', 16)}Скопировать</button></div>`
-    : `<p>Сейчас проекты доступны по адресам вида <code>${esc(location.origin)}/s/имя/</code>. Чтобы у каждого проекта был свой поддомен и работали свои домены с HTTPS, задайте на Main переменную <code>ORBITA_HOSTING_DOMAIN=apps.example.com</code> и перезапустите его.</p>`
+    ? `<p>Проекты доступны по адресам <code>имя.${esc(h.Domain)}</code>, предварительные версии — <code>имя-xxxxxx.${esc(h.Domain)}</code>. Собственные домены подключаются в параметрах проекта.</p>
+<h3>Caddy</h3><p class="hint">Создайте DNS-записи <code>*.${esc(h.Domain)}</code> и собственных доменов, указывающие на сервер. Приведённый блок Caddyfile обеспечивает выпуск сертификатов для всех проектов и доменов, зарегистрированных в Main.</p><pre id="caddyCfg">${esc(caddy)}</pre><div class="row"><button data-copy="caddyCfg">${icon('copy', 16)}Скопировать</button></div>`
+    : `<p>В настоящее время проекты доступны по адресам вида <code>${esc(location.origin)}/s/имя/</code>. Для назначения проектам отдельных поддоменов и подключения собственных доменов с HTTPS задайте на Main переменную <code>ORBITA_HOSTING_DOMAIN=apps.example.com</code> и перезапустите его.</p>`
 }</div>`;
 }
 
@@ -271,7 +273,7 @@ ${
 function openServiceById(id) {
   const p = (hs().Projects || []).find((x) => 'p-' + x.ID === id || x.Deployments?.some((d) => 'd-' + d.ID === id));
   if (p) return openProject(p.ID);
-  toast('Это отдельный сервис без проекта');
+  toast('Сервис не связан с проектом');
 }
 
 let projectTab = 'overview';
@@ -284,7 +286,7 @@ function openProject(id, keep = false) {
   const [cls, text] = projectStatus(p);
   const tabs = [
     ['overview', 'Обзор'],
-    ['deployments', 'Деплои'],
+    ['deployments', 'Развёртывания'],
     ['domains', 'Домены'],
     ['settings', 'Настройки'],
   ];
@@ -308,40 +310,40 @@ function projectOverview(p) {
   let html = '';
   if (prod)
     html += `<dl class="facts">
-<dt>Продакшен</dt><dd><a href="${esc(absolute(p.URL))}" target="_blank" rel="noopener">${esc(shortURL(p.URL))}</a>${p.Domains?.length ? '<br>' + p.Domains.map((d) => `<a href="${esc(d.URL)}" target="_blank" rel="noopener">${esc(d.Domain + (d.Prefix === '/' ? '' : d.Prefix))}</a>${d.Verified ? '' : ' <span class="warnTag">ждёт DNS</span>'}`).join('<br>') : ''}</dd>
+<dt>Основная версия</dt><dd><a href="${esc(absolute(p.URL))}" target="_blank" rel="noopener">${esc(shortURL(p.URL))}</a>${p.Domains?.length ? '<br>' + p.Domains.map((d) => `<a href="${esc(d.URL)}" target="_blank" rel="noopener">${esc(d.Domain + (d.Prefix === '/' ? '' : d.Prefix))}</a>${d.Verified ? '' : ' <span class="warnTag">ожидает настройки DNS</span>'}`).join('<br>') : ''}</dd>
 <dt>Версия</dt><dd>${esc(prod.Message || 'Без описания')}<br><span class="muted">${prod.SHA ? `<code>${prod.SHA.slice(0, 7)}</code> ` : ''}${esc(prod.Branch || '')}${prod.Author ? ', ' + esc(prod.Author) : ''}, ${ago(prod.Created)}</span></dd>
 <dt>Источник</dt><dd>${p.Repo ? `<a href="https://github.com/${esc(p.Repo)}" target="_blank" rel="noopener">${esc(p.Repo)}</a>, ветка ${esc(p.Branch)}` : 'Загрузка архивом'}</dd>
-<dt>Обновления</dt><dd>${p.Repo ? (p.HookError ? `<span class="warnTag">${esc(p.HookError)}</span>` : 'Webhook GitHub подключён, каждый push разворачивается сам') : 'Новая версия загружается вручную'}</dd>
+<dt>Обновления</dt><dd>${p.Repo ? (p.HookError ? `<span class="warnTag">${esc(p.HookError)}</span>` : 'Webhook GitHub подключён, изменения развёртываются автоматически') : 'Новые версии загружаются вручную'}</dd>
 <dt>Фреймворк</dt><dd>${esc(p.Framework || '—')}, ${kindName[p.Kind]}</dd>
 </dl>`;
-  else html += `<p class="fit wait">${p.State === 'error' ? 'Сборка не удалась. Откройте журнал в разделе «Деплои».' : 'Идёт первый деплой. Здесь появится адрес, как только сборка закончится.'}</p>`;
+  else html += `<p class="fit wait">${p.State === 'error' ? 'Сборка завершилась ошибкой. Подробности приведены в журнале сборки в разделе «Развёртывания».' : 'Выполняется первое развёртывание. Адрес будет доступен после завершения сборки.'}</p>`;
   if (s) {
     html += `<h3>Копии</h3>${s.Waiting ? `<p class="fit wait">${esc(s.Waiting)}</p>` : ''}${
       s.Items?.length
         ? `<div class="replicas">${s.Items.map(
             (r) => `<details><summary><span class="state ${r.State === 'running' ? 'done' : r.State === 'failed' ? 'failed' : 'running'}">${{ running: 'Работает', starting: 'Запускается', assigned: 'Назначена', restarting: 'Перезапуск', failed: 'Сбой' }[r.State] || r.State}</span><b>${esc(r.Device)}</b><span class="muted">${r.Route === 'direct' ? 'напрямую' : 'туннель'} ${r.RTTMS} мс${r.Restarts ? `, перезапусков ${r.Restarts}` : ''}</span></summary>${r.Error ? `<pre class="bad">${esc(r.Error)}</pre>` : ''}<pre>${esc(r.Log || 'Журнал пуст')}</pre></details>`,
           ).join('')}</div>`
-        : `<p class="muted">${p.Sleep ? 'Проект спит, первый запрос его разбудит.' : 'Копии ещё не запущены.'}</p>`
+        : `<p class="muted">${p.Sleep ? 'Проект приостановлен из-за отсутствия посетителей; первый запрос возобновит его работу.' : 'Копии ещё не запущены.'}</p>`
     }<p class="hint">Запросов ${s.Requests}${s.Failures ? `, ошибок соединения ${s.Failures}` : ''}.</p>`;
   }
   html += `<div class="actions">${s ? `<button data-paction="${s.Stopped ? 'start' : 'stop'}">${icon(s.Stopped ? 'play' : 'pause', 16)}${s.Stopped ? 'Запустить' : 'Остановить'}</button>` : ''}${
-    p.Repo ? `<button class="primary" data-paction="deploy">${icon('rocket', 16)}Развернуть последний коммит</button>` : `<label class="button primary">${icon('upload', 16)}Загрузить новую версию<input type="file" data-upload hidden></label>`
+    p.Repo ? `<button class="primary" data-paction="deploy">${icon('rocket', 16)}Развернуть последнюю версию</button>` : `<label class="button primary">${icon('upload', 16)}Загрузить новую версию<input type="file" data-upload hidden></label>`
   }</div>`;
   return html;
 }
 
 function projectDeployments(p) {
   const ds = p.Deployments || [];
-  if (!ds.length) return '<p class="quiet">Деплоев пока нет.</p>';
+  if (!ds.length) return '<p class="quiet">Развёртывания отсутствуют.</p>';
   return `<div class="deploys">${ds
     .map(
       (d) => `<div class="dep">
   <span class="state ${depClass[d.State]}">${depStates[d.State]}</span>
-  <div class="what"><b>${esc(d.Message || 'Без описания')}</b><small>${d.Production ? '<span class="prodTag">Продакшен</span> ' : `<span class="ownerTag">${targetName(d)}</span> `}${d.SHA ? `<code>${d.SHA.slice(0, 7)}</code> ` : ''}${esc(d.Branch || '')}${d.Author ? ', ' + esc(d.Author) : ''}, ${ago(d.Created)}</small>${d.Error ? `<small class="badText">${esc(d.Error.split('\n')[0])}</small>` : ''}</div>
-  <div class="ops">${d.State === 'ready' ? `<a class="button ghost" href="${esc(absolute(d.URL))}" target="_blank" rel="noopener" title="${esc(shortURL(d.URL))}">${icon('external', 16)}</a>` : ''}${d.Job ? `<button class="ghost" data-log="${d.ID}" title="Журнал сборки">${icon('logs', 16)}</button>` : ''}${d.State === 'ready' && !d.Production ? `<button data-promote="${d.ID}">Сделать продакшеном</button>` : ''}${d.State === 'building' || d.State === 'queued' ? `<button class="ghost danger" data-cancel-dep="${d.ID}">Отменить</button>` : `<button class="ghost" data-redeploy="${d.ID}" title="Пересобрать">${icon('repeat', 16)}</button>`}</div>
+  <div class="what"><b>${esc(d.Message || 'Без описания')}</b><small>${d.Production ? '<span class="prodTag">Основная</span> ' : `<span class="ownerTag">${targetName(d)}</span> `}${d.SHA ? `<code>${d.SHA.slice(0, 7)}</code> ` : ''}${esc(d.Branch || '')}${d.Author ? ', ' + esc(d.Author) : ''}, ${ago(d.Created)}</small>${d.Error ? `<small class="badText">${esc(d.Error.split('\n')[0])}</small>` : ''}</div>
+  <div class="ops">${d.State === 'ready' ? `<a class="button ghost" href="${esc(absolute(d.URL))}" target="_blank" rel="noopener" title="${esc(shortURL(d.URL))}">${icon('external', 16)}</a>` : ''}${d.Job ? `<button class="ghost" data-log="${d.ID}" title="Журнал сборки">${icon('logs', 16)}</button>` : ''}${d.State === 'ready' && !d.Production ? `<button data-promote="${d.ID}">Сделать основной</button>` : ''}${d.State === 'building' || d.State === 'queued' ? `<button class="ghost danger" data-cancel-dep="${d.ID}">Отменить</button>` : `<button class="ghost" data-redeploy="${d.ID}" title="Пересобрать">${icon('repeat', 16)}</button>`}</div>
 </div>`,
     )
-    .join('')}</div><p class="legend">Продакшен меняется мгновенно: старая копия работает, пока новая не запустится. Превью засыпают через 15 минут без посетителей.</p>`;
+    .join('')}</div><p class="legend">Основная версия переключается без простоя: предыдущая копия обслуживает запросы до запуска новой. Предварительные версии приостанавливаются через 15 минут без посетителей.</p>`;
 }
 
 function projectDomains(p) {
@@ -351,51 +353,97 @@ function projectDomains(p) {
       ? `<div class="deploys">${ds
           .map(
             (d) => `<div class="dep">
-  <span class="state ${d.Verified ? 'done' : 'pending'}">${d.Verified ? 'Работает' : 'Ждёт DNS'}</span>
-  <div class="what"><b><a href="${esc(d.URL)}" target="_blank" rel="noopener">${esc(d.Domain)}${d.Prefix === '/' ? '' : esc(d.Prefix)}</a></b><small>${d.Verified ? (d.Strip ? `Путь ${esc(d.Prefix)} убирается перед передачей проекту` : 'Путь передаётся проекту как есть') : esc(d.Error || 'Проверяем DNS…')}</small></div>
-  <div class="ops">${d.Verified ? '' : `<button data-dverify="${esc(d.Domain)}">Проверить</button>${role === 'admin' ? `<button class="ghost" data-dforce="${esc(d.Domain)}" title="Отметить как настроенный без проверки DNS">Принять</button>` : ''}`}<button class="ghost danger" data-dremove="${esc(d.Domain)}" data-prefix="${esc(d.Prefix)}" aria-label="Убрать домен">${icon('trash', 16)}</button></div>
+  <span class="state ${d.Verified ? 'done' : 'pending'}">${d.Verified ? 'Работает' : 'Ожидает DNS'}</span>
+  <div class="what"><b><a href="${esc(d.URL)}" target="_blank" rel="noopener">${esc(d.Domain)}${d.Prefix === '/' ? '' : esc(d.Prefix)}</a></b><small>${d.Verified ? (d.Strip ? `Путь ${esc(d.Prefix)} убирается перед передачей проекту` : 'Путь передаётся проекту как есть') : esc(d.Error || 'Выполняется проверка DNS…')}</small></div>
+  <div class="ops">${d.Verified ? '' : `<button data-dverify="${esc(d.Domain)}">Проверить</button>${role === 'admin' ? `<button class="ghost" data-dforce="${esc(d.Domain)}" title="Подтвердить домен без проверки DNS">Подтвердить</button>` : ''}`}<button class="ghost danger" data-dremove="${esc(d.Domain)}" data-prefix="${esc(d.Prefix)}" aria-label="Отключить домен">${icon('trash', 16)}</button></div>
 </div>`,
           )
           .join('')}</div>`
-      : '<p class="quiet">Свои домены ещё не подключены.</p>'
+      : '<p class="quiet">Собственные домены не подключены.</p>'
   }
 <form id="domainForm" class="grid" style="margin-top:20px">
 <div class="cols"><label>Домен<input id="dName" required placeholder="example.com" autocomplete="off" spellcheck="false"></label><label>Путь<input id="dPrefix" value="/" placeholder="/ или /api"></label></div>
-<label class="check"><input type="checkbox" id="dStrip">Убирать путь перед передачей проекту (запрос /api/users придёт как /users)</label>
-<p class="hint">Один домен может вести на разные проекты: например example.com на сайт, а example.com/api на сервер. Main сам выберет проект по самому длинному подходящему пути. Создайте A-запись домена на IP Main или CNAME поддомена на адрес Main.</p>
+<label class="check"><input type="checkbox" id="dStrip">Удалять префикс пути перед передачей запроса (запрос /api/users поступит как /users)</label>
+<p class="hint">Один домен может обслуживаться несколькими проектами, например example.com — сайтом, а example.com/api — сервером. Main выбирает проект по наиболее длинному совпадающему префиксу пути. Создайте A-запись домена на IP-адрес Main или CNAME-запись поддомена на адрес Main.</p>
 <div class="actions"><button class="primary">Подключить домен</button></div></form>`;
 }
 
 /* Settings form shared by new projects and project settings */
+const builderNames = {
+  dockerfile: 'Dockerfile',
+  nixpacks: 'Nixpacks',
+  railpack: 'Railpack',
+  buildpacks: 'Cloud Native Buildpacks',
+  image: 'Готовый образ',
+};
 function settingsFields(v) {
   const env = Object.entries(v.Env || {})
     .map(([k, x]) => `${k}=${x}`)
     .join('\n');
-  return `<div class="segmented" role="radiogroup" aria-label="Тип"><label><input type="radio" name="pkind" value="static" ${v.Kind === 'static' ? 'checked' : ''}>${icon('globe', 16)}Сайт</label><label><input type="radio" name="pkind" value="app" ${v.Kind !== 'static' ? 'checked' : ''}>${icon('rocket', 16)}Приложение</label></div>
+  const kind = v.Kind || 'app';
+  const devices = (hs().Hosts || []).filter((x) => x.Name);
+  const radio = (value, ic, label) =>
+    `<label><input type="radio" name="pkind" value="${value}" ${kind === value ? 'checked' : ''}>${icon(ic, 16)}${label}</label>`;
+  return `<div class="segmented" role="radiogroup" aria-label="Тип проекта">${radio('static', 'globe', 'Сайт')}${radio('app', 'rocket', 'Приложение')}${radio('docker', 'docker', 'Контейнер')}</div>
 <p class="hint" id="kindHint2"></p>
-<div class="cols"><label>Фреймворк<input id="sFramework" value="${esc(v.Framework || '')}" placeholder="Определяется сам"></label><label>Папка проекта<input id="sRoot" value="${esc(v.Root || '')}" placeholder="Корень репозитория"></label></div>
+<div class="cols"><label>Фреймворк<input id="sFramework" value="${esc(v.Framework || '')}" placeholder="Определяется автоматически"></label><label>Папка проекта<input id="sRoot" value="${esc(v.Root || '')}" placeholder="Корень репозитория"></label></div>
+<div id="buildRows" class="grid">
 <label>Установка зависимостей<input id="sInstall" value="${esc(v.Install || '')}" placeholder="Например: npm ci" spellcheck="false"></label>
-<label>Сборка<input id="sBuild" value="${esc(v.Build || '')}" placeholder="Например: npm run build. Пусто — без сборки" spellcheck="false"></label>
-<label id="outRow">Папка с результатом<input id="sOutput" value="${esc(v.Output || '')}" placeholder="dist, build или пусто" spellcheck="false"></label>
+<label>Сборка<input id="sBuild" value="${esc(v.Build || '')}" placeholder="Например: npm run build. Пустое поле означает отсутствие сборки" spellcheck="false"></label>
+<label id="outRow">Папка с результатом сборки<input id="sOutput" value="${esc(v.Output || '')}" placeholder="dist, build или пусто" spellcheck="false"></label>
 <label id="startRow">Команда запуска<input id="sStart" value="${esc(v.Start || '')}" placeholder="Например: npm start или python app.py --port $PORT" spellcheck="false"></label>
-<label class="check" id="spaRow"><input type="checkbox" id="sSPA" ${v.SPA ? 'checked' : ''}>Одностраничное приложение: неизвестные пути отдают index.html</label>
+<label class="check" id="spaRow"><input type="checkbox" id="sSPA" ${v.SPA ? 'checked' : ''}>Одностраничное приложение: для неизвестных путей возвращается index.html</label>
+</div>
+<div id="dockerRows" class="grid">
+<div class="cols"><label>Способ сборки<select id="sBuilder" style="width:100%">${Object.entries(builderNames)
+    .map(([k, t]) => `<option value="${k}" ${(v.Builder || 'dockerfile') === k ? 'selected' : ''}>${t}</option>`)
+    .join('')}</select></label><label>Порт контейнера<input id="sPort" type="number" min="1" max="65535" value="${v.Port || 3000}"></label></div>
+<label id="dockerfileRow">Путь к Dockerfile<input id="sDockerfile" value="${esc(v.Dockerfile || 'Dockerfile')}" spellcheck="false"></label>
+<label id="imageRow">Образ<input id="sImage" value="${esc(v.Image || '')}" placeholder="Например: nginx:1.27 или ghcr.io/owner/app:latest" spellcheck="false"></label>
+<p class="hint" id="builderHint"></p>
+<label>Постоянный том<input id="sVolume" value="${esc(v.Volume || '')}" placeholder="Путь внутри контейнера, например /data. Пустое поле — без тома" spellcheck="false"></label>
+</div>
 <div class="cols"><label>Памяти на копию, МиБ<input id="sMiB" type="number" min="16" value="${v.MiB || 128}"></label><label>Копий, от<input id="sReplicas" type="number" min="1" max="16" value="${v.Replicas || 1}"></label><label>до<input id="sMax" type="number" min="1" max="16" value="${Math.max(v.MaxReplicas || 0, v.Replicas || 1)}"></label></div>
-<p class="hint">Если места хватает, Main добавит копии до верхней границы и разместит их на разных устройствах. Небольшие проекты удобно ставить с 64–128 МиБ.</p>
-<label class="check"><input type="checkbox" id="sSleep" ${v.Sleep ? 'checked' : ''}>Засыпать без посетителей через 15 минут, первый запрос разбудит</label>
+<p class="hint">При наличии свободных ресурсов Main добавляет копии вплоть до верхней границы и размещает их на разных устройствах. Для небольших проектов достаточно 64–128 МиБ.</p>
+<label class="check"><input type="checkbox" id="sSleep" ${v.Sleep ? 'checked' : ''}>Останавливать при отсутствии посетителей в течение 15 минут; первый запрос запускает проект повторно</label>
 <label>Переменные окружения<textarea id="sEnv" rows="3" placeholder="DATABASE_URL=postgres://...&#10;API_KEY=...">${esc(env)}</textarea></label>
 <details class="more"><summary>Дополнительно</summary><div class="grid">
-<div class="cols"><label>Гарантированных CPU<input id="sCPU" type="number" min="0" max="64" value="${v.CPU || 0}"></label><label>Диск на копию, ГиБ<input id="sDisk" type="number" min="0" step="0.5" value="${(v.DiskMiB || 0) / 1024}"></label><label>Памяти для сборки, МиБ<input id="sBuildMiB" type="number" min="256" value="${v.BuildMiB || 1536}"></label></div>
-<div class="cols"><label>Путь проверки здоровья<input id="sHealth" value="${esc(v.Health || '/')}"></label><label>ОС устройств<select id="sOS" style="width:100%"><option value="">Любая</option><option value="linux" ${v.OS === 'linux' ? 'selected' : ''}>Linux</option><option value="windows" ${v.OS === 'windows' ? 'selected' : ''}>Windows</option></select></label></div>
-<p class="hint">Приложение получает порт в переменной PORT и путь в BASE_PATH. Собранное приложение работает на устройствах той же ОС, где шла сборка.</p>
+<div class="cols"><label>Гарантированных CPU<input id="sCPU" type="number" min="0" max="64" value="${v.CPU || 0}"></label><label>Диск на копию, ГиБ<input id="sDisk" type="number" min="0" step="0.5" value="${(v.DiskMiB || 0) / 1024}"></label><label id="buildMemRow">Памяти для сборки, МиБ<input id="sBuildMiB" type="number" min="256" value="${v.BuildMiB || 1536}"></label></div>
+<div class="cols"><label>Путь проверки работоспособности<input id="sHealth" value="${esc(v.Health || '/')}"></label><label id="osRow">ОС устройств<select id="sOS" style="width:100%"><option value="">Любая</option><option value="linux" ${v.OS === 'linux' ? 'selected' : ''}>Linux</option><option value="windows" ${v.OS === 'windows' ? 'selected' : ''}>Windows</option></select></label>${
+    role === 'admin'
+      ? `<label>Устройство<select id="sDevice" style="width:100%"><option value="">Любое подходящее</option>${devices
+          .map((x) => `<option value="${esc(x.Name)}" ${v.Device === x.Name ? 'selected' : ''}>${esc(x.Name)}</option>`)
+          .join('')}${v.Device && !devices.some((x) => x.Name === v.Device) ? `<option value="${esc(v.Device)}" selected>${esc(v.Device)} (не в сети)</option>` : ''}</select></label>`
+      : ''
+  }</div>
+<p class="hint">Приложение получает номер порта в переменной PORT и префикс адреса в BASE_PATH. Собранное приложение запускается на устройствах той же операционной системы, на которой выполнялась сборка. Привязка к устройству необходима проекту с постоянным томом.</p>
 </div></details>`;
 }
 function syncKind() {
-  const app = document.querySelector('input[name=pkind]:checked')?.value === 'app';
+  const kind = document.querySelector('input[name=pkind]:checked')?.value;
+  const docker = kind === 'docker',
+    app = kind === 'app';
+  $('buildRows').hidden = docker;
+  $('dockerRows').hidden = !docker;
   $('startRow').hidden = !app;
-  $('spaRow').hidden = app;
-  $('kindHint2').textContent = app
-    ? 'Приложение запускается командой и слушает порт из переменной PORT: Node.js, Python, Go и другие серверы.'
-    : 'Статический сайт раздаётся напрямую из папки результата: HTML, Vite, React, Astro.';
+  $('spaRow').hidden = kind !== 'static';
+  $('buildMemRow').hidden = docker;
+  $('osRow').hidden = docker;
+  const b = $('sBuilder').value;
+  $('dockerfileRow').hidden = b !== 'dockerfile';
+  $('imageRow').hidden = b !== 'image';
+  $('builderHint').textContent = {
+    dockerfile: 'Образ собирается на устройстве хостинга по Dockerfile проекта.',
+    nixpacks: 'Nixpacks определяет язык и собирает образ без Dockerfile. На устройстве требуется установленный nixpacks.',
+    railpack: 'Railpack, преемник Nixpacks от Railway, собирает образ без Dockerfile. На устройстве требуются railpack и BuildKit.',
+    buildpacks: 'Образ собирается утилитой pack с набором Paketo Buildpacks. На устройстве требуется установленный pack.',
+    image: 'Готовый образ загружается из реестра. При повторном развёртывании загружается актуальная версия тега.',
+  }[b];
+  $('kindHint2').textContent = docker
+    ? 'Контейнер собирается и запускается Docker на устройстве хостинга с ограничением CPU и памяти. Требуется агент с флагом -allow-docker.'
+    : app
+      ? 'Приложение запускается командой и принимает запросы на порту из переменной PORT: Node.js, Python, Go и другие серверы.'
+      : 'Статический сайт раздаётся непосредственно из папки результата сборки: HTML, Vite, React, Astro.';
 }
 function readSettings() {
   const env = {};
@@ -423,21 +471,27 @@ function readSettings() {
     OS: $('sOS').value,
     BuildMiB: +$('sBuildMiB').value || 1536,
     DiskMiB: Math.round((+$('sDisk').value || 0) * 1024),
+    Builder: $('sBuilder').value,
+    Dockerfile: $('sDockerfile').value.trim(),
+    Image: $('sImage').value.trim(),
+    Port: +$('sPort').value || 3000,
+    Volume: $('sVolume').value.trim(),
+    Device: $('sDevice')?.value || '',
   };
 }
 
 function projectSettings(p) {
   return `<form id="projectForm" class="grid">${settingsFields(p)}
-${p.Repo ? `<div class="cols"><label>Ветка продакшена<input id="sBranch" value="${esc(p.Branch)}"></label><label>Новый токен GitHub<input id="sToken" type="password" placeholder="${p.HasToken ? 'Сохранён, оставьте пустым' : 'Не задан'}" autocomplete="off"></label></div>` : ''}
+${p.Repo ? `<div class="cols"><label>Ветка основной версии<input id="sBranch" value="${esc(p.Branch)}"></label><label>Новый токен GitHub<input id="sToken" type="password" placeholder="${p.HasToken ? 'Сохранён, оставьте пустым' : 'Не задан'}" autocomplete="off"></label></div>` : ''}
 <div class="actions"><button type="button" class="danger" data-paction="delete">${icon('trash', 16)}Удалить проект</button><button class="primary">Сохранить</button></div>
-<p class="hint">Команды сборки применяются к следующему деплою. Память, копии, переменные и команда запуска применяются сразу.</p></form>`;
+<p class="hint">Команды сборки применяются при следующем развёртывании. Память, число копий, переменные окружения и команда запуска применяются немедленно.</p></form>`;
 }
 
 function bindProject(p) {
   const f = $('projectForm');
   if (f) {
     syncKind();
-    f.oninput = (e) => e.target.name === 'pkind' && syncKind();
+    f.oninput = (e) => (e.target.name === 'pkind' || e.target.id === 'sBuilder') && syncKind();
     f.onsubmit = async (e) => {
       e.preventDefault();
       try {
@@ -457,7 +511,7 @@ function bindProject(p) {
       e.preventDefault();
       try {
         await projectApi({ Action: 'domain-add', ID: p.ID, Domain: $('dName').value.trim(), Prefix: $('dPrefix').value.trim() || '/', Strip: $('dStrip').checked });
-        toast('Домен добавлен, проверяем DNS');
+        toast('Домен добавлен, выполняется проверка DNS');
         $('dName').value = '';
       } catch (err) {
         fail(err);
@@ -470,7 +524,7 @@ function bindProject(p) {
       if (!file) return;
       try {
         await projectApi({ Action: 'deploy', ID: p.ID, Binary: await base64(file), File: file.name });
-        toast('Новая версия загружена, идёт деплой');
+        toast('Новая версия загружена, выполняется развёртывание');
       } catch (err) {
         fail(err);
       }
@@ -486,7 +540,7 @@ async function openLog(projectID, depID) {
       const pre = $('buildLog');
       if (!pre) return clearInterval(timer);
       const atEnd = pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 20;
-      pre.textContent = r.Log || 'Журнал пока пуст. Сборка ещё не началась или ждёт устройство с -allow-code.';
+      pre.textContent = r.Log || 'Журнал пуст: сборка ещё не начата или ожидает устройство с флагом -allow-code.';
       if (atEnd) pre.scrollTop = pre.scrollHeight;
       const p = hs().Projects?.find((x) => x.ID === projectID);
       const d = p?.Deployments?.find((x) => x.ID === depID);
@@ -508,13 +562,14 @@ function newProject() {
   sheet(
     'Новый проект',
     `<form id="np1" class="grid">
-<div class="segmented" role="radiogroup" aria-label="Источник"><label><input type="radio" name="src" value="github" checked>${icon('git', 16)}GitHub</label><label><input type="radio" name="src" value="upload">${icon('upload', 16)}Архив</label></div>
+<div class="segmented" role="radiogroup" aria-label="Источник"><label><input type="radio" name="src" value="github" checked>${icon('git', 16)}GitHub</label><label><input type="radio" name="src" value="upload">${icon('upload', 16)}Архив</label><label><input type="radio" name="src" value="image">${icon('docker', 16)}Образ</label></div>
 <div id="srcGitHub" class="grid">
 <label>Репозиторий<input id="npRepo" placeholder="https://github.com/owner/repo или owner/repo" autocomplete="off" spellcheck="false"></label>
-<label>Токен GitHub<input id="npToken" type="password" autocomplete="off" placeholder="Нужен для приватных репозиториев и автодеплоя"></label>
-<p class="hint">Создайте fine-grained токен для этого репозитория с правами Contents: read, Webhooks: read and write, Commit statuses: read and write. Токен хранится на Main в зашифрованном виде. Для публичного репозитория без автодеплоя токен не нужен.</p>
+<label>Токен GitHub<input id="npToken" type="password" autocomplete="off" placeholder="Требуется для закрытых репозиториев и автоматического развёртывания"></label>
+<p class="hint">Создайте fine-grained токен для данного репозитория с правами Contents: read, Webhooks: read and write, Commit statuses: read and write. Токен хранится на Main в зашифрованном виде. Для открытого репозитория без автоматического развёртывания токен не требуется.</p>
 <div class="cols"><label>Ветка<input id="npBranch" placeholder="Основная ветка репозитория"></label><label>Папка проекта<input id="npRoot" placeholder="Корень, или например apps/web"></label></div>
 </div>
+<div id="srcImage" class="grid" hidden><label>Образ из реестра<input id="npImage" placeholder="Например: nginx:1.27 или ghcr.io/owner/app:latest" autocomplete="off" spellcheck="false"></label><p class="hint">Образ запускается без сборки на устройстве хостинга с Docker. Порт и переменные окружения задаются на следующем шаге.</p></div>
 <div id="srcUpload" class="grid" hidden><label>Zip-архив проекта, до 32 МиБ<input id="npFile" type="file" accept=".zip,.html"></label><label>Папка проекта<input id="npRootU" placeholder="Корень архива"></label></div>
 <div class="actions"><button class="primary">Продолжить</button></div></form>`,
     { type: 'hostnew' },
@@ -523,17 +578,23 @@ function newProject() {
   f.oninput = () => {
     const gh = f.src.value === 'github';
     $('srcGitHub').hidden = !gh;
-    $('srcUpload').hidden = gh;
+    $('srcUpload').hidden = f.src.value !== 'upload';
+    $('srcImage').hidden = f.src.value !== 'image';
   };
   $('npRepo').focus();
   f.onsubmit = async (e) => {
     e.preventDefault();
     const btn = f.querySelector('button.primary');
     btn.disabled = true;
-    btn.textContent = 'Анализирую проект…';
+    btn.textContent = 'Выполняется анализ проекта…';
     try {
       let det;
-      if (f.src.value === 'github') {
+      if (f.src.value === 'image') {
+        const image = $('npImage').value.trim();
+        if (!image) throw Error('Укажите образ');
+        step1 = { source: 'image', name: image.split('/').pop().split(':')[0] };
+        det = { Framework: 'Образ', Kind: 'docker', Builder: 'image', Image: image, Port: 80, MiB: 128 };
+      } else if (f.src.value === 'github') {
         step1 = { source: 'github', Repo: $('npRepo').value.trim(), Token: $('npToken').value, Branch: $('npBranch').value.trim(), Root: $('npRoot').value.trim() };
         if (!step1.Repo) throw Error('Укажите репозиторий');
         const r = await projectApi({ Action: 'detect', ...step1 });
@@ -570,17 +631,23 @@ function step2(src, det) {
   const v = { ...det, Root: src.Root, Replicas: 1, MaxReplicas: 2, MiB: det.MiB || 128 };
   sheet(
     'Новый проект',
-    `<p class="fit">${det.Framework && det.Framework !== 'Other' ? `Определён фреймворк <b>${esc(det.Framework)}</b>. Проверьте настройки и разверните проект.` : 'Фреймворк не определён. Укажите команды сборки и запуска.'}</p>
+    `<p class="fit">${
+      src.source === 'image'
+        ? `Проект будет запущен из образа <b>${esc(det.Image)}</b>. Укажите порт, на котором образ принимает запросы.`
+        : det.Framework && det.Framework !== 'Other'
+          ? `Определена конфигурация <b>${esc(det.Framework)}</b>. Проверьте параметры и запустите развёртывание.`
+          : 'Конфигурацию определить не удалось. Укажите команды сборки и запуска либо выберите сборку в контейнере.'
+    }</p>
 <form id="np2" class="grid">
 <label>Имя проекта<input id="npName" required maxlength="32" pattern="[a-z0-9]([a-z0-9\\-]*[a-z0-9])?" value="${esc(slug(src.name))}"></label>
-<p class="hint">Латиница в нижнем регистре, цифры и дефисы. Имя станет частью адреса.</p>
+<p class="hint">Латиница в нижнем регистре, цифры и дефисы. Имя используется в адресе проекта.</p>
 ${settingsFields(v)}
 <div class="actions"><button type="button" data-back>Назад</button><button class="primary">${icon('rocket', 16)}Развернуть</button></div></form>`,
     { type: 'hostnew' },
   );
   syncKind();
   const f = $('np2');
-  f.oninput = (e) => e.target.name === 'pkind' && syncKind();
+  f.oninput = (e) => (e.target.name === 'pkind' || e.target.id === 'sBuilder') && syncKind();
   f.querySelector('[data-back]').onclick = newProject;
   f.onsubmit = async (e) => {
     e.preventDefault();
@@ -591,7 +658,7 @@ ${settingsFields(v)}
       if (src.source === 'github') Object.assign(body, { Repo: src.Repo, Token: src.Token, Branch: src.Branch });
       else Object.assign(body, { Binary: src.Binary, File: src.File });
       const out = await projectApi(body);
-      toast('Проект создан, идёт первый деплой');
+      toast('Проект создан, выполняется первое развёртывание');
       projectTab = 'deployments';
       hostTab = 'projects';
       if (role === 'tenant') tenantState = await hostApi('state');
@@ -604,18 +671,32 @@ ${settingsFields(v)}
 }
 
 /* Invites and users */
-function quotaForm(q) {
-  return `<div class="cols"><label>Проектов<input id="qServices" type="number" min="0" value="${q.Services ?? 2}"></label><label>Копий всего<input id="qReplicas" type="number" min="0" value="${q.Replicas ?? 4}"></label><label>Доменов<input id="qDomains" type="number" min="0" value="${q.Domains ?? 1}"></label></div>
-<div class="cols"><label>Памяти всего, МиБ<input id="qMiB" type="number" min="0" value="${q.MiB ?? 512}"></label><label>Гарантированных CPU<input id="qCPU" type="number" min="0" value="${q.CPU ?? 0}"></label><label>Минут сборки в сутки<input id="qBuild" type="number" min="0" value="${q.BuildMinutes ?? 60}"></label></div>
-<p class="hint">0 минут сборки — без ограничения. Пользователь видит свои лимиты и использование.</p>`;
+const unlimited = -1;
+function quotaField(id, label, value, step = 1) {
+  const free = value === unlimited;
+  return `<label>${label}<span class="qfield"><input id="${id}" type="number" min="0" step="${step}" value="${free ? '' : value}" data-prev="${free ? '' : value}" ${free ? 'disabled placeholder="без лимита"' : ''}><span class="check"><input type="checkbox" data-unlimited="${id}" ${free ? 'checked' : ''} title="Без ограничений">∞</span></span></label>`;
 }
+function quotaForm(q) {
+  return `<div class="cols">${quotaField('qServices', 'Проектов', q.Services ?? 2)}${quotaField('qReplicas', 'Копий всего', q.Replicas ?? 4)}${quotaField('qDomains', 'Доменов', q.Domains ?? 1)}</div>
+<div class="cols">${quotaField('qMiB', 'Памяти всего, МиБ', q.MiB ?? 512)}${quotaField('qCPU', 'Гарантированных CPU', q.CPU ?? 0)}${quotaField('qBuild', 'Минут сборки в сутки', q.BuildMinutes ?? 60)}</div>
+<p class="hint">Отметка ∞ снимает ограничение. Значение 0 запрещает соответствующий ресурс, например сборку проектов. Пользователю доступны сведения о собственных лимитах и их использовании.</p>`;
+}
+const quotaValue = (id) => (document.querySelector(`[data-unlimited="${id}"]`).checked ? unlimited : +$(id).value || 0);
 const readQuota = () => ({
-  Services: +$('qServices').value,
-  Replicas: +$('qReplicas').value,
-  Domains: +$('qDomains').value,
-  MiB: +$('qMiB').value,
-  CPU: +$('qCPU').value,
-  BuildMinutes: +$('qBuild').value,
+  Services: quotaValue('qServices'),
+  Replicas: quotaValue('qReplicas'),
+  Domains: quotaValue('qDomains'),
+  MiB: quotaValue('qMiB'),
+  CPU: quotaValue('qCPU'),
+  BuildMinutes: quotaValue('qBuild'),
+});
+document.addEventListener('change', (e) => {
+  const id = e.target.dataset?.unlimited;
+  if (!id) return;
+  const f = $(id);
+  f.disabled = e.target.checked;
+  if (f.disabled) [f.dataset.prev, f.value, f.placeholder] = [f.value, '', 'без лимита'];
+  else [f.value, f.placeholder] = [f.dataset.prev || '0', ''];
 });
 function invite() {
   modal(
@@ -631,7 +712,7 @@ function invite() {
       const link = location.origin + '/#join=' + r.Code;
       modal(
         'Ссылка-приглашение',
-        `<p class="hint" style="margin:0 0 10px">Отправьте ссылку человеку. Она показывается один раз. По ней он зарегистрируется и получит свой ключ для входа.</p><pre id="invLink" class="secret">${esc(link)}</pre><div class="row"><button data-copy="invLink">${icon('copy', 16)}Скопировать</button></div>`,
+        `<p class="hint" style="margin:0 0 10px">Ссылка отображается однократно. Передайте её пользователю: по ссылке он сможет зарегистрироваться и получить ключ для входа.</p><pre id="invLink" class="secret">${esc(link)}</pre><div class="row"><button data-copy="invLink">${icon('copy', 16)}Скопировать</button></div>`,
       );
     } catch (err) {
       fail(err);
@@ -693,13 +774,13 @@ document.addEventListener('click', async (e) => {
     }
     if (d.tenantDelete) {
       const t = hs().Tenants.find((x) => x.ID === d.tenantDelete);
-      if (!(await ask('Удалить пользователя ' + t.Name + '?', 'Его проекты, деплои и домены будут удалены.', 'Удалить'))) return;
+      if (!(await ask('Удалить пользователя ' + t.Name + '?', 'Проекты, развёртывания и домены пользователя будут удалены.', 'Удалить'))) return;
       await hostApi('admin', { Action: 'delete-tenant', ID: t.ID });
       return toast('Пользователь удалён');
     }
     if (!p) return;
     if (d.paction === 'delete') {
-      if (!(await ask('Удалить проект ' + p.Name + '?', 'Деплои, домены и копии будут удалены, webhook в GitHub отключён.', 'Удалить проект'))) return;
+      if (!(await ask('Удалить проект ' + p.Name + '?', 'Развёртывания, домены и копии будут удалены, webhook в GitHub будет отключён.', 'Удалить проект'))) return;
       await projectApi({ Action: 'delete', ID: p.ID });
       closeLayer($('sheet'));
       return toast('Проект удалён');
@@ -708,12 +789,12 @@ document.addEventListener('click', async (e) => {
       b.disabled = true;
       await projectApi({ Action: d.paction, ID: p.ID });
       b.disabled = false;
-      return toast({ deploy: 'Деплой запущен', stop: 'Проект остановлен', start: 'Проект запущен' }[d.paction]);
+      return toast({ deploy: 'Развёртывание запущено', stop: 'Проект остановлен', start: 'Проект запущен' }[d.paction]);
     }
     if (d.log) return openLog(p.ID, d.log);
     if (d.promote) {
       await projectApi({ Action: 'promote', ID: p.ID, Deployment: d.promote });
-      return toast('Деплой стал продакшеном');
+      return toast('Развёртывание назначено основной версией');
     }
     if (d.redeploy) {
       await projectApi({ Action: 'redeploy', ID: p.ID, Deployment: d.redeploy });
@@ -725,11 +806,11 @@ document.addEventListener('click', async (e) => {
     }
     if (d.dverify) {
       await projectApi({ Action: 'domain-verify', ID: p.ID, Domain: d.dverify });
-      return toast('Проверяем DNS');
+      return toast('Выполняется проверка DNS');
     }
     if (d.dforce) {
       await projectApi({ Action: 'domain-verify', ID: p.ID, Domain: d.dforce, Force: true });
-      return toast('Домен принят');
+      return toast('Домен подтверждён');
     }
     if (d.dremove) {
       await projectApi({ Action: 'domain-remove', ID: p.ID, Domain: d.dremove, Prefix: d.prefix });
@@ -745,7 +826,7 @@ document.addEventListener('change', async (e) => {
   if (!c) return;
   try {
     await hostApi('admin', { Action: 'share', Name: c.dataset.share, Shared: c.checked });
-    toast(c.checked ? 'Устройство открыто для проектов пользователей' : 'Проекты пользователей переедут с этого устройства');
+    toast(c.checked ? 'Устройство открыто для проектов пользователей' : 'Проекты пользователей будут перенесены на другие устройства');
   } catch (err) {
     c.checked = !c.checked;
     fail(err);

@@ -135,7 +135,7 @@ func (a *request) readSubmit(q *queue, r *http.Request) error {
 	}
 	if a.Kind != "local" && a.Kind != "wasm" && a.Kind != "program" {
 		if a.Input != "" || len(a.Batch) > 0 {
-			return bad("Для π входные данные не нужны")
+			return bad("Расчёт числа π не принимает входных данных")
 		}
 		return nil
 	}
@@ -209,7 +209,7 @@ func openInput(ctx context.Context, base, key string, n Node, j Job) (io.ReadClo
 	}
 	if resp.StatusCode != 200 || resp.ContentLength >= 0 && resp.ContentLength != j.Stream.Bytes {
 		resp.Body.Close()
-		return nil, fmt.Errorf("input unavailable: %s", resp.Status)
+		return nil, fmt.Errorf("входные данные недоступны: %s", resp.Status)
 	}
 	return resp.Body, nil
 }

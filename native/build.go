@@ -36,7 +36,7 @@ func runBuild(ctx context.Context, m *cachedModule, j Job, out io.Writer, base, 
 	src := filepath.Join(work, "src")
 	r, err := zip.NewReader(bytes.NewReader(m.binary), int64(len(m.binary)))
 	if err != nil {
-		return fmt.Errorf("source archive: %w", err)
+		return fmt.Errorf("исходный архив: %w", err)
 	}
 	if err := extractFiles(r.File, src, true); err != nil {
 		return err
@@ -240,7 +240,7 @@ func fetchToFile(ctx context.Context, req *http.Request, dest, want string) erro
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != 200 {
-		return fmt.Errorf("code download: %s", resp.Status)
+		return fmt.Errorf("не удалось загрузить код: %s", resp.Status)
 	}
 	f, err := os.CreateTemp(filepath.Dir(dest), ".code-*")
 	if err != nil {
@@ -252,7 +252,7 @@ func fetchToFile(ctx context.Context, req *http.Request, dest, want string) erro
 		err = e
 	}
 	if err == nil && hex.EncodeToString(h.Sum(nil)) != want {
-		err = errors.New("code mismatch")
+		err = errors.New("контрольная сумма кода не совпадает")
 	}
 	if err != nil {
 		os.Remove(f.Name())

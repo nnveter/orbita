@@ -48,7 +48,7 @@ func (q *queue) submit(a request, now time.Time) (any, error) {
 	}
 	if t.Kind == "wasm" {
 		if len(a.Binary) < 8 || len(a.Binary) > maxModule || string(a.Binary[:4]) != "\x00asm" {
-			return nil, bad("Нужен файл .wasm до 8 МиБ")
+			return nil, bad("Требуется файл .wasm размером до 8 МиБ")
 		}
 		t.Module = digest(a.Binary)
 	}
@@ -71,7 +71,7 @@ func (q *queue) submit(a request, now time.Time) (any, error) {
 		return q.submitGroup(a, now)
 	}
 	if len(a.Batch) > 1 && len(a.Name) > 152 {
-		return nil, bad("Сократите название группы")
+		return nil, bad("Название группы слишком длинное")
 	}
 	if a.Mode == "single" && len(a.Batch) > 1 {
 		return nil, bad("Одиночное задание принимает один блок")
@@ -86,7 +86,7 @@ func (q *queue) submit(a request, now time.Time) (any, error) {
 		a.Batch = []string{t.Input}
 	}
 	if len(a.Batch) > 100 || len(q.Jobs)+len(a.Batch) > 2000 {
-		return nil, bad("До 100 задач за раз и 2000 в истории. Удалите старые результаты.")
+		return nil, bad("Допускается до 100 задач за один раз и до 2000 в истории. Удалите устаревшие результаты.")
 	}
 	db := q.database
 	for i, data := range a.Batch {
@@ -124,7 +124,7 @@ func (q *queue) action(a request, now time.Time) (any, error) {
 		case "configure":
 			s := a.Agent
 			if s == nil || s.CPU < 0 || s.CPU > 4096 || s.MiB != 0 && (s.MiB < 128 || s.MiB > 1<<30) || s.DiskMiB < 0 || s.DiskMiB > 1<<30 {
-				return nil, bad("CPU от 1, памяти от 128 МиБ, диск не отрицательный")
+				return nil, bad("Допустимы значения CPU от 1, памяти от 128 МиБ и неотрицательный объём диска")
 			}
 			for _, v := range []string{s.Code, s.Hosting, s.GPU} {
 				if v != "" && v != "on" && v != "off" {
@@ -209,7 +209,7 @@ func (q *queue) action(a request, now time.Time) (any, error) {
 			db.Jobs[i].Priority = a.Priority
 		case "repeat":
 			if len(db.Jobs) >= 2000 {
-				return nil, bad("Удалите старые результаты")
+				return nil, bad("Удалите устаревшие результаты")
 			}
 			db.Jobs = append(db.Jobs, Job{Task: j.Task, ID: rand.Text(), Created: now.Unix(), State: "pending"})
 		case "delete":

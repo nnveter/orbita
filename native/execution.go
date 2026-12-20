@@ -70,7 +70,7 @@ func execute(parent context.Context, j Job, programs map[string]Program, base, k
 	var err error
 	defer func() {
 		if v := recover(); v != nil {
-			err = fmt.Errorf("execution: %v", v)
+			err = fmt.Errorf("аварийное завершение выполнения: %v", v)
 		}
 		if ctx.Err() != nil {
 			err = ctx.Err()
@@ -99,7 +99,7 @@ func execute(parent context.Context, j Job, programs map[string]Program, base, k
 	case "local":
 		p, ok := programs[j.Profile]
 		if !ok {
-			err = errors.New("unknown local program")
+			err = errors.New("локальная программа не описана в профилях устройства")
 			return
 		}
 		// The device owner fixes the executable and all arguments. Only stdin is remote.
@@ -126,7 +126,7 @@ func execute(parent context.Context, j Job, programs map[string]Program, base, k
 		err = runWASM(ctx, m.binary, j.Task, stdin, output, m.compiled)
 	case "program":
 		if !node.Code {
-			err = errors.New("this agent does not run uploaded code; start it with -allow-code")
+			err = errors.New("агент не выполняет загружаемый код; требуется запуск с флагом -allow-code")
 			return
 		}
 		var m *cachedModule
@@ -137,7 +137,7 @@ func execute(parent context.Context, j Job, programs map[string]Program, base, k
 		err = runProgram(ctx, m, j, stdin, output)
 	case "build":
 		if !node.Code {
-			err = errors.New("this agent does not build projects; start it with -allow-code")
+			err = errors.New("агент не выполняет сборку проектов; требуется запуск с флагом -allow-code")
 			return
 		}
 		var m *cachedModule
@@ -147,7 +147,7 @@ func execute(parent context.Context, j Job, programs map[string]Program, base, k
 		defer releaseModule(m)
 		err = runBuild(ctx, m, j, output, base, key, node)
 	default:
-		err = errors.New("unsupported task")
+		err = errors.New("тип задачи не поддерживается агентом")
 	}
 	return
 }
@@ -248,7 +248,7 @@ func fetchModule(ctx context.Context, base, key string, node Node, j Job) ([]byt
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != 200 {
-		return nil, fmt.Errorf("module: %s", resp.Status)
+		return nil, fmt.Errorf("не удалось загрузить модуль: %s", resp.Status)
 	}
 	var binary []byte
 	limit := int64(maxCode)
@@ -265,7 +265,7 @@ func fetchModule(ctx context.Context, base, key string, node Node, j Job) ([]byt
 		return nil, err
 	}
 	if int64(len(binary)) > limit || digest(binary) != j.Module {
-		return nil, errors.New("module mismatch")
+		return nil, errors.New("контрольная сумма модуля не совпадает")
 	}
 	return binary, nil
 }

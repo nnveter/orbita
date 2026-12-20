@@ -334,7 +334,9 @@ func (h *hoster) launch(r *hosted) {
 	}
 	var stop func()
 	var done <-chan error
-	if spec.Kind == "static" {
+	if spec.Kind == "docker" {
+		stop, done, err = h.startContainer(spec, dir, port, r.log)
+	} else if spec.Kind == "static" {
 		stop, done, err = serveStatic(dir, port, spec.SPA)
 	} else {
 		stop, done, err = h.startApp(spec, dir, port, r.log)
@@ -359,8 +361,11 @@ func (h *hoster) launch(r *hosted) {
 // prepare downloads and unpacks the service code once per digest and returns
 // the folder to run or serve.
 func (h *hoster) prepare(s replicaSpec) (string, error) {
+	if s.Module == "" {
+		return "", nil // a registry image needs no source
+	}
 	if !relPath(s.Dir) {
-		return "", errors.New("unsafe folder in deployment")
+		return "", errors.New("недопустимый путь к папке в развёртывании")
 	}
 	name := s.Module
 	if s.Strip {
@@ -482,7 +487,7 @@ func serveStatic(dir string, port int, spa bool) (func(), <-chan error, error) {
 	go func() {
 		err := srv.Serve(ln)
 		if errors.Is(err, http.ErrServerClosed) {
-			err = errors.New("stopped")
+			err = errors.New("остановлено")
 		}
 		done <- err
 	}()
@@ -544,7 +549,7 @@ func (h *hoster) startApp(s replicaSpec, dir string, port int, out io.Writer) (f
 		err := cmd.Wait()
 		os.RemoveAll(tmp)
 		if err == nil {
-			err = errors.New("process exited")
+			err = errors.New("процесс завершился")
 		}
 		done <- err
 	}()

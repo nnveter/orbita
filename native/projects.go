@@ -53,7 +53,8 @@ type Project struct {
 	Output, Start      string
 	Kind, Health, OS   string
 	SPA, Sleep         bool
-	Env                map[string]string `json:",omitempty"`
+	Container
+	Env map[string]string `json:",omitempty"`
 	Resources
 	Replicas, MaxReplicas int
 	BuildMiB              int
@@ -113,11 +114,23 @@ type preset struct {
 	Framework, Install, Build, Output, Start, Kind string
 	SPA                                            bool
 	MiB                                            int
+	Builder                                        string `json:",omitempty"`
+	Port                                           int    `json:",omitempty"`
 }
+
+var exposePattern = regexp.MustCompile(`(?mi)^\s*EXPOSE\s+(\d+)`)
 
 // detect guesses build settings from the files at the project root.
 func detect(files []string, read func(string) []byte) preset {
 	has := func(n string) bool { return slices.Contains(files, n) }
+	if has("Dockerfile") {
+		// An explicit Dockerfile wins: build exactly what the project describes.
+		p := preset{Framework: "Dockerfile", Kind: "docker", MiB: 256, Builder: "dockerfile", Port: 3000}
+		if m := exposePattern.FindSubmatch(read("Dockerfile")); m != nil {
+			fmt.Sscan(string(m[1]), &p.Port)
+		}
+		return p
+	}
 	install := "npm install"
 	switch {
 	case has("pnpm-lock.yaml"):
@@ -140,21 +153,21 @@ func detect(files []string, read func(string) []byte) preset {
 		}
 		switch {
 		case dep("next"):
-			return preset{"Next.js", install, "npm run build", "", "npx next start -H 127.0.0.1 -p $PORT", "app", false, 512}
+			return preset{"Next.js", install, "npm run build", "", "npx next start -H 127.0.0.1 -p $PORT", "app", false, 512, "", 0}
 		case dep("nuxt"):
-			return preset{"Nuxt", install, "npm run build", "", "node .output/server/index.mjs", "app", false, 256}
+			return preset{"Nuxt", install, "npm run build", "", "node .output/server/index.mjs", "app", false, 256, "", 0}
 		case dep("astro"):
-			return preset{"Astro", install, "npm run build", "dist", "", "static", false, 32}
+			return preset{"Astro", install, "npm run build", "dist", "", "static", false, 32, "", 0}
 		case dep("react-scripts"):
-			return preset{"Create React App", install, "npm run build", "build", "", "static", true, 32}
+			return preset{"Create React App", install, "npm run build", "build", "", "static", true, 32, "", 0}
 		case dep("vite"):
-			return preset{"Vite", install, "npm run build", "dist", "", "static", true, 32}
+			return preset{"Vite", install, "npm run build", "dist", "", "static", true, 32, "", 0}
 		case pkg.Scripts["start"] != "":
-			return preset{"Node.js", install, build, "", "npm start", "app", false, 256}
+			return preset{"Node.js", install, build, "", "npm start", "app", false, 256, "", 0}
 		case build != "":
-			return preset{"Static build", install, build, "dist", "", "static", true, 32}
+			return preset{"Static build", install, build, "dist", "", "static", true, 32, "", 0}
 		}
-		return preset{"Node.js", install, "", "", "node index.js", "app", false, 256}
+		return preset{"Node.js", install, "", "", "node index.js", "app", false, 256, "", 0}
 	}
 	if has("requirements.txt") || has("pyproject.toml") {
 		p := preset{Framework: "Python", Kind: "app", MiB: 128}
@@ -179,15 +192,15 @@ func detect(files []string, read func(string) []byte) preset {
 		return p
 	}
 	if has("go.mod") {
-		return preset{"Go", "", "go build -o server.bin .", "", "server.bin", "app", false, 64}
+		return preset{"Go", "", "go build -o server.bin .", "", "server.bin", "app", false, 64, "", 0}
 	}
 	if has("index.html") {
-		return preset{"Static HTML", "", "", "", "", "static", false, 16}
+		return preset{"Static HTML", "", "", "", "", "static", false, 16, "", 0}
 	}
 	if has("public/") {
-		return preset{"Static HTML", "", "", "public", "", "static", false, 16}
+		return preset{"Static HTML", "", "", "public", "", "static", false, 16, "", 0}
 	}
-	return preset{"Other", "", "", "", "", "app", false, 128}
+	return preset{"Other", "", "", "", "", "app", false, 128, "", 0}
 }
 
 // zipListing reads root names and small files from an uploaded archive,
@@ -275,11 +288,12 @@ type projectRequest struct {
 	Resources
 	Replicas, MaxReplicas, BuildMiB int
 	DiskMiB                         int
-	Binary                          []byte
-	File                            string
-	Domain, Prefix                  string
-	Strip, Force                    bool
-	PublicURL                       string
+	Container
+	Binary         []byte
+	File           string
+	Domain, Prefix string
+	Strip, Force   bool
+	PublicURL      string
 }
 
 func (q *queue) quotaOf(owner string) *Quota {
@@ -347,8 +361,15 @@ func settingsFrom(p *Project, a projectRequest) error {
 	if !relPath(strings.Trim(a.Root, "/")) || !relPath(strings.Trim(a.Output, "/")) {
 		return bad("Папки проекта и результата указываются относительно корня репозитория, без ..")
 	}
-	if a.Kind != "app" && a.Kind != "static" {
-		return bad("Тип: приложение или статический сайт")
+	if a.Kind != "app" && a.Kind != "static" && a.Kind != "docker" {
+		return bad("Тип проекта: сайт, приложение или контейнер")
+	}
+	if err := validContainer(&a.Container, a.Kind, a.Replicas); err != nil {
+		return err
+	}
+	if a.Kind == "docker" {
+		// Containers are built on the hosting device from the source.
+		a.Install, a.Build, a.Output, a.Start = "", "", "", ""
 	}
 	for _, c := range []string{a.Install, a.Build, a.Start} {
 		if len(c) > 1024 || strings.ContainsAny(c, "\x00\n\r") {
@@ -362,13 +383,13 @@ func settingsFrom(p *Project, a projectRequest) error {
 		return bad("ОС: linux, windows или любая")
 	}
 	if a.Replicas < 1 || a.Replicas > maxReplicas || a.MaxReplicas < 0 || a.MaxReplicas > maxReplicas || a.CPU < 0 || a.CPU > 64 || a.MiB < 16 || a.MiB > 1<<20 {
-		return bad("Реплик от 1 до 16, CPU от 0 до 64, памяти от 16 МиБ")
+		return bad("Допустимо от 1 до 16 копий, от 0 до 64 CPU и не менее 16 МиБ памяти")
 	}
 	if a.BuildMiB == 0 {
 		a.BuildMiB = defaultBuildMB
 	}
 	if a.BuildMiB < 256 || a.BuildMiB > 1<<20 {
-		return bad("Памяти для сборки от 256 МиБ")
+		return bad("Память для сборки должна составлять не менее 256 МиБ")
 	}
 	if a.DiskMiB < 0 || a.DiskMiB > 1<<30 {
 		return bad("Диск на копию не может быть отрицательным")
@@ -381,7 +402,7 @@ func settingsFrom(p *Project, a projectRequest) error {
 		return bad("Путь проверки начинается с /")
 	}
 	if len(a.Env) > 64 {
-		return bad("Не больше 64 переменных окружения")
+		return bad("Допускается не более 64 переменных окружения")
 	}
 	size := 0
 	for k, v := range a.Env {
@@ -391,12 +412,16 @@ func settingsFrom(p *Project, a projectRequest) error {
 		}
 	}
 	if size > 32<<10 {
-		return bad("Переменные окружения больше 32 КиБ")
+		return bad("Объём переменных окружения превышает 32 КиБ")
 	}
 	p.Root, p.Output = strings.Trim(a.Root, "/"), strings.Trim(a.Output, "/")
 	p.Framework, p.Install, p.Build, p.Start = clip(a.Framework, 40), strings.TrimSpace(a.Install), strings.TrimSpace(a.Build), strings.TrimSpace(a.Start)
 	p.Kind, p.Health, p.OS, p.SPA, p.Sleep, p.Env = a.Kind, health, a.OS, a.SPA, a.Sleep, a.Env
 	p.Resources, p.Replicas, p.MaxReplicas, p.BuildMiB, p.DiskMiB = a.Resources, a.Replicas, a.MaxReplicas, a.BuildMiB, a.DiskMiB
+	p.Container = a.Container
+	if p.Volume != "" {
+		p.MaxReplicas = 1
+	}
 	if p.MaxReplicas != 0 && p.MaxReplicas < p.Replicas {
 		p.MaxReplicas = p.Replicas
 	}
@@ -506,8 +531,8 @@ func (q *queue) createProject(r *http.Request, who role, owner string, a project
 		p.Token = q.seal.seal(a.Token)
 		p.LastSHA = commit.SHA
 		p.HookSecret = rand.Text() + rand.Text()
-	} else if len(a.Binary) == 0 {
-		return nil, bad("Укажите репозиторий GitHub или загрузите архив проекта")
+	} else if len(a.Binary) == 0 && !(a.Kind == "docker" && a.Builder == "image") {
+		return nil, bad("Укажите репозиторий GitHub, загрузите архив проекта или выберите готовый образ")
 	}
 	q.Lock()
 	if len(q.Projects) >= maxProjects {
@@ -516,7 +541,7 @@ func (q *queue) createProject(r *http.Request, who role, owner string, a project
 	}
 	if q.projectByName(a.Name) != nil || q.serviceByName(a.Name) != nil {
 		q.Unlock()
-		return nil, bad("Проект или сервис с таким именем уже есть")
+		return nil, bad("Проект или сервис с таким именем уже существует")
 	}
 	if err := q.checkQuota(owner, append(slices.Clone(q.Projects), p), q.Domains); err != nil {
 		q.Unlock()
@@ -549,7 +574,11 @@ func (q *queue) createProject(r *http.Request, who role, owner string, a project
 		}
 		return map[string]string{"ID": p.ID, "Deployment": d.ID}, nil
 	}
-	d, err := q.newDeployment(p.ID, "production", "", commitInfo{}, 0, "upload", a.Binary)
+	origin := "upload"
+	if len(a.Binary) == 0 {
+		origin = "image"
+	}
+	d, err := q.newDeployment(p.ID, "production", "", commitInfo{}, 0, origin, a.Binary)
 	if err != nil {
 		return nil, err
 	}
@@ -575,8 +604,8 @@ func (q *queue) checkQuota(owner string, projects []Project, domains []Domain) e
 	}
 	u := q.projectUsage(projects, q.Services, domains, owner)
 	if !u.fits(*limit) {
-		return bad(fmt.Sprintf("Превышена квота: проектов %d из %d, реплик %d из %d, CPU %d из %d, памяти %d из %d МиБ, доменов %d из %d",
-			u.Services, limit.Services, u.Replicas, limit.Replicas, u.CPU, limit.CPU, u.MiB, limit.MiB, u.Domains, limit.Domains))
+		return bad(fmt.Sprintf("Превышена квота: проектов %d из %s, копий %d из %s, CPU %d из %s, памяти %d из %s МиБ, доменов %d из %s",
+			u.Services, quotaText(limit.Services), u.Replicas, quotaText(limit.Replicas), u.CPU, quotaText(limit.CPU), u.MiB, quotaText(limit.MiB), u.Domains, quotaText(limit.Domains)))
 	}
 	return nil
 }
@@ -621,6 +650,9 @@ func (q *queue) newDeployment(projectID, target, branch string, c commitInfo, pr
 		}
 		d.Message = "Загружен архив"
 	}
+	if origin == "image" {
+		d.Message = "Образ " + p.Image
+	}
 	db := q.database
 	db.Deployments = append(slices.Clone(q.Deployments), d)
 	err := q.save(db)
@@ -647,7 +679,7 @@ func (q *queue) runDeployment(id string) {
 	dep, proj := *d, *p
 	token := q.seal.open(proj.Token)
 	q.Unlock()
-	if dep.Code == "" {
+	if dep.Code == "" && dep.Origin == "github" {
 		q.ghStatus(proj, dep, "pending", "Загрузка исходников")
 		data, err := q.gh.archive(proj.Repo, dep.SHA, token, maxSource)
 		if err != nil {
@@ -674,6 +706,9 @@ func (q *queue) runDeployment(id string) {
 	if script == "" {
 		// Nothing to build: the source itself is the deployment.
 		d.Artifact, d.Dir, d.State, d.Ready = d.Code, path.Join(proj.Root, proj.Output), "ready", time.Now().Unix()
+		if proj.Kind == "docker" {
+			d.Dir = proj.Root
+		}
 		if d.Dir == "." {
 			d.Dir = ""
 		}
@@ -685,8 +720,11 @@ func (q *queue) runDeployment(id string) {
 		return
 	}
 	if proj.Owner != "" {
-		if t := q.tenant(proj.Owner); t != nil && t.BuildMinutes > 0 && q.buildMinutes(proj.Owner, time.Now()) >= t.BuildMinutes {
-			d.State, d.Error = "error", "Исчерпан лимит минут сборки на сутки"
+		if t := q.tenant(proj.Owner); t != nil && t.BuildMinutes != Unlimited && q.buildMinutes(proj.Owner, time.Now()) >= t.BuildMinutes {
+			d.State, d.Error = "error", "Исчерпан суточный лимит времени сборки"
+			if t.BuildMinutes == 0 {
+				d.Error = "Квота пользователя не предусматривает сборку проектов"
+			}
 			q.save(db)
 			return
 		}
@@ -840,7 +878,8 @@ func (q *queue) syncServices(db *database, now time.Time) {
 	add := func(s Service) {
 		if o, ok := old[s.ID]; ok {
 			s.Created, s.Revision, s.Stopped = o.Created, o.Revision, o.Stopped
-			if o.Module != s.Module || o.Command != s.Command || o.Dir != s.Dir || o.Kind != s.Kind || o.SPA != s.SPA || o.Health != s.Health || fmt.Sprint(o.Env) != fmt.Sprint(s.Env) {
+			if o.Module != s.Module || o.Command != s.Command || o.Dir != s.Dir || o.Kind != s.Kind || o.SPA != s.SPA || o.Health != s.Health ||
+				fmt.Sprint(o.Env) != fmt.Sprint(s.Env) || o.Container != s.Container || o.Deployment != s.Deployment {
 				s.Revision++
 				s.Updated = now.Unix()
 			}
@@ -852,12 +891,12 @@ func (q *queue) syncServices(db *database, now time.Time) {
 	}
 	for _, p := range db.Projects {
 		base := Service{Owner: p.Owner, Kind: p.Kind, Command: p.Start, Health: p.Health, Env: p.Env, Resources: p.Resources,
-			SPA: p.SPA, Project: p.ID, File: "source.zip", DiskMiB: p.DiskMiB}
+			SPA: p.SPA, Project: p.ID, File: "source.zip", DiskMiB: p.DiskMiB, Container: p.Container}
 		if d, ok := deps[p.Production]; ok && d.State == "ready" {
 			s := base
 			s.ID, s.Name, s.Deployment, s.Module, s.Dir = "p-"+p.ID, p.Name, d.ID, d.Artifact, d.Dir
 			s.Replicas, s.MaxReplicas, s.Sleep, s.OS = p.Replicas, p.MaxReplicas, p.Sleep, d.OS
-			if p.Kind == "static" {
+			if p.Kind != "app" {
 				s.OS = ""
 			}
 			add(s)
@@ -874,7 +913,8 @@ func (q *queue) syncServices(db *database, now time.Time) {
 			s.ID, s.Name, s.Deployment, s.Module, s.Dir, s.OS = "d-"+d.ID, d.Alias, d.ID, d.Artifact, d.Dir, d.OS
 			s.Replicas, s.MaxReplicas, s.Sleep, s.Preview = 1, 1, true, true
 			s.Resources.CPU = 0
-			if p.Kind == "static" {
+			s.Volume, s.Device = "", "" // previews never touch production data
+			if p.Kind != "app" {
 				s.OS = ""
 			}
 			add(s)
@@ -900,6 +940,9 @@ func (q *queue) changeProject(r *http.Request, who role, owner string, a project
 			d, err := q.newDeployment(proj.ID, "production", "", commitInfo{}, 0, "upload", a.Binary)
 			return d, err
 		}
+		if proj.Repo == "" && proj.Builder == "image" {
+			return q.newDeployment(proj.ID, "production", "", commitInfo{}, 0, "image", nil)
+		}
 		if proj.Repo == "" {
 			return nil, bad("Загрузите новый архив проекта")
 		}
@@ -914,7 +957,7 @@ func (q *queue) changeProject(r *http.Request, who role, owner string, a project
 		d := q.deployment(a.Deployment)
 		if d == nil || d.Project != proj.ID {
 			q.Unlock()
-			return nil, bad("Деплой не найден")
+			return nil, bad("Развёртывание не найдено")
 		}
 		old := *d
 		q.Unlock()
@@ -953,7 +996,7 @@ func (q *queue) changeProject(r *http.Request, who role, owner string, a project
 	case "promote":
 		d := q.deployment(a.Deployment)
 		if d == nil || d.Project != proj.ID || d.State != "ready" {
-			return nil, bad("Сделать продакшеном можно только готовый деплой этого проекта")
+			return nil, bad("Основной версией может быть назначено только успешное развёртывание данного проекта")
 		}
 		db.Projects = slices.Clone(q.Projects)
 		for i := range db.Projects {
@@ -965,7 +1008,7 @@ func (q *queue) changeProject(r *http.Request, who role, owner string, a project
 	case "cancel":
 		d := q.deployment(a.Deployment)
 		if d == nil || d.Project != proj.ID {
-			return nil, bad("Деплой не найден")
+			return nil, bad("Развёртывание не найдено")
 		}
 		db.Deployments = slices.Clone(q.Deployments)
 		db.Jobs = slices.Clone(q.Jobs)
@@ -1070,7 +1113,7 @@ func (q *queue) changeProject(r *http.Request, who role, owner string, a project
 	case "logs":
 		d := q.deployment(a.Deployment)
 		if d == nil || d.Project != proj.ID {
-			return nil, bad("Деплой не найден")
+			return nil, bad("Развёртывание не найдено")
 		}
 		text := d.Error
 		if j, ok := q.find(d.Job); ok {
@@ -1488,4 +1531,12 @@ func (q *queue) projectView(p Project) projectView {
 		}
 	}
 	return v
+}
+
+// quotaText prints a quota value, with ∞ for no limit.
+func quotaText(v int) string {
+	if v == Unlimited {
+		return "∞"
+	}
+	return fmt.Sprint(v)
 }

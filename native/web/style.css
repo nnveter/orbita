@@ -1141,9 +1141,13 @@ form > .actions {
     color: var(--warn);
   }
 }
-form.grid {
+form.grid,
+form.grid div.grid {
   display: grid;
   gap: 16px;
+}
+form.grid div.grid[hidden] {
+  display: none;
 }
 .grid label,
 .lbl {
@@ -2198,4 +2202,26 @@ body.tenant #new {
 p.fit + label,
 p.fit + form {
   margin-top: 16px;
+}
+.qfield {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  & input[type='number'] {
+    flex: 1;
+    min-width: 0;
+    &:disabled {
+      background: transparent;
+      border-style: dashed;
+    }
+  }
+  & .check {
+    flex: none;
+    font-weight: 600;
+    color: var(--ink);
+    gap: 6px !important;
+  }
+}
+.hostrow .builders {
+  grid-column: 2;
 }

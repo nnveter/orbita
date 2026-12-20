@@ -2,7 +2,7 @@
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => '&#' + c.charCodeAt(0) + ';');
 const states = { running: 'Выполняется', pending: 'В очереди', done: 'Готово', failed: 'Ошибка', cancelled: 'Отменена' };
-const kinds = { pi: 'Расчёт π', wasm: 'WebAssembly', local: 'Профиль', program: 'Свой код' };
+const kinds = { pi: 'Расчёт π', wasm: 'WebAssembly', local: 'Профиль', program: 'Собственный код' };
 const merges = { pi: 'сумма вкладов π', json: 'массив JSON', sum: 'сумма чисел', lines: 'по строкам' };
 const audits = {
   submit: 'Новая задача',
@@ -194,12 +194,12 @@ async function api(path, body = {}, raw = false) {
       signal: AbortSignal.timeout(30000),
     });
   } catch {
-    throw Error('Main не отвечает. Проверьте подключение.');
+    throw Error('Main не отвечает. Проверьте сетевое подключение.');
   }
   if (current !== key) throw Error('Сеанс завершён');
   if (res.status === 401) {
     logout();
-    throw Error('Ключ не подошёл. Вставьте значение после знака «=».');
+    throw Error('Ключ не принят. Укажите значение, следующее за знаком «=».');
   }
   if (!res.ok) throw Error((await res.text()).slice(0, 300) || 'Ошибка Main');
   return raw ? res : res.json();
@@ -211,7 +211,7 @@ function setLive(on, text) {
   $('live').className = 'ghost live ' + (on ? 'on' : 'off');
   $('live').lastElementChild.textContent = text;
   $('offline').hidden = on;
-  if (!on) $('offline').textContent = 'Нет связи с Main. Показаны последние данные, переподключаюсь…';
+  if (!on) $('offline').textContent = 'Связь с Main прервана. Отображаются последние полученные данные, выполняется повторное подключение.';
 }
 async function connect() {
   stream?.abort();
@@ -227,7 +227,7 @@ async function connect() {
       });
       if (res.status === 401) {
         logout();
-        $('problem').textContent = 'Ключ не подошёл. Вставьте значение после знака «=».';
+        $('problem').textContent = 'Ключ не принят. Укажите значение, следующее за знаком «=».';
         return;
       }
       if (!res.ok || !res.body) throw Error(res.statusText);
@@ -270,7 +270,7 @@ function apply(d) {
     $('token').value = '';
     seen = new Set(d.Jobs.map((j) => j.ID));
   }
-  setLive(true, 'Обновляется вживую');
+  setLive(true, 'Данные актуальны');
   render();
   for (const j of d.Jobs) seen.add(j.ID);
   refreshSheet();
@@ -374,19 +374,19 @@ function lede() {
     c = tally(),
     n = data.Nodes.length;
   if (view === 'home') {
-    if (!n) return 'Подключите первое устройство, чтобы запускать задачи.';
+    if (!n) return 'Для запуска задач необходимо подключить хотя бы одно устройство.';
     const failed = data.Jobs.filter((j) => j.State === 'failed' && now() / 1000 - j.Finished < 86400).length;
     const work = c.running ? `выполняется ${count(c.running, 'задача', 'задачи', 'задач')}` : 'задач в работе нет';
     return `${count(n, 'устройство', 'устройства', 'устройств')} в сети, ${work}${c.pending ? `, ${c.pending} в очереди` : ''}.${failed ? ` <b class="badText">${count(failed, 'ошибка', 'ошибки', 'ошибок')} за сутки.</b>` : ''}`;
   }
   if (view === 'nodes') {
-    if (!n) return 'Нет подключённых устройств. Подключите компьютер, чтобы запускать задачи.';
+    if (!n) return 'Подключённые устройства отсутствуют. Для запуска задач необходимо подключить хотя бы одно устройство.';
     return `${count(n, 'устройство', 'устройства', 'устройств')} в сети: <b>${nf(t.cpu, 0)} CPU</b> и <b>${mib(t.mem)}</b>. Сейчас нагрузка ${nf(t.usedCPU)} CPU, свободно для новых задач ${nf(t.freeCPU, 0)} CPU.`;
   }
   if (view === 'hosting') return hostingLede();
   if (view === 'jobs')
     return `${count(data.Jobs.length, 'задача', 'задачи', 'задач')} в истории, ${c.running} выполняется, ${c.pending} в очереди.`;
-  return 'Действия администратора и отказы во входе, новые сверху.';
+  return 'Действия администратора и отклонённые попытки входа в обратном хронологическом порядке.';
 }
 function render() {
   if (role === 'tenant') {
@@ -422,7 +422,7 @@ function track(total, parts, used, unit, ticks) {
   const segs = parts
     .map((p) => {
       const w = total ? Math.min(100 - x, (p.v / total) * 100) : 0;
-      const html = `<span class="seg${p.gpu ? ' gpu' : ''}" ${p.svc ? 'data-svc' : 'data-open'}="${p.id}" style="left:${x}%;width:${w}%;--h:${hue(p.id)}" title="${esc(p.name)}: ${p.label}. Нажмите, чтобы открыть"></span>`;
+      const html = `<span class="seg${p.gpu ? ' gpu' : ''}" ${p.svc ? 'data-svc' : 'data-open'}="${p.id}" style="left:${x}%;width:${w}%;--h:${hue(p.id)}" title="${esc(p.name)}: ${p.label}"></span>`;
       x += w;
       return html;
     })
@@ -442,7 +442,7 @@ function meters(n) {
 }
 function lanes(ns) {
   if (!ns.length)
-    return `<div class="empty"><p>Устройства пока не подключены.</p><p><button class="link" data-pair>Подключить устройство</button></p></div>`;
+    return `<div class="empty"><p>Подключённые устройства отсутствуют.</p><p><button class="link" data-pair>Подключить устройство</button></p></div>`;
   return ns
     .map(
       (n) => `<div class="lane" data-node="${esc(n.Name)}" role="button" tabindex="0" data-focus="lane-${esc(n.Name)}" aria-label="${esc(n.Name)}">
@@ -490,7 +490,7 @@ function kpis(c) {
   const [mv, mu] = mib(memUsed).split(' ');
   return [
     tile('cpu', 'Нагрузка процессоров', nf(t.usedCPU), `из ${nf(t.cpu, 0)} CPU`, t.cpu ? `${pct}%, свободно для задач ${nf(t.freeCPU, 0)} CPU` : 'Нет устройств', spark(pts('cpu'), peak('cpu'), 'cpu')),
-    tile('mem', 'Память агентов', mv, `${mu} из ${mib(t.mem)}`, 'Измерено на устройствах', spark(pts('mem'), peak('mem'), 'mem')),
+    tile('mem', 'Память агентов', mv, `${mu} из ${mib(t.mem)}`, 'Фактическое потребление на устройствах', spark(pts('mem'), peak('mem'), 'mem')),
     tile('run', 'Задачи', String(c.running), plural(c.running, 'выполняется', 'выполняются', 'выполняются'), c.pending ? `В очереди ещё ${c.pending}` : 'Очередь пуста', spark(pts('run'), 1, 'run')),
     tile(
       'hour',
@@ -542,17 +542,17 @@ function attention() {
   }
   const md = data.MainDisk;
   if (md?.Total && md.Free < Math.max(5120, md.Total / 20))
-    add('bad', 'На Main заканчивается место', `Свободно ${gib(md.Free)} из ${gib(md.Total)}. Удалите старые задачи и результаты, иначе Main не примет новые данные.`, 'data-go="jobs"', 'Задачи');
+    add('bad', 'На Main заканчивается место', `Свободно ${gib(md.Free)} из ${gib(md.Total)}. Рекомендуется удалить устаревшие задачи и результаты, в противном случае Main не сможет принимать новые данные.`, 'data-go="jobs"', 'Задачи');
   for (const n of data.Nodes.filter((n) => n.DiskMiB && n.FreeDiskMiB < Math.max(2048, n.DiskMiB / 20)))
-    add('warn', `На ${n.Name} мало места`, `Свободно ${gib(n.FreeDiskMiB)}. Задачи с запросом диска туда не пойдут.`, `data-agent-settings="${esc(n.Name)}"`, 'Настройки');
+    add('warn', `На ${n.Name} недостаточно места на диске`, `Свободно ${gib(n.FreeDiskMiB)}. Задачи, требующие дискового пространства, на это устройство не направляются.`, `data-agent-settings="${esc(n.Name)}"`, 'Настройки');
   for (const n of data.Nodes.filter((n) => n.Paused))
-    add('warn', `${n.Name} на паузе`, 'Новые задачи на это устройство не выдаются.', `data-do="resume" data-name="${esc(n.Name)}"`, 'Возобновить');
+    add('warn', `${n.Name} на паузе`, 'Новые задачи на это устройство не направляются.', `data-do="resume" data-name="${esc(n.Name)}"`, 'Возобновить');
   for (const n of data.Nodes.filter((n) => n.Version !== data.Version))
     add('info', `Агент ${n.Name} устарел`, `Версия ${n.Version || 'до 1.3'}, у Main ${data.Version}. Обновите агент на устройстве.`, `data-node="${esc(n.Name)}"`, 'Подробнее');
   for (const k of data.Keys.filter((k) => !data.Nodes.some((n) => n.Name === k)))
-    add('info', `${k} не в сети`, 'Ключ выпущен, но устройство сейчас не подключено.', 'data-go="nodes"', 'Устройства');
+    add('info', `${k} не в сети`, 'Ключ выпущен, однако устройство в настоящее время не подключено.', 'data-go="nodes"', 'Устройства');
   if (!items.length)
-    return `<div class="calm">${icon('check', 20)}<div><b>Всё в порядке</b><span>Ошибок, пауз и заблокированных задач нет.</span></div></div>`;
+    return `<div class="calm">${icon('check', 20)}<div><b>Замечаний нет</b><span>Ошибки, приостановленные устройства и заблокированные задачи отсутствуют.</span></div></div>`;
   return items
     .slice(0, 7)
     .map(
@@ -586,9 +586,9 @@ function feedRow(j, live) {
 }
 function startGuide() {
   const steps = [
-    [data.Nodes.length > 0, 'Подключите устройство', 'Выпустите ключ и запустите агент на компьютере, который будет считать.', '<button class="primary" data-pair>Подключить устройство</button>'],
-    [data.Jobs.length > 0, 'Запустите тестовую задачу', 'Расчёт π проверит, что устройства получают работу.', '<button data-create>Новая задача</button>'],
-    [data.Jobs.some((j) => j.State === 'done'), 'Посмотрите результат', 'Откройте готовую задачу, чтобы увидеть ответ.', ''],
+    [data.Nodes.length > 0, 'Подключите устройство', 'Выпустите ключ и запустите агент на компьютере, предназначенном для вычислений.', '<button class="primary" data-pair>Подключить устройство</button>'],
+    [data.Jobs.length > 0, 'Запустите тестовую задачу', 'Расчёт числа π позволяет проверить распределение задач по устройствам.', '<button data-create>Новая задача</button>'],
+    [data.Jobs.some((j) => j.State === 'done'), 'Ознакомьтесь с результатом', 'Результат доступен в карточке завершённой задачи.', ''],
   ];
   return `<h2>Начало работы</h2><ol>${steps
     .map(
@@ -609,13 +609,13 @@ function renderHome(c) {
   put(
     $('active'),
     (active.map((j) => feedRow(j, true)).join('') ||
-      `<p class="quiet">Сейчас ничего не выполняется. <button class="link" data-create>Запустить задачу</button></p>`) +
+      `<p class="quiet">В настоящее время задачи не выполняются. <button class="link" data-create>Запустить задачу</button></p>`) +
       (c.pending ? `<button class="ghost queued" data-status="pending">${count(c.pending, 'задача ждёт', 'задачи ждут', 'задач ждут')} в очереди</button>` : ''),
   );
   const done = data.Jobs.filter((j) => j.Finished && ['done', 'failed', 'cancelled'].includes(j.State))
     .sort((a, b) => b.Finished - a.Finished)
     .slice(0, 6);
-  put($('recent'), done.map((j) => feedRow(j, false)).join('') || '<p class="quiet">Завершённых задач пока нет.</p>');
+  put($('recent'), done.map((j) => feedRow(j, false)).join('') || '<p class="quiet">Завершённые задачи отсутствуют.</p>');
 }
 
 function where(j) {
@@ -640,8 +640,8 @@ function rows(list, full) {
   if (!list.length)
     return `<tr><td colspan="7" class="empty">${
       data.Jobs.length
-        ? 'Ничего не найдено. <button class="link" data-reset>Сбросить фильтр</button>'
-        : 'Задач пока нет. <button class="link" data-create>Создать первую</button>'
+        ? 'Совпадений не найдено. <button class="link" data-reset>Сбросить фильтр</button>'
+        : 'Задачи отсутствуют. <button class="link" data-create>Создать первую</button>'
     }</td></tr>`;
   return list
     .map((j) => {
@@ -692,7 +692,7 @@ function renderNodes() {
     <span>Диск <b>${n.DiskMiB ? gib(diskFree(n)) + ' из ' + gib(n.DiskMiB) : 'не сообщается'}</b></span>
     <span>GPU <b>${esc(n.GPU) || 'нет'}</b>${n.GPU && !n.GPUFree ? ' занята' : ''}</span>
     <span>Профили <b>${esc((n.Profiles || []).join(', ')) || 'нет'}</b></span>
-    <span>Свой код <b>${n.Code ? 'разрешён' : 'запрещён'}</b></span>
+    <span>Собственный код <b>${n.Code ? 'разрешён' : 'запрещён'}</b></span>
     <span>Агент <b>${esc(n.Version || 'до 1.3')}</b>${n.Version !== data.Version ? ' <span class="warnTag">обновите</span>' : ''}</span>
   </div></div>
   <div class="ops">
@@ -709,7 +709,7 @@ function renderNodes() {
     data.Keys.map((k) => {
       const online = data.Nodes.some((n) => n.Name === k);
       return `<div class="key">${icon('key')}<b>${esc(k)}</b><span>${online ? 'В сети' : 'Не в сети'}</span><button class="ghost danger" data-do="revoke" data-name="${esc(k)}">Отозвать</button></div>`;
-    }).join('') || '<p class="empty">Ключей пока нет. Ключ выдаётся при подключении устройства.</p>',
+    }).join('') || '<p class="empty">Ключи отсутствуют. Ключ выпускается при подключении устройства.</p>',
   );
 }
 function markSelected() {
@@ -730,7 +730,7 @@ async function loadAudit() {
           (e) =>
             `<tr><td title="${stamp(e.Time)}">${stamp(e.Time)}</td><td>${esc(audits[e.Action] || e.Action)}</td><td>${esc(e.Name || '')}${e.Name && e.Target ? ' ' : ''}<span class="muted">${esc(e.Target || '')}${e.Detail ? ', ' + esc(e.Detail.replace(/^(pi|wasm|local)/, (k) => kinds[k].toLowerCase())) : ''}</span></td><td class="muted">${esc(e.From || '')}</td></tr>`,
         )
-        .join('') || '<tr><td colspan="4" class="empty">Записей пока нет.</td></tr>',
+        .join('') || '<tr><td colspan="4" class="empty">Записи отсутствуют.</td></tr>',
     );
   } catch (e) {
     fail(e);
@@ -756,12 +756,12 @@ function why(j) {
   if (j.GPU && !c.some((n) => n.GPUFree)) return r('Видеокарта занята другой задачей.', 'Видеокарта занята');
   if (j.DiskMiB && !c.some((n) => (n.DiskMiB || 0) >= j.DiskMiB))
     return r(`Ни одно устройство не отдаёт ${gib(j.DiskMiB)} диска. Увеличьте диск в настройках устройства или уменьшите запрос.`, `Нужно ${gib(j.DiskMiB)} диска`, true);
-  if (j.DiskMiB && !c.some((n) => diskFree(n) >= j.DiskMiB)) return r('Подходящие устройства сейчас без свободного места на диске.', 'Ждёт места на диске');
+  if (j.DiskMiB && !c.some((n) => diskFree(n) >= j.DiskMiB)) return r('На подходящих устройствах в настоящее время недостаточно свободного места на диске.', 'Ждёт места на диске');
   if (!c.some((n) => n.Total.CPU >= j.CPU && n.Total.MiB >= j.MiB))
-    return r('Задача больше любого устройства. Уменьшите лимиты или выберите распределённый режим.', 'Больше любого устройства', true);
+    return r('Требования задачи превышают ресурсы любого из устройств. Уменьшите лимиты или выберите распределённый режим.', 'Больше любого устройства', true);
   if (!c.some((n) => n.Free.CPU >= j.CPU && n.Free.MiB >= j.MiB))
-    return r('Подходящие устройства заняты. Задача начнётся, когда освободятся ресурсы.', 'Ждёт свободных ресурсов');
-  return r('Ждёт следующего обращения устройства.', 'Сейчас начнётся');
+    return r('Подходящие устройства заняты. Задача будет запущена после освобождения ресурсов.', 'Ждёт свободных ресурсов');
+  return r('Задача будет передана при следующем обращении устройства к Main.', 'Ожидает запуска');
 }
 const groupNeed = (j) => (j.Plan ? { ...j, CPU: 1, MiB: j.Plan.PartMiB } : j);
 const reason = (j) => why(j).text;
@@ -820,9 +820,9 @@ async function openJob(id, keep = false) {
     if (j.Error) html += `<h3>Ошибка</h3><pre class="bad">${esc(j.Error)}</pre>`;
     const out = j.Output || (j.Pi ? String(j.Pi) : '');
     if (out || state === 'done')
-      html += `<h3>Результат</h3><pre id="output">${esc(out.slice(0, 200000)) || 'Пустой вывод'}</pre>${out.length > 200000 ? '<p class="hint">Показано начало. Скачайте файл, чтобы увидеть всё.</p>' : ''}
+      html += `<h3>Результат</h3><pre id="output">${esc(out.slice(0, 200000)) || 'Пустой вывод'}</pre>${out.length > 200000 ? '<p class="hint">Показана начальная часть результата. Полный результат доступен для скачивания.</p>' : ''}
 <div class="row"><button data-download="${j.ID}">${icon('download', 16)}Скачать</button><button data-copy="output">${icon('copy', 16)}Скопировать</button></div>`;
-    html += `<div class="actions">${active ? `<button class="danger" data-do="cancel" data-job="${j.ID}">${icon('stop', 16)}Отменить</button>` : `<button class="danger" data-do="delete" data-job="${j.ID}">${icon('trash', 16)}Удалить</button>`}<button class="primary" data-do="repeat" data-job="${j.ID}">${icon('repeat', 16)}Запустить ещё раз</button></div>`;
+    html += `<div class="actions">${active ? `<button class="danger" data-do="cancel" data-job="${j.ID}">${icon('stop', 16)}Отменить</button>` : `<button class="danger" data-do="delete" data-job="${j.ID}">${icon('trash', 16)}Удалить</button>`}<button class="primary" data-do="repeat" data-job="${j.ID}">${icon('repeat', 16)}Повторить</button></div>`;
     sheet(jobName(j), html, { type: 'job', id, stamp: jobStamp(s), priority: j.Priority || 0 });
     if (keep) $('sheet').scrollTop = scroll;
   } finally {
@@ -857,15 +857,15 @@ ${meters(n)}
 <dl class="facts" style="margin-top:20px">
 <dt>Процессор</dt><dd>нагрузка ${nf(n.UsedCPU)} из ${n.Total.CPU} CPU, свободно ${n.Free.CPU}</dd>
 <dt>Память</dt><dd>${mib(n.UsedMiB)} из ${mib(n.Total.MiB)}, свободно ${mib(n.Free.MiB)}</dd>
-<dt>Диск</dt><dd>${n.DiskMiB ? `для задач ${gib(n.DiskMiB)}, занято ${gib(n.DiskHeld || 0)}, свободно на томе ${gib(n.FreeDiskMiB || 0)}` : 'агент не сообщает, обновите его'}</dd>
+<dt>Диск</dt><dd>${n.DiskMiB ? `для задач ${gib(n.DiskMiB)}, занято ${gib(n.DiskHeld || 0)}, свободно на томе ${gib(n.FreeDiskMiB || 0)}` : 'агент не передаёт сведения; требуется обновление агента'}</dd>
 <dt>Настройки</dt><dd>${settingsState(n)}</dd>
 <dt>Видеокарта</dt><dd>${esc(n.GPU) || 'нет'}${n.GPU && !n.GPUFree ? ', занята' : ''}</dd>
 <dt>Профили</dt><dd>${esc((n.Profiles || []).join(', ')) || 'нет'}</dd>
-<dt>Свой код</dt><dd>${n.Code ? 'разрешён' : 'запрещён, агент запущен без -allow-code'}</dd>
-<dt>Большие входы</dt><dd>${n.InputStream ? 'поддерживаются' : 'нет, обновите агент'}</dd>
+<dt>Собственный код</dt><dd>${n.Code ? 'разрешён' : 'запрещён, агент запущен без -allow-code'}</dd>
+<dt>Большие входы</dt><dd>${n.InputStream ? 'поддерживаются' : 'не поддерживаются; требуется обновление агента'}</dd>
 <dt>Последний ответ</dt><dd>${ago(n.Seen)}</dd>
 </dl>
-<h3>Выполняется</h3>${tasks ? `<div class="byWorker">${tasks}</div>` : '<p class="muted">Ничего</p>'}
+<h3>Выполняется</h3>${tasks ? `<div class="byWorker">${tasks}</div>` : '<p class="muted">Задачи не выполняются</p>'}
 <div class="actions"><button data-agent-settings="${esc(n.Name)}">${icon('settings', 16)}Настройки</button><button data-history="${esc(n.Name)}">${icon('tasks', 16)}Задачи устройства</button><button data-do="${n.Paused ? 'resume' : 'pause'}" data-name="${esc(n.Name)}">${icon(n.Paused ? 'play' : 'pause', 16)}${n.Paused ? 'Возобновить' : 'Пауза'}</button><button class="primary" data-create="${esc(n.Name)}">${icon('plus', 16)}Задача на этом устройстве</button></div>`;
   if (keep) {
     put($('sheetBody'), html);
@@ -891,18 +891,18 @@ function agentSettings(name) {
   modal(
     'Настройки ' + name,
     `<form id="agentForm" class="grid">
-<p class="hint" style="margin:0">Изменения применяются без перезапуска агента за несколько секунд. Выполняющиеся задачи доработают с прежними ресурсами. Пустое поле — как при запуске.</p>
+<p class="hint" style="margin:0">Изменения применяются без перезапуска агента в течение нескольких секунд. Выполняющиеся задачи завершаются с прежними ресурсами. Пустое поле сохраняет значение, заданное при запуске.</p>
 <div class="cols"><label>CPU, до ${cap.CPU}<input id="aCPU" type="number" min="1" max="${cap.CPU}" value="${s.CPU || ''}" placeholder="${n.Total.CPU}"></label>
 <label>Память, МиБ, до ${cap.MiB}<input id="aMiB" type="number" min="128" max="${cap.MiB}" value="${s.MiB || ''}" placeholder="${n.Total.MiB}"></label>
 <label>Диск, ГиБ${n.CapacityDiskMiB ? ', до ' + Math.floor(n.CapacityDiskMiB / 1024) : ''}<input id="aDisk" type="number" min="0" step="1" ${n.CapacityDiskMiB ? `max="${Math.floor(n.CapacityDiskMiB / 1024)}"` : 'disabled'} value="${s.DiskMiB ? Math.round(s.DiskMiB / 1024) : ''}" placeholder="${Math.round((n.DiskMiB || 0) / 1024)}"></label></div>
-<div class="cols">${sw('aCode', 'Свой код', n.CanCode, s.Code, 'агент запущен без -allow-code')}${sw('aHosting', 'Хостинг', n.CanHosting, s.Hosting, 'агент запущен без -allow-hosting')}${sw('aGPU', 'Видеокарта', !!n.GPUName, s.GPU, 'видеокарта не включена при запуске')}</div>
-<p class="hint">Включить код или хостинг можно только в пределах того, что владелец устройства разрешил при запуске. Выключенный хостинг переносит копии сервисов на другие устройства.</p>
+<div class="cols">${sw('aCode', 'Собственный код', n.CanCode, s.Code, 'агент запущен без -allow-code')}${sw('aHosting', 'Хостинг', n.CanHosting, s.Hosting, 'агент запущен без -allow-hosting')}${sw('aGPU', 'Видеокарта', !!n.GPUName, s.GPU, 'видеокарта не включена при запуске')}</div>
+<p class="hint">Включение собственного кода и хостинга возможно только в пределах разрешений, заданных владельцем устройства при запуске агента. При отключении хостинга копии сервисов переносятся на другие устройства.</p>
 <div class="actions"><button type="button" data-agent-action="reload-profiles">${icon('repeat', 16)}Перечитать профили</button><button type="button" data-agent-action="configure-reset">Как при запуске</button><button class="primary">Применить</button></div></form>`,
   );
   const f = $('agentForm');
   const send = async (action, agent) => {
     await act(action, { Name: name, Agent: agent });
-    toast({ configure: 'Настройки отправлены устройству', 'configure-reset': 'Вернутся настройки запуска', 'reload-profiles': 'Устройство перечитает профили' }[action]);
+    toast({ configure: 'Настройки отправлены устройству', 'configure-reset': 'Будут восстановлены параметры запуска', 'reload-profiles': 'Устройство повторно загрузит профили' }[action]);
     closeLayer($('modal'));
   };
   f.onsubmit = async (e) => {
@@ -944,7 +944,7 @@ function createJob(target = '') {
     `<form id="jobForm" class="grid">
 <div class="segmented" role="radiogroup" aria-label="Тип">
   <label title="Проверочный расчёт числа π"><input type="radio" name="kind" value="pi" checked>${icon('pi', 16)}Тест</label>
-  <label title="Загрузить программу, скрипт или zip-архив проекта"><input type="radio" name="kind" value="program">${icon('upload', 16)}Свой код</label>
+  <label title="Загрузить программу, скрипт или zip-архив проекта"><input type="radio" name="kind" value="program">${icon('upload', 16)}Собственный код</label>
   <label title="Программа, заранее установленная на устройстве"><input type="radio" name="kind" value="local">${icon('local', 16)}Профиль</label>
   <label title="Модуль WebAssembly, работает на любом агенте"><input type="radio" name="kind" value="wasm">${icon('wasm', 16)}WASM</label>
 </div>
@@ -996,10 +996,10 @@ function createJob(target = '') {
     $('gpuRow').hidden = k !== 'local' && k !== 'program';
     $('wasmFields').hidden = k !== 'wasm';
     $('kindHint').textContent = {
-      pi: 'Проверочный расчёт числа π. Удобно, чтобы убедиться, что устройства получают работу.',
-      program: 'Ваш код: exe, скрипт или zip с проектом. Каждая строка входа может стать отдельной частью на разных устройствах.',
-      local: 'Программа, которую владелец устройства заранее описал в profiles.json.',
-      wasm: 'Модуль WebAssembly (WASI). Изолирован и работает на любом агенте.',
+      pi: 'Проверочный расчёт числа π, позволяющий убедиться в распределении задач по устройствам.',
+      program: 'Собственная программа: exe-файл, скрипт или zip-архив проекта. Каждая строка входных данных может обрабатываться отдельной частью на разных устройствах.',
+      local: 'Программа, заранее описанная владельцем устройства в файле profiles.json.',
+      wasm: 'Модуль WebAssembly (WASI), выполняемый в изолированной среде на любом агенте.',
     }[k];
     $('inputFields').hidden = pi;
     $('parallelOpt').disabled = pi;
@@ -1024,15 +1024,15 @@ function createJob(target = '') {
     }
     $('fHint').textContent =
       m === 'parallel'
-        ? 'Каждая непустая строка станет отдельной задачей со своим результатом.'
+        ? 'Каждая непустая строка образует отдельную задачу с собственным результатом.'
         : g
           ? pi
-            ? 'Main разделит интервал на части и сложит вклады. Каждая часть занимает 1 CPU.'
-            : 'Каждая строка выполняется отдельно, ответы собираются в исходном порядке. Каждая часть занимает 1 CPU.'
+            ? 'Main разделит интервал на части и суммирует их вклады. Каждая часть использует 1 CPU.'
+            : 'Каждая строка обрабатывается отдельно, результаты объединяются в исходном порядке. Каждая часть использует 1 CPU.'
           : m === 'auto'
             ? pi
-              ? 'Если одно устройство не вмещает задачу, Main разделит её сам (от 2 CPU и 256 МиБ).'
-              : 'Несколько строк во входе будут распределены по устройствам.'
+              ? 'Если задача не помещается на одном устройстве, Main разделит её автоматически (при запросе от 2 CPU и 256 МиБ).'
+              : 'Несколько строк входных данных будут распределены по устройствам.'
             : 'Задача целиком выполняется на одном устройстве.';
     fit();
   }
@@ -1055,12 +1055,12 @@ function createJob(target = '') {
       text;
     if (t.Kind === 'local' && !t.Profile) [ok, text] = [false, 'Укажите профиль программы.'];
     else if (t.Kind === 'program' && !data.Nodes.some((n) => n.Code))
-      [ok, text] = [false, 'Ни одно устройство не разрешает загружаемый код. При подключении отметьте «Разрешить загружаемый код» или запустите агент с флагом -allow-code.'];
+      [ok, text] = [false, 'Ни одно устройство не допускает выполнение загружаемого кода. При подключении устройства отметьте соответствующий параметр или запустите агент с флагом -allow-code.'];
     else if (g && (size < 2 || size > 512)) [ok, text] = [false, 'Нужно от 2 до 512 частей.'];
-    else if (g && !slots) [ok, text] = [false, 'Сейчас нет свободного места даже для одной части. Группа подождёт в очереди.'];
+    else if (g && !slots) [ok, text] = [false, 'В настоящее время нет ресурсов даже для одной части. Группа будет ожидать в очереди.'];
     else if (g) text = `${count(size, 'часть', 'части', 'частей')}, одновременно до ${slots}.`;
-    else if (!nodes.some((n) => t.CPU <= n.Free.CPU && t.MiB <= n.Free.MiB)) [ok, text] = [false, reason(t) + ' Задача подождёт в очереди.'];
-    else text = 'Можно запустить сразу.';
+    else if (!nodes.some((n) => t.CPU <= n.Free.CPU && t.MiB <= n.Free.MiB)) [ok, text] = [false, reason(t) + ' Задача будет ожидать в очереди.'];
+    else text = 'Задача может быть запущена немедленно.';
     $('fFit').className = 'fit' + (ok ? '' : ' wait');
     $('fFit').textContent = text;
   }
@@ -1117,7 +1117,7 @@ function createJob(target = '') {
       if (k !== 'pi') {
         const rows = lines();
         if (g || t.Mode === 'parallel') {
-          if (rows.length < 2) throw Error('Нужно не меньше двух непустых строк');
+          if (rows.length < 2) throw Error('Требуется не менее двух непустых строк');
           t.Batch = rows;
         } else t.Input = $('fInput').value;
       }
@@ -1147,15 +1147,16 @@ function pair() {
 </div></div>
 <label class="check"><input type="checkbox" id="pMax" checked>Отдать кластеру все ресурсы устройства</label>
 <div class="cols" id="pLimits" hidden><label>CPU<input id="pCPU" type="number" value="2" min="1" max="4096"></label><label>Память, МиБ<input id="pMem" type="number" value="2048" min="128"></label></div>
-<p class="hint" id="pMaxHint">Агент возьмёт все процессоры и почти всю память, оставив системе до 2 ГиБ.</p>
+<p class="hint" id="pMaxHint">Агенту будут предоставлены все процессоры и вся память за вычетом резерва до 2 ГиБ для операционной системы.</p>
 <label>Папка для данных и кэша<input id="pWork" placeholder="Необязательно, например D:\\orbita или /data/orbita" autocomplete="off" spellcheck="false"></label>
-<p class="hint">Агент кладёт туда временные файлы задач, сборки и кэш кода и отдаёт кластеру свободное место этого диска. Выберите большой диск, если задачи работают с большими данными.</p>
+<p class="hint">В этой папке агент размещает временные файлы задач, результаты сборок и кэш кода; свободное место соответствующего диска предоставляется кластеру. Для обработки больших объёмов данных рекомендуется выбрать диск достаточной ёмкости.</p>
 <label class="check"><input type="checkbox" id="pGPU">Есть видеокарта NVIDIA, разрешить задачи с GPU</label>
 <label class="check"><input type="checkbox" id="pCode">Разрешить загружаемый код (exe, скрипты, проекты)</label>
 <label class="check"><input type="checkbox" id="pHost">Разрешить хостинг сайтов и приложений</label>
+<label class="check" id="pDockerRow"><input type="checkbox" id="pDocker">Разрешить контейнерные проекты (требуется установленный Docker)</label>
 <div class="cols" id="pHostRow" hidden><label>Порт для прямого доступа с Main<input id="pPort" type="number" min="1" max="65535" placeholder="Необязательно, например 8790"></label></div>
-<p class="hint" id="pHostHint" hidden>Без порта трафик к сайтам идёт через исходящий туннель, белый IP не нужен. С открытым портом Main сам проверит прямой доступ и будет ходить напрямую, это быстрее.</p>
-<p class="hint" id="pCodeHint" hidden>Агент будет запускать программы, которые вы загружаете в панели, с правами своей учётной записи. Включайте только на своих устройствах. Надёжнее всего запускать такой агент в Docker.</p>
+<p class="hint" id="pHostHint" hidden>Без открытого порта трафик передаётся через исходящий туннель, публичный IP-адрес не требуется. При открытом порте Main проверяет прямую доступность устройства и подключается к нему напрямую, что сокращает задержку.</p>
+<p class="hint" id="pCodeHint" hidden>Агент будет выполнять загружаемые через панель программы с правами своей учётной записи. Параметр рекомендуется включать только на доверенных устройствах; наиболее надёжным является запуск агента в контейнере Docker.</p>
 <div class="actions"><button class="primary">Выпустить ключ и получить команды</button></div></form>`,
   );
   const f = $('pairForm');
@@ -1164,6 +1165,8 @@ function pair() {
     $('pMaxHint').hidden = !$('pMax').checked;
     $('pCodeHint').hidden = !$('pCode').checked;
     $('pHostRow').hidden = $('pHostHint').hidden = !$('pHost').checked;
+    // An agent inside a container has no Docker of its own.
+    $('pDockerRow').hidden = !$('pHost').checked || f.platform.value === 'docker';
   };
   f.oninput = sync;
   sync();
@@ -1183,6 +1186,7 @@ function pair() {
         code: $('pCode').checked,
         host: $('pHost').checked,
         work: $('pWork').value.trim(),
+        docker: $('pHost').checked && f.platform.value !== 'docker' && $('pDocker').checked,
         port: $('pHost').checked ? +$('pPort').value || 0 : 0,
       };
       const res = await act('issue', { Name: o.name });
@@ -1199,7 +1203,7 @@ function pairingCommands(o, key) {
   const local = location.protocol === 'http:';
   const base = local ? 'http://127.0.0.1:' + location.port : location.origin;
   const res = o.max ? '-cpu max -memory-mib max' : `-cpu ${o.cpu} -memory-mib ${o.mem}`;
-  const extra = (o.gpu ? ' -gpu' : '') + (o.code ? ' -allow-code' : '') + (o.host ? ' -allow-hosting' : '') + (o.port ? ` -host-listen :${o.port}` : '') + (o.work ? ` -work-dir "${o.work.replace(/"/g, '')}"` : '');
+  const extra = (o.gpu ? ' -gpu' : '') + (o.code ? ' -allow-code' : '') + (o.host ? ' -allow-hosting' : '') + (o.docker ? ' -allow-docker' : '') + (o.port ? ` -host-listen :${o.port}` : '') + (o.work ? ` -work-dir "${o.work.replace(/"/g, '')}"` : '');
   const args = (server) => `worker -server ${server} -name ${o.name} ${res}${extra}`;
   const ps = (s) => s.replace(/'/g, "''");
   const win = {
@@ -1238,26 +1242,26 @@ function showPairing(o, key) {
   const c = pairingCommands(o, key);
   const block = (id, title, text, note = '') =>
     `<h3>${title}</h3>${note ? `<p class="hint" style="margin:0 0 10px">${note}</p>` : ''}<pre id="${id}">${esc(text)}</pre><div class="row"><button type="button" data-copy="${id}">${icon('copy', 16)}Скопировать</button></div>`;
-  let html = `<p class="hint" style="margin:0 0 12px">Ключ показывается один раз. Он уже вписан в команды ниже, отдельно его сохранять не обязательно.</p>
+  let html = `<p class="hint" style="margin:0 0 12px">Ключ отображается однократно и уже включён в приведённые ниже команды.</p>
 <div class="keyline"><pre id="secret" class="secret">${esc(key)}</pre><button type="button" data-copy="secret" title="Скопировать ключ">${icon('copy', 16)}</button></div>`;
   if (c.local)
-    html += `<p class="fit wait">Main открыт по локальному адресу. Команды сработают только на этом компьютере. Для других устройств откройте панель через HTTPS-адрес VPS.</p>`;
+    html += `<p class="fit wait">Main открыт по локальному адресу, поэтому команды применимы только на этом компьютере. Для подключения других устройств откройте панель по HTTPS-адресу сервера.</p>`;
   if (o.platform === 'windows')
-    html += `<h3>Самый простой способ</h3><p class="hint" style="margin:0 0 10px">Скачайте установщик на устройство и запустите двойным щелчком. Он сам загрузит агент с Main и подключит устройство.</p>
+    html += `<h3>Рекомендуемый способ</h3><p class="hint" style="margin:0 0 10px">Скачайте установщик на устройство и запустите его двойным щелчком. Установщик самостоятельно загрузит агент с Main и подключит устройство.</p>
 <div class="row"><button type="button" class="primary" data-file="win">${icon('download', 16)}Скачать установщик orbita-${esc(o.name)}.cmd</button><button type="button" data-agent="windows-amd64">${icon('download', 16)}cluster.exe</button></div>
 ${block('winCmd', 'Или одной командой в PowerShell', c.win.oneLiner)}`;
   if (o.platform === 'linux')
     html += `<div class="row"><button type="button" class="primary" data-file="sh">${icon('download', 16)}Скачать скрипт orbita-${esc(o.name)}.sh</button><button type="button" data-agent="linux-amd64">${icon('download', 16)}Агент для Linux</button></div>
-${block('linuxCmd', 'Команды для терминала', c.linux, 'Агент работает, пока открыт терминал. Для постоянной работы оформите его службой systemd или используйте Docker.')}`;
+${block('linuxCmd', 'Команды для терминала', c.linux, 'Агент работает, пока открыт терминал. Для постоянной работы рекомендуется оформить его как службу systemd или использовать Docker.')}`;
   if (o.platform === 'docker')
     html += block(
       'dockerCmd',
       'Команда Docker',
       c.docker,
-      'Сначала загрузите образ из комплекта: docker load -i bin/cluster-amd64.tar. Контейнер перезапускается вместе с Docker.' +
-        (o.max ? ' Лимиты не заданы, поэтому контейнер видит все ресурсы, выделенные Docker.' : ''),
+      'Предварительно загрузите образ из комплекта командой docker load -i bin/cluster-amd64.tar. Контейнер перезапускается автоматически вместе с Docker.' +
+        (o.max ? ' Лимиты не заданы, поэтому контейнеру доступны все ресурсы, выделенные Docker.' : ''),
     );
-  html += `<p class="hint" style="margin-top:20px">Устройство появится на вкладке «Устройства» через несколько секунд после запуска.</p>`;
+  html += `<p class="hint" style="margin-top:20px">Устройство появится на вкладке «Устройства» в течение нескольких секунд после запуска агента.</p>`;
   modal('Подключение ' + o.name, html);
   const save = (name, text, type) => {
     const a = document.createElement('a');
@@ -1290,8 +1294,8 @@ function help() {
   modal(
     'Справка',
     `<h3 style="margin-top:0">Клавиши</h3><dl class="facts"><dt><kbd>N</kbd></dt><dd>Новая задача</dd><dt><kbd>/</kbd></dt><dd>Поиск по задачам</dd><dt><kbd>1</kbd>–<kbd>4</kbd></dt><dd>Разделы</dd><dt><kbd>Esc</kbd></dt><dd>Закрыть панель</dd></dl>
-<h3>Живое обновление</h3><p>Main присылает состояние кластера при каждом изменении и не реже раза в две секунды. Агент считается отключённым через 30 секунд без связи, его задачи возвращаются в очередь.</p>
-<h3>Дорожки устройств</h3><p>Каждая ячейка — один CPU устройства. Цветом отмечены задачи, которые его занимают. Тонкая линия под ячейками показывает фактическую нагрузку, отдельная полоса — память.</p>
+<h3>Живое обновление</h3><p>Main передаёт состояние кластера при каждом изменении и не реже одного раза в две секунды. Агент считается отключённым после 30 секунд без связи; его задачи возвращаются в очередь.</p>
+<h3>Дорожки устройств</h3><p>Каждая ячейка соответствует одному CPU устройства; цветом обозначены занимающие его задачи. Тонкая линия под ячейками отражает фактическую нагрузку, отдельная полоса — использование памяти.</p>
 <h3>Мониторинг</h3><p>Метрики Prometheus доступны по адресу <code>/metrics</code> с заголовком <code>Authorization: Bearer</code> и ключом администратора.</p>
 <p class="hint">Main ${esc(data.Version || '')}, ${esc(location.host)}</p>`,
   );
@@ -1310,8 +1314,8 @@ $('sort').onchange = () => render();
 $('purge').onclick = async () => {
   const c = tally();
   const n = c.done + c.failed + c.cancelled;
-  if (!n) return toast('Завершённых задач нет');
-  if (!(await ask('Очистить историю?', `Будет удалено ${count(n, 'завершённая задача', 'завершённые задачи', 'завершённых задач')} вместе с результатами. Задачи в очереди и в работе останутся.`, 'Удалить')))
+  if (!n) return toast('Завершённые задачи отсутствуют');
+  if (!(await ask('Очистить историю?', `Будет удалено ${count(n, 'завершённая задача', 'завершённые задачи', 'завершённых задач')} вместе с результатами. Задачи в очереди и выполняющиеся задачи сохраняются.`, 'Удалить')))
     return;
   try {
     const removed = await act('purge');
@@ -1387,7 +1391,7 @@ document.addEventListener('click', async (e) => {
         await navigator.clipboard.writeText($(d.copy).textContent);
         toast('Скопировано');
       } catch {
-        throw Error('Не удалось скопировать. Выделите текст вручную.');
+        throw Error('Не удалось скопировать текст. Выделите и скопируйте его вручную.');
       }
       return;
     }
@@ -1409,8 +1413,8 @@ document.addEventListener('click', async (e) => {
     if (d.do) {
       const confirmText = {
         delete: ['Удалить задачу?', 'Задача и её результат будут удалены из истории.', 'Удалить'],
-        cancel: ['Отменить задачу?', 'Устройства остановят вычисление при следующем обращении к Main.', 'Отменить задачу'],
-        revoke: ['Отозвать ключ ' + d.name + '?', 'Устройство сразу потеряет доступ. Для повторного подключения понадобится новый ключ.', 'Отозвать'],
+        cancel: ['Отменить задачу?', 'Устройства прекратят вычисление при следующем обращении к Main.', 'Отменить задачу'],
+        revoke: ['Отозвать ключ ' + d.name + '?', 'Устройство немедленно утратит доступ. Для повторного подключения потребуется новый ключ.', 'Отозвать'],
       }[d.do];
       if (confirmText && !(await ask(...confirmText))) return;
       b.disabled = true;
@@ -1425,7 +1429,7 @@ document.addEventListener('click', async (e) => {
         {
           pause: 'Выдача задач приостановлена',
           resume: 'Выдача задач возобновлена',
-          repeat: 'Задача снова в очереди',
+          repeat: 'Задача повторно поставлена в очередь',
           cancel: 'Задача отменена',
           delete: 'Задача удалена',
           revoke: 'Ключ отозван',
