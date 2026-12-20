@@ -118,11 +118,11 @@ func main() {
 		}()
 		go func() {
 			for now := range time.Tick(time.Minute) {
-				go q.repairStorage(now)
 				q.recheckDomains(now)
 				q.pollGitHub()
 			}
 		}()
+		go q.storageLoop()
 		s := &http.Server{Addr: *addr, Handler: q.api(admin, worker), ReadTimeout: 10 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second}
 		log.Printf("main %s listening on %s", version, *addr)
 		log.Fatal(s.ListenAndServe())

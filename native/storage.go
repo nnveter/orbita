@@ -951,7 +951,7 @@ func (q *queue) storageAPI(w http.ResponseWriter, r *http.Request, admin string)
 		q.Unlock()
 		if err == nil {
 			q.record(r, "storage-delete", a.ID, f.Name, "")
-			go q.repairStorage(time.Now().Add(time.Hour)) // unused chunks go at once
+			q.kickStorage()
 		}
 		writeReply(w, true, err)
 	default:
@@ -1004,7 +1004,7 @@ func (q *queue) receiveUpload(w http.ResponseWriter, r *http.Request, owner *str
 	out, err := q.upload(r.Context(), r.Body, f, chunkSize(r.ContentLength, chunkMiB), limit)
 	if err == nil {
 		q.record(r, "storage-upload", out.ID, out.Name, fmt.Sprintf("%d МиБ, кусков %d", out.Size>>20, len(out.Chunks)))
-		go q.repairStorage(time.Now())
+		q.kickStorage()
 	}
 	writeReply(w, out, err)
 }
@@ -1303,7 +1303,7 @@ func (q *queue) keepModule(data []byte) error {
 	if err := atomicWrite(q.mainBlob(d), data); err != nil {
 		return err
 	}
-	go q.repairStorage(time.Now())
+	q.kickStorage()
 	return nil
 }
 
@@ -1568,4 +1568,28 @@ func (c *countingReader) Read(b []byte) (int, error) {
 	n, err := c.r.Read(b)
 	c.n.Add(int64(n))
 	return n, err
+}
+
+// storageKick wakes the storage loop of Main; without the loop (in tests)
+// nothing happens.
+var storageKick = make(chan struct{}, 1)
+
+func (q *queue) kickStorage() {
+	select {
+	case storageKick <- struct{}{}:
+	default:
+	}
+}
+
+// storageLoop runs repair passes after changes and once a minute.
+func (q *queue) storageLoop() {
+	tick := time.NewTicker(time.Minute)
+	defer tick.Stop()
+	for {
+		select {
+		case <-storageKick:
+		case <-tick.C:
+		}
+		q.repairStorage(time.Now())
+	}
 }

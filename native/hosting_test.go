@@ -297,14 +297,14 @@ func TestServiceValidation(t *testing.T) {
 		{Action: "create", Name: "ok", Kind: "app", File: "a.py", Resources: Resources{0, 128}, Replicas: 1},
 	}
 	for i, c := range cases {
-		if _, err := q.changeService(admin, c, now); err == nil {
+		if _, err := lockedChange(q, admin, c, now); err == nil {
 			t.Errorf("case %d accepted", i)
 		}
 	}
-	if _, err := q.changeService(admin, serviceRequest{Action: "create", Name: "ok", Kind: "app", File: "a.py", Resources: Resources{0, 128}, Replicas: 1, Binary: bin, Env: map[string]string{"MODE": "prod"}}, now); err != nil {
+	if _, err := lockedChange(q, admin, serviceRequest{Action: "create", Name: "ok", Kind: "app", File: "a.py", Resources: Resources{0, 128}, Replicas: 1, Binary: bin, Env: map[string]string{"MODE": "prod"}}, now); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := q.changeService(admin, serviceRequest{Action: "create", Name: "ok", Kind: "app", File: "a.py", Resources: Resources{0, 128}, Replicas: 1, Binary: bin}, now); err == nil {
+	if _, err := lockedChange(q, admin, serviceRequest{Action: "create", Name: "ok", Kind: "app", File: "a.py", Resources: Resources{0, 128}, Replicas: 1, Binary: bin}, now); err == nil {
 		t.Fatal("duplicate name accepted")
 	}
 }
@@ -357,7 +357,7 @@ func TestFailedReplicaMovesAway(t *testing.T) {
 	for _, name := range []string{"one", "two"} {
 		q.nodes[name+"-session-xyz"] = presence{Node: Node{Name: name, Resources: Resources{2, 1024}, Hosting: true, Session: name + "-session-xyz"}, Seen: now}
 	}
-	if _, err := q.changeService(role{admin: true}, serviceRequest{Action: "create", Name: "x", Kind: "static", File: "i.html", Resources: Resources{0, 64}, Replicas: 1, Binary: []byte("hi")}, now); err != nil {
+	if _, err := lockedChange(q, role{admin: true}, serviceRequest{Action: "create", Name: "x", Kind: "static", File: "i.html", Resources: Resources{0, 64}, Replicas: 1, Binary: []byte("hi")}, now); err != nil {
 		t.Fatal(err)
 	}
 	var first *replica
@@ -371,4 +371,11 @@ func TestFailedReplicaMovesAway(t *testing.T) {
 			t.Fatal("failed replica was not moved to the other device")
 		}
 	}
+}
+
+// lockedChange calls changeService as the API does, with q locked.
+func lockedChange(q *queue, who role, a serviceRequest, now time.Time) (any, error) {
+	q.Lock()
+	defer q.Unlock()
+	return q.changeService(who, a, now)
 }
