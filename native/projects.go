@@ -1324,11 +1324,14 @@ func (q *queue) ghStatus(p Project, d Deployment, state, text string) {
 	if p.Repo == "" || d.SHA == "" {
 		return
 	}
+	q.Lock()
+	domain, public := q.domain, q.Settings.PublicURL
+	q.Unlock()
 	target := ""
-	if q.domain != "" {
-		target = "https://" + d.Alias + "." + q.domain + "/"
-	} else if strings.HasPrefix(q.Settings.PublicURL, "https://") {
-		target = q.Settings.PublicURL + "/s/" + d.Alias + "/"
+	if domain != "" {
+		target = "https://" + d.Alias + "." + domain + "/"
+	} else if strings.HasPrefix(public, "https://") {
+		target = public + "/s/" + d.Alias + "/"
 	}
 	q.gh.status(p.Repo, q.seal.open(p.Token), d.SHA, state, target, text)
 }
