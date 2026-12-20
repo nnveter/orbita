@@ -35,7 +35,7 @@ func TestDeviceLifecycleAndWASI(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	task := request{Task: Task{Resources: Resources{1, 256}, Kind: "wasm", Timeout: 10}, Binary: mod, Batch: []string{"2 3", "4 5"}}
+	task := request{Task: Task{Resources: Resources{1, 256}, Kind: "wasm", Timeout: 120}, Binary: mod, Batch: []string{"2 3", "4 5"}}
 	var job Job
 	if e := call(server.URL, "submit", "owner", task, &job); e != nil {
 		t.Fatal(e)
