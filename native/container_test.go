@@ -167,13 +167,13 @@ func TestDockerEndToEnd(t *testing.T) {
 
 func TestUnlimitedQuota(t *testing.T) {
 	big := Quota{Services: 500, Replicas: 9000, CPU: 4000, MiB: 1 << 29, Domains: 900}
-	if !big.fits(Quota{Services: Unlimited, Replicas: Unlimited, CPU: Unlimited, MiB: Unlimited, Domains: Unlimited}) {
+	if !big.fits(Quota{Services: Unlimited, Replicas: Unlimited, CPU: Unlimited, MiB: Unlimited, DiskMiB: Unlimited, Domains: Unlimited}) {
 		t.Fatal("unlimited quota must accept any usage")
 	}
-	if big.fits(Quota{Services: Unlimited, Replicas: Unlimited, CPU: Unlimited, MiB: Unlimited, Domains: 10}) {
+	if big.fits(Quota{Services: Unlimited, Replicas: Unlimited, CPU: Unlimited, MiB: Unlimited, DiskMiB: Unlimited, Domains: 10}) {
 		t.Fatal("a limited field still applies")
 	}
-	if !validQuota(Quota{Services: -1, Replicas: -1, CPU: -1, MiB: -1, Domains: -1, BuildMinutes: -1}) || validQuota(Quota{Services: -2}) {
+	if !validQuota(Quota{Access: []string{"hosting"}, Services: -1, Replicas: -1, CPU: -1, MiB: -1, DiskMiB: -1, Domains: -1, BuildMinutes: -1}) || validQuota(Quota{Access: []string{"hosting"}, Services: -2}) || validQuota(Quota{Services: 1}) {
 		t.Fatal("only -1 means unlimited")
 	}
 	if quotaText(Unlimited) != "∞" {

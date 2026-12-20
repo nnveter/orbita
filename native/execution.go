@@ -92,6 +92,14 @@ func execute(parent context.Context, j Job, programs map[string]Program, base, k
 		return
 	}
 	defer stdin.Close()
+	// Programs of whole tasks stream their output, so the panel shows it
+	// while they run. Parts of distributed tasks report only results.
+	var sink io.Writer = output
+	if j.Parent == "" && (j.Kind == "local" || j.Kind == "wasm" || j.Kind == "program") {
+		live := newLogStream(base, key, node, "job="+j.ID+"&kind=run")
+		defer live.Close()
+		sink = io.MultiWriter(output, live)
+	}
 	switch j.Kind {
 	case "pi", "":
 		r.Pi = integrate(ctx, j.Task)
@@ -105,8 +113,8 @@ func execute(parent context.Context, j Job, programs map[string]Program, base, k
 		// The device owner fixes the executable and all arguments. Only stdin is remote.
 		cmd := exec.CommandContext(ctx, p.Command, p.Args...)
 		cmd.Stdin = stdin
-		cmd.Stdout = output
-		cmd.Stderr = output
+		cmd.Stdout = sink
+		cmd.Stderr = sink
 		cmd.WaitDelay = 2 * time.Second
 		visible := "-1"
 		if j.GPU {
@@ -123,7 +131,7 @@ func execute(parent context.Context, j Job, programs map[string]Program, base, k
 			return
 		}
 		defer releaseModule(m)
-		err = runWASM(ctx, m.binary, j.Task, stdin, output, m.compiled)
+		err = runWASM(ctx, m.binary, j.Task, stdin, sink, m.compiled)
 	case "program":
 		if !node.Code {
 			err = errors.New("агент не выполняет загружаемый код; требуется запуск с флагом -allow-code")
@@ -134,7 +142,7 @@ func execute(parent context.Context, j Job, programs map[string]Program, base, k
 			return
 		}
 		defer releaseModule(m)
-		err = runProgram(ctx, m, j, stdin, output)
+		err = runProgram(ctx, m, j, stdin, sink)
 	case "build":
 		if !node.Code {
 			err = errors.New("агент не выполняет сборку проектов; требуется запуск с флагом -allow-code")

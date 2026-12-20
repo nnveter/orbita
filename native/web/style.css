@@ -2168,9 +2168,14 @@ label.button {
   text-decoration: none;
   font-weight: 600;
 }
-body.tenant .rail nav a:not([href='#hosting']),
+/* Sections by role: the administrator never sees «Лимиты», a user sees
+   only the sections of the account. */
+body:not(.tenant) .rail nav a[href='#account'],
+body.tenant .rail nav a:is([href='#home'], [href='#nodes'], [href='#users'], [href='#log']),
+body.tenant:not(.can-compute) .rail nav a[href='#jobs'],
+body.tenant:not(.can-hosting) .rail nav a[href='#hosting'],
 body.tenant #add,
-body.tenant #new {
+body.tenant #purge[hidden] {
   display: none !important;
 }
 @container (width < 760px) {
@@ -2288,4 +2293,188 @@ button.tiny {
   & .grow {
     flex: 1;
   }
+}
+
+/* Commands display wrapped but copy as typed. */
+pre.cmd {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* Users and limits */
+.users {
+  display: grid;
+  gap: 14px;
+}
+.user {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 14px 18px 16px;
+  display: grid;
+  gap: 14px;
+  &.off {
+    opacity: 0.7;
+  }
+  &.solo {
+    margin-bottom: 24px;
+  }
+  & > header {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto auto;
+    gap: 8px 16px;
+    align-items: center;
+  }
+  & .ops {
+    display: flex;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+}
+.user .who,
+.hostrow .who {
+  display: grid;
+  gap: 2px;
+  & b {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+}
+.chipsRow {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+.chipTag {
+  font-size: 12px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  color: var(--accent);
+  font-weight: 600;
+}
+.qblock {
+  display: grid;
+  gap: 8px;
+  & h4 {
+    margin: 0;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--muted);
+  }
+  & .hint {
+    margin: 0;
+  }
+}
+.qmeters {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
+  gap: 10px 20px;
+}
+.qmeter {
+  display: grid;
+  gap: 5px;
+  font-size: 13px;
+  & .line {
+    display: flex;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  & b {
+    font-weight: 600;
+    white-space: nowrap;
+  }
+  & .bar {
+    height: 6px;
+    border-radius: 3px;
+    background: var(--line);
+    overflow: hidden;
+    & i {
+      display: block;
+      height: 100%;
+      background: var(--accent);
+      border-radius: 3px;
+    }
+  }
+  &.high .bar i {
+    background: var(--warn);
+  }
+  &.full .bar i {
+    background: var(--bad);
+  }
+}
+.presets {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  align-items: center;
+  font-size: 13px;
+}
+fieldset.qgroup {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 10px 14px 14px;
+  margin: 0;
+  display: grid;
+  gap: 12px;
+  & legend {
+    padding: 0 6px;
+    font-weight: 600;
+    font-size: 13px;
+  }
+  & .hint {
+    margin: 0;
+  }
+  &[hidden] {
+    display: none;
+  }
+}
+.accessCard {
+  display: flex !important;
+  gap: 10px;
+  align-items: flex-start;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 10px 12px;
+  cursor: pointer;
+  color: var(--ink) !important;
+  &:has(input:checked) {
+    border-color: var(--accent);
+    background: color-mix(in srgb, var(--accent) 6%, transparent);
+  }
+  & span {
+    display: grid;
+    gap: 2px;
+  }
+  & small {
+    color: var(--muted);
+    font-weight: 400;
+  }
+  & input {
+    margin-top: 3px;
+  }
+}
+pre.live {
+  max-height: 50vh;
+  overflow: auto;
+}
+.device .ops .check {
+  font-size: 13px;
+}
+@container (width < 640px) {
+  .user > header {
+    grid-template-columns: 1fr;
+  }
+}
+.presets button {
+  padding: 3px 10px;
+  min-height: 0;
+  font-size: 13px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+}
+.users + .block,
+.block + .block {
+  margin-top: 28px;
 }

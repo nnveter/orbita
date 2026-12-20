@@ -43,10 +43,24 @@ const (
 var serviceName = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,38}[a-z0-9])?$`)
 var envName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,63}$`)
 
-// Quota limits what an invited user may run. Zero means none allowed.
+// Quota limits what an invited user may use. Unlimited (-1) lifts a limit,
+// zero forbids the resource.
 type Quota struct {
-	Services, Replicas, CPU, MiB int
-	Domains, BuildMinutes        int
+	// Access lists the sections open to the user: "hosting", "compute".
+	Access []string `json:",omitempty"`
+	// CPU, MiB and DiskMiB form one pool shared by the guaranteed resources
+	// of project copies and by running tasks.
+	CPU, MiB int
+	DiskMiB  int `json:",omitempty"`
+	// Hosting: projects, copies of all projects, domains, build minutes a day.
+	Services, Replicas    int
+	Domains, BuildMinutes int
+	// Computation: tasks in the queue at once, CPU-hours in 24 hours, own
+	// programs (uploaded code and WebAssembly modules), the GPU.
+	Tasks    int  `json:",omitempty"`
+	CPUHours int  `json:",omitempty"`
+	Programs bool `json:",omitempty"`
+	GPU      bool `json:",omitempty"`
 }
 
 // Unlimited marks a quota field without a limit.
@@ -55,7 +69,7 @@ const Unlimited = -1
 func (u Quota) fits(limit Quota) bool {
 	within := func(used, max int) bool { return max == Unlimited || used <= max }
 	return within(u.Services, limit.Services) && within(u.Replicas, limit.Replicas) && within(u.CPU, limit.CPU) &&
-		within(u.MiB, limit.MiB) && within(u.Domains, limit.Domains)
+		within(u.MiB, limit.MiB) && within(u.DiskMiB, limit.DiskMiB) && within(u.Domains, limit.Domains)
 }
 
 // Service is a long-running program. Resources apply to each replica; CPU 0
@@ -1271,7 +1285,13 @@ func (q *queue) hostingAdmin(a hostingAdmin, now time.Time) (any, error) {
 		db.Tenants = slices.Clone(q.Tenants)
 		i := slices.IndexFunc(db.Tenants, func(t Tenant) bool { return t.ID == a.ID })
 		if i < 0 || !validQuota(a.Quota) {
-			return nil, bad("Пользователь не найден, либо лимиты заданы некорректно")
+			return nil, bad("Пользователь не найден, либо лимиты заданы некорректно: требуется доступ хотя бы к одному разделу")
+		}
+		if a.Name = strings.TrimSpace(a.Name); a.Name != "" {
+			if len(a.Name) < 2 || len(a.Name) > 64 || strings.ContainsAny(a.Name, "<>\"'&\x00\n\r") {
+				return nil, bad("Имя от 2 до 64 символов")
+			}
+			db.Tenants[i].Name = a.Name
 		}
 		db.Tenants[i].Quota = a.Quota
 		db.Tenants[i].Suspended = a.Suspended
@@ -1283,6 +1303,17 @@ func (q *queue) hostingAdmin(a hostingAdmin, now time.Time) (any, error) {
 	case "delete-tenant":
 		db.Tenants = slices.DeleteFunc(slices.Clone(q.Tenants), func(t Tenant) bool { return t.ID == a.ID })
 		var modules []string
+		var deps []string
+		db.Projects = slices.DeleteFunc(slices.Clone(q.Projects), func(p Project) bool { return p.Owner == a.ID })
+		db.Deployments = slices.DeleteFunc(slices.Clone(q.Deployments), func(d Deployment) bool {
+			if d.Owner == a.ID {
+				modules = append(modules, d.Code, d.Artifact)
+				deps = append(deps, d.ID)
+				return true
+			}
+			return false
+		})
+		db.Domains = slices.DeleteFunc(slices.Clone(q.Domains), func(d Domain) bool { return d.Owner == a.ID })
 		db.Services = slices.DeleteFunc(slices.Clone(q.Services), func(s Service) bool {
 			if s.Owner == a.ID {
 				modules = append(modules, s.Module)
@@ -1290,8 +1321,26 @@ func (q *queue) hostingAdmin(a hostingAdmin, now time.Time) (any, error) {
 			}
 			return false
 		})
+		// Tasks of the user stop; finished ones leave with their results.
+		var removed []Job
+		db.Jobs = slices.DeleteFunc(slices.Clone(q.Jobs), func(j Job) bool {
+			if j.Owner == a.ID {
+				removed = append(removed, j)
+				return true
+			}
+			return false
+		})
 		if err := q.save(db); err != nil {
 			return nil, err
+		}
+		for _, j := range removed {
+			delete(q.leases, j.ID)
+			q.removeOutput(j)
+			q.removeInput(j.Stream)
+			modules = append(modules, j.Module)
+		}
+		for _, d := range deps {
+			q.removeLogs(d)
 		}
 		for _, m := range modules {
 			q.removeUnusedModule(m)
@@ -1322,7 +1371,16 @@ func (q *queue) hostingAdmin(a hostingAdmin, now time.Time) (any, error) {
 
 func validQuota(u Quota) bool {
 	ok := func(v, max int) bool { return v == Unlimited || v >= 0 && v <= max }
-	return ok(u.Services, maxServices) && ok(u.Replicas, 1000) && ok(u.CPU, 4096) && ok(u.MiB, 1<<30) && ok(u.Domains, 1000) && ok(u.BuildMinutes, 1440)
+	if len(u.Access) == 0 || len(u.Access) > 2 {
+		return false
+	}
+	for i, a := range u.Access {
+		if a != accessHosting && a != accessCompute || slices.Contains(u.Access[:i], a) {
+			return false
+		}
+	}
+	return ok(u.Services, maxServices) && ok(u.Replicas, 1000) && ok(u.CPU, 4096) && ok(u.MiB, 1<<30) && ok(u.DiskMiB, 1<<30) &&
+		ok(u.Domains, 1000) && ok(u.BuildMinutes, 1440) && ok(u.Tasks, maxJobs) && ok(u.CPUHours, 1_000_000)
 }
 
 // join registers a user with an invite code and returns the user's key once.
@@ -1377,7 +1435,7 @@ type hostView struct {
 type tenantView struct {
 	ID, Name  string
 	Quota     Quota
-	Usage     Quota
+	Usage     accountUsage
 	Suspended bool
 	Created   int64
 }
@@ -1536,8 +1594,9 @@ func (q *queue) hostingView(t *Tenant) hostingView {
 		v.Hosts = append(v.Hosts, hv)
 	}
 	sort.Slice(v.Hosts, func(i, j int) bool { return v.Hosts[i].Name < v.Hosts[j].Name })
+	compute := q.computeUsage(time.Now())
 	for _, tn := range q.Tenants {
-		u := q.projectUsage(q.Projects, q.Services, q.Domains, tn.ID)
+		u := q.account(&tn, compute, time.Now())
 		u.BuildMinutes = q.buildMinutes(tn.ID, time.Now())
 		v.Tenants = append(v.Tenants, tenantView{ID: tn.ID, Name: tn.Name, Quota: tn.Quota, Usage: u, Suspended: tn.Suspended, Created: tn.Created})
 	}
@@ -1605,6 +1664,11 @@ func (q *queue) hostingAPI(w http.ResponseWriter, r *http.Request, admin, worker
 		http.Error(w, "Неверный ключ", 401)
 		return
 	}
+	if who.tenant != nil && path != "whoami" && !who.tenant.can(accessHosting) {
+		q.Unlock()
+		http.Error(w, "Хостинг не входит в доступ учётной записи", http.StatusForbidden)
+		return
+	}
 	if path == "project" {
 		q.Unlock()
 		q.projectAPI(w, r, who)
@@ -1618,8 +1682,29 @@ func (q *queue) hostingAPI(w http.ResponseWriter, r *http.Request, admin, worker
 		if who.admin {
 			out = map[string]string{"Role": "admin"}
 		} else {
-			out = map[string]any{"Role": "tenant", "Name": who.tenant.Name, "Suspended": who.tenant.Suspended}
+			out = map[string]any{"Role": "tenant", "Name": who.tenant.Name, "Suspended": who.tenant.Suspended, "Access": who.tenant.Access}
 		}
+	case "replicalog":
+		// Live output of one copy, for its owner or the administrator.
+		var a struct{ Replica string }
+		if err = json.NewDecoder(body).Decode(&a); err != nil {
+			err = bad("Некорректный запрос")
+			break
+		}
+		rep := q.replicas[a.Replica]
+		var s *Service
+		if rep != nil {
+			s = q.service(rep.Service)
+		}
+		if s == nil || !who.admin && s.Owner != who.tenant.ID {
+			err = bad("Копия не найдена; возможно, она уже перенесена на другое устройство")
+			break
+		}
+		text, size := q.liveLog("rep-" + rep.ID)
+		if text == "" {
+			text, size = rep.Log, len(rep.Log)
+		}
+		out = map[string]any{"Log": text, "Size": size, "State": rep.State, "Device": q.nodes[rep.Session].Name}
 	case "state":
 		q.expire(now)
 		if who.admin {

@@ -371,6 +371,7 @@ func (q *queue) projectUsage(projects []Project, services []Service, domains []D
 			u.Replicas += n
 			u.CPU += n * p.CPU
 			u.MiB += n * p.MiB
+			u.DiskMiB += n * p.DiskMiB
 		}
 	}
 	for _, s := range services {
@@ -379,6 +380,7 @@ func (q *queue) projectUsage(projects []Project, services []Service, domains []D
 			u.Replicas += s.Replicas
 			u.CPU += s.Replicas * s.CPU
 			u.MiB += s.Replicas * s.MiB
+			u.DiskMiB += s.Replicas * s.DiskMiB
 		}
 	}
 	for _, d := range domains {
@@ -663,8 +665,9 @@ func (q *queue) checkQuota(owner string, projects []Project, domains []Domain) e
 	}
 	u := q.projectUsage(projects, q.Services, domains, owner)
 	if !u.fits(*limit) {
-		return bad(fmt.Sprintf("Превышена квота: проектов %d из %s, копий %d из %s, CPU %d из %s, памяти %d из %s МиБ, доменов %d из %s",
-			u.Services, quotaText(limit.Services), u.Replicas, quotaText(limit.Replicas), u.CPU, quotaText(limit.CPU), u.MiB, quotaText(limit.MiB), u.Domains, quotaText(limit.Domains)))
+		return bad(fmt.Sprintf("Превышен лимит: проектов %d из %s, копий %d из %s, CPU %d из %s, памяти %d из %s МиБ, диска %d из %s МиБ, доменов %d из %s",
+			u.Services, quotaText(limit.Services), u.Replicas, quotaText(limit.Replicas), u.CPU, quotaText(limit.CPU), u.MiB, quotaText(limit.MiB),
+			u.DiskMiB, quotaText(limit.DiskMiB), u.Domains, quotaText(limit.Domains)))
 	}
 	return nil
 }

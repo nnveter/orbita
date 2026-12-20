@@ -63,6 +63,9 @@ type Task struct {
 	BuildEnv    map[string]string `json:",omitempty"`
 	// DiskMiB is scratch space a run (or each part of a group) needs.
 	DiskMiB int `json:",omitempty"`
+	// Owner is the invited user who submitted the task; empty for the
+	// administrator. Tasks of users run only on devices open to users.
+	Owner string `json:",omitempty"`
 }
 
 // relPath reports whether p is a safe relative folder inside a project.
@@ -276,6 +279,7 @@ func openQueue(file string) (*queue, error) {
 	if q.Shared == nil {
 		q.Shared = map[string]bool{}
 	}
+	migrateQuotas(&q.database)
 	return q, nil
 }
 func atomicWrite(file string, data []byte) error {
@@ -612,11 +616,23 @@ func (q *queue) poll(p Poll, now time.Time, key string) ([]Job, error) {
 			}
 			return running[a.root()] < running[b.root()]
 		}
+		// Tasks of users stay within their pool and CPU-hours.
+		var budgets map[string]*budget
+		fitsBudget := func(j Job) bool {
+			if j.Owner == "" {
+				return true
+			}
+			if budgets == nil {
+				budgets = q.taskBudgets(now)
+			}
+			b := budgets[j.Owner]
+			return b != nil && j.CPU <= b.cpu && j.MiB <= b.mib && j.DiskMiB <= b.disk && b.hours > 0
+		}
 		for len(assigned) < maxAssigned {
 			best := -1
 			for _, i := range candidates {
 				j := q.Jobs[i]
-				if picked[i] || !j.Resources.fits(free) || j.GPU && !gpu || j.DiskMiB > 0 && (j.DiskMiB > disk || j.DiskMiB > measured) {
+				if picked[i] || !j.Resources.fits(free) || j.GPU && !gpu || j.DiskMiB > 0 && (j.DiskMiB > disk || j.DiskMiB > measured) || !fitsBudget(j) {
 					continue
 				}
 				if best >= 0 && !better(j, q.Jobs[best]) {
@@ -631,6 +647,11 @@ func (q *queue) poll(p Poll, now time.Time, key string) ([]Job, error) {
 			}
 			picked[best] = true
 			j := q.Jobs[best]
+			if b := budgets[j.Owner]; b != nil {
+				b.cpu -= j.CPU
+				b.mib -= j.MiB
+				b.disk -= j.DiskMiB
+			}
 			if g := limits[j.Parent]; g != nil {
 				g.left--
 				g.busy[p.Session] = true
@@ -717,6 +738,8 @@ type nodeStatus struct {
 	CanCode, CanHosting          bool
 	GPUName                      string
 	Builders                     []string
+	// Shared devices run tasks and projects of invited users.
+	Shared bool `json:",omitempty"`
 }
 type summary struct {
 	Progress
@@ -731,7 +754,7 @@ func (q *queue) status() any {
 		n := &nodeStatus{Name: p.Name, OS: p.OS, GPU: p.GPU, Version: p.Version, Profiles: p.Profiles, Total: p.Resources, Free: p.Resources,
 			UsedCPU: p.UsedCPU, UsedMiB: p.UsedMiB, Seen: p.Seen.Unix(), Paused: q.Paused[p.Name], GPUFree: p.GPU != "", InputStream: p.InputStream, Code: p.Code, Hosting: p.Hosting,
 			DiskMiB: p.DiskMiB, FreeDiskMiB: p.FreeDiskMiB, DiskHeld: q.reservedDisk(session),
-			Capacity: p.Capacity, CapacityDiskMiB: p.CapacityDiskMiB, ConfigRev: p.ConfigRev, CanCode: p.CanCode, CanHosting: p.CanHosting, GPUName: p.GPUName, Builders: p.Builders}
+			Capacity: p.Capacity, CapacityDiskMiB: p.CapacityDiskMiB, ConfigRev: p.ConfigRev, CanCode: p.CanCode, CanHosting: p.CanHosting, GPUName: p.GPUName, Builders: p.Builders, Shared: q.Shared[p.Name]}
 		nodes[session] = n
 		list = append(list, n)
 	}

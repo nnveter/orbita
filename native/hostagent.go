@@ -33,6 +33,7 @@ type hosted struct {
 	port            int
 	state, err      string
 	log             *ring
+	live            *logStream // output sent to Main for the panel
 	restarts, quick int
 	started, next   time.Time
 	alive, halted   bool
@@ -259,7 +260,7 @@ func (h *hoster) apply(specs []replicaSpec) {
 		if _, ok := h.reps[s.ID]; ok {
 			continue
 		}
-		r := &hosted{spec: s, log: &ring{}, state: "starting"}
+		r := &hosted{spec: s, log: &ring{}, state: "starting", live: newLogStream(h.base, h.key, h.node, "replica="+s.ID+"&kind=run")}
 		h.reps[s.ID] = r
 		log.Printf("hosting: starting %s (%s)", s.Name, s.ID)
 		go h.launch(r)
@@ -275,6 +276,10 @@ func (h *hoster) halt(r *hosted) {
 	r.alive = false
 	if r.stop != nil {
 		r.stop()
+	}
+	if r.live != nil {
+		fmt.Fprintf(r.live, "[%s] Копия остановлена\n", time.Now().Format("15:04:05"))
+		go r.live.Close()
 	}
 }
 
@@ -299,6 +304,9 @@ func (h *hoster) fail(r *hosted, gen int, err error) {
 	r.alive = false
 	if err != nil {
 		r.err = clip(err.Error(), 1024)
+		if r.live != nil {
+			fmt.Fprintf(r.live, "[%s] Копия завершилась: %v\n", time.Now().Format("15:04:05"), err)
+		}
 	}
 	if time.Since(r.started) < 30*time.Second {
 		r.quick++
@@ -334,12 +342,17 @@ func (h *hoster) launch(r *hosted) {
 	}
 	var stop func()
 	var done <-chan error
+	var out io.Writer = r.log
+	if r.live != nil {
+		out = io.MultiWriter(r.log, r.live)
+		fmt.Fprintf(r.live, "[%s] Запуск копии на устройстве %s\n", time.Now().Format("15:04:05"), h.node.Name)
+	}
 	if spec.Kind == "docker" {
-		stop, done, err = h.startContainer(spec, dir, port, r.log)
+		stop, done, err = h.startContainer(spec, dir, port, out)
 	} else if spec.Kind == "static" {
 		stop, done, err = serveStatic(dir, port, spec.SPA)
 	} else {
-		stop, done, err = h.startApp(spec, dir, port, r.log)
+		stop, done, err = h.startApp(spec, dir, port, out)
 	}
 	if err != nil {
 		h.fail(r, gen, err)

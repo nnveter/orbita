@@ -112,6 +112,7 @@ func main() {
 				q.placeServices(now)
 				q.reconcileBuilds()
 				q.pruneDeployments()
+				q.pruneLiveLogs(now)
 				q.Unlock()
 			}
 		}()

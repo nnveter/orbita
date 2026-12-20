@@ -271,6 +271,14 @@ function apply(d) {
     seen = new Set(d.Jobs.map((j) => j.ID));
   }
   setLive(true, 'Данные актуальны');
+  if (role === 'tenant' && d.Account) {
+    const access = JSON.stringify(d.Account.Quota.Access || []);
+    if (access !== sessionStorage.getItem('access')) {
+      sessionStorage.setItem('access', access);
+      syncAccess();
+      return route();
+    }
+  }
   render();
   for (const j of d.Jobs) seen.add(j.ID);
   refreshSheet();
@@ -292,7 +300,7 @@ $('auth').onsubmit = async (e) => {
     const who = await api('hosting/whoami');
     role = who.Role === 'tenant' ? 'tenant' : 'admin';
     sessionStorage.setItem('role', role);
-    if (role === 'tenant') startTenant();
+    if (role === 'tenant') startTenant(who.Access || []);
     else connect();
   } catch (err) {
     $('problem').textContent = err.message;
@@ -319,13 +327,17 @@ $('logout').onclick = logout;
 document.querySelectorAll('.host').forEach((n) => (n.textContent = location.host));
 
 /* Navigation */
-const titles = { home: 'Обзор', jobs: 'Задачи', hosting: 'Хостинг', nodes: 'Устройства', log: 'Журнал' };
+const titles = { home: 'Обзор', jobs: 'Задачи', hosting: 'Хостинг', nodes: 'Устройства', users: 'Пользователи', log: 'Журнал', account: 'Лимиты' };
+// views returns the sections the current role may open.
+const views = () =>
+  role === 'tenant' ? [...(can('compute') ? ['jobs'] : []), ...(can('hosting') ? ['hosting'] : []), 'account'] : ['home', 'jobs', 'hosting', 'nodes', 'users', 'log'];
 function route() {
-  view = titles[location.hash.slice(1)] ? location.hash.slice(1) : 'home';
-  if (role === 'tenant') view = 'hosting';
-  $('new').hidden = view === 'hosting';
+  const allowed = views();
+  view = location.hash.slice(1);
+  if (!allowed.includes(view)) view = allowed[0];
+  $('new').hidden = !(view === 'home' || view === 'jobs' || view === 'nodes' || view === 'log') || (role === 'tenant' && !can('compute'));
   $('newProject').hidden = view !== 'hosting';
-  $('add').hidden = role === 'tenant';
+  $('add').hidden = role === 'tenant' || view === 'users';
   page = 0;
   for (const a of document.querySelectorAll('.rail nav a'))
     a.hash === '#' + view ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current');
@@ -384,17 +396,29 @@ function lede() {
     return `${count(n, 'устройство', 'устройства', 'устройств')} в сети: <b>${nf(t.cpu, 0)} CPU</b> и <b>${mib(t.mem)}</b>. Сейчас нагрузка ${nf(t.usedCPU)} CPU, свободно для новых задач ${nf(t.freeCPU, 0)} CPU.`;
   }
   if (view === 'hosting') return hostingLede();
-  if (view === 'jobs')
-    return `${count(data.Jobs.length, 'задача', 'задачи', 'задач')} в истории, ${c.running} выполняется, ${c.pending} в очереди.`;
+  if (view === 'users') return usersLede();
+  if (view === 'account') return accountLede();
+  if (view === 'jobs') {
+    const base = `${count(data.Jobs.length, 'задача', 'задачи', 'задач')} в истории, ${c.running} выполняется, ${c.pending} в очереди.`;
+    if (role !== 'tenant' || !data.Account) return base;
+    const q = data.Account.Quota,
+      u = data.Account.Usage;
+    return `${base} Пул: ${u.PoolCPU} из ${lim(q.CPU)} CPU, ${mib(u.PoolMiB)} из ${lim(q.MiB, mib)}; CPU-часов за 24 часа ${nf(u.ComputeHours)} из ${lim(q.CPUHours)}.`;
+  }
   return 'Действия администратора и отклонённые попытки входа в обратном хронологическом порядке.';
 }
 function render() {
+  if (!seen) return;
   if (role === 'tenant') {
-    $('lede').innerHTML = hostingLede();
-    renderHosting();
+    const c = tally();
+    $('navJobs').textContent = c.running + c.pending || '';
+    $('lede').innerHTML = lede();
+    if (view === 'jobs') renderJobs(c);
+    if (view === 'hosting') renderHosting();
+    if (view === 'account') renderAccount();
+    markSelected();
     return;
   }
-  if (!seen) return;
   const c = tally();
   $('navJobs').textContent = c.running + c.pending || '';
   $('navNodes').textContent = data.Nodes.length || '';
@@ -403,9 +427,12 @@ function render() {
   if (view === 'jobs') renderJobs(c);
   if (view === 'nodes') renderNodes();
   if (view === 'hosting') renderHosting();
+  if (view === 'users') renderUsers();
+  $('navUsers').textContent = data.Hosting?.Tenants?.length || '';
   markSelected();
 }
 const rank = (j) => ({ running: 0, pending: 1 })[j.State] ?? 2;
+const ownerName = (id) => data.Hosting?.Tenants?.find((t) => t.ID === id)?.Name || 'пользователь';
 function chips(c, home) {
   const list = home ? ['running', 'pending', 'failed', 'done'] : ['', 'running', 'pending', 'done', 'failed', 'cancelled'];
   return list
@@ -648,7 +675,7 @@ function rows(list, full) {
       const running = j.State === 'running';
       const fresh = seen && !seen.has(j.ID) ? ' fresh' : '';
       return `<tr data-job="${j.ID}" class="${fresh}" tabindex="0" data-focus="job-${j.ID}">
-<td><div class="task"><span class="kind${running ? ' tint' : ''}" ${running ? `style="--h:${hue(j.ID)};color:#fff"` : ''}>${icon(kindIcon(j), 16)}</span><div><b>${esc(jobName(j))}</b><small>${esc(j.Profile || kinds[j.Kind] || '')}${j.Plan ? ', ' + count(j.Plan.Parts, 'часть', 'части', 'частей') : ''}</small></div></div></td>
+<td><div class="task"><span class="kind${running ? ' tint' : ''}" ${running ? `style="--h:${hue(j.ID)};color:#fff"` : ''}>${icon(kindIcon(j), 16)}</span><div><b>${esc(jobName(j))}</b><small>${j.Owner && role === 'admin' ? `<span class="ownerTag">${esc(ownerName(j.Owner))}</span> ` : ''}${esc(j.Profile || kinds[j.Kind] || '')}${j.Plan ? ', ' + count(j.Plan.Parts, 'часть', 'части', 'частей') : ''}</small></div></div></td>
 <td>${stateCell(j)}</td>
 <td data-label="Устройство:">${where(j)}</td>
 <td data-label="Ресурсы:">${j.CPU} CPU, ${mib(j.MiB)}${j.GPU ? ', GPU' : ''}${j.DiskMiB ? ', диск ' + gib(j.DiskMiB) : ''}</td>
@@ -699,6 +726,7 @@ function renderNodes() {
     <button data-do="${n.Paused ? 'resume' : 'pause'}" data-name="${esc(n.Name)}" data-focus="p-${esc(n.Name)}" title="${n.Paused ? 'Снова выдавать задачи этому устройству' : 'Не выдавать новые задачи, текущие доработают'}">${icon(n.Paused ? 'play' : 'pause', 16)}${n.Paused ? 'Возобновить' : 'Пауза'}</button>
     <button class="ghost" data-agent-settings="${esc(n.Name)}">Настройки</button>
     <button class="ghost" data-node="${esc(n.Name)}">Подробнее</button>
+    <label class="check" title="Выполнять задачи и проекты приглашённых пользователей"><input type="checkbox" data-share="${esc(n.Name)}" ${n.Shared ? 'checked' : ''}>Для пользователей</label>
   </div>
 </div>`,
         ).join('')
@@ -754,10 +782,19 @@ function why(j) {
     return r('Ни одно подходящее устройство не допускает выполнение кода. Включите параметр «Собственный код» в настройках устройства или запустите агент с флагом -allow-code.', 'Нет устройств для кода', true);
   if (code) c = c.filter((n) => n.Code);
   if (j.Shared) {
-    const shared = new Set((data.Hosting?.Hosts || []).filter((h) => h.Shared).map((h) => h.Name));
-    if (!c.some((n) => shared.has(n.Name)))
-      return r('Задача относится к проекту приглашённого пользователя и выполняется только на устройствах с отметкой «Для пользователей» (Хостинг → Устройства).', 'Нет устройств для пользователей', true);
-    c = c.filter((n) => shared.has(n.Name));
+    if (!c.some((n) => n.Shared))
+      return r('Задача пользователя выполняется только на устройствах с отметкой «Для пользователей» (вкладка «Устройства»); такие устройства не подключены.', 'Нет устройств для пользователей', true);
+    c = c.filter((n) => n.Shared);
+  }
+  const owner = j.Owner && (data.Account || data.Hosting?.Tenants?.find((t) => t.ID === j.Owner));
+  if (owner) {
+    const q = owner.Quota,
+      u = owner.Usage,
+      over = (limit, used, need) => limit !== -1 && used + need > limit;
+    if (owner.Suspended) return r('Учётная запись пользователя приостановлена.', 'Пользователь приостановлен', true);
+    if (q.CPUHours !== -1 && u.ComputeHours >= q.CPUHours) return r(`Исчерпан лимит процессорного времени пользователя: ${nf(u.ComputeHours)} из ${q.CPUHours} CPU-часов за 24 часа.`, 'Исчерпан лимит CPU-часов');
+    if (over(q.CPU, u.PoolCPU, j.CPU) || over(q.MiB, u.PoolMiB, j.MiB) || over(q.DiskMiB, u.PoolDiskMiB, j.DiskMiB || 0))
+      return r('Пул ресурсов пользователя занят другими задачами и проектами. Задача будет запущена после освобождения ресурсов в пределах лимита.', 'Ждёт лимита пользователя');
   }
   if (j.GPU && !c.some((n) => n.GPU)) return r('Нет устройства с видеокартой.', 'Нет видеокарты', true);
   if (j.GPU && !c.some((n) => n.GPUFree)) return r('Видеокарта занята другой задачей.', 'Видеокарта занята');
@@ -826,12 +863,18 @@ async function openJob(id, keep = false) {
     if (j.Input) html += `<h3>Входные данные</h3><pre>${esc(j.Input.slice(0, 20000))}</pre>`;
     if (j.Error) html += `<h3>Ошибка</h3><pre class="bad">${esc(j.Error)}</pre>`;
     const out = j.Output || (j.Pi ? String(j.Pi) : '');
-    if (out || state === 'done')
+    const streaming = active && ['local', 'wasm', 'program'].includes(j.Kind) && !j.Plan;
+    const pre = $('output');
+    const follow = !pre || pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 20;
+    if (streaming)
+      html += `<h3>Вывод программы</h3><p class="hint" style="margin:0 0 8px">${state === 'running' ? 'Обновляется в реальном времени.' : 'Появится после запуска на устройстве.'}</p><pre id="output" class="log live">${esc(out.slice(-200000)) || 'Вывод пока отсутствует'}</pre>`;
+    else if (out || state === 'done')
       html += `<h3>Результат</h3><pre id="output">${esc(out.slice(0, 200000)) || 'Пустой вывод'}</pre>${out.length > 200000 ? '<p class="hint">Показана начальная часть результата. Полный результат доступен для скачивания.</p>' : ''}
 <div class="row"><button data-download="${j.ID}">${icon('download', 16)}Скачать</button><button data-copy="output">${icon('copy', 16)}Скопировать</button></div>`;
     html += `<div class="actions">${active ? `<button class="danger" data-do="cancel" data-job="${j.ID}">${icon('stop', 16)}Отменить</button>` : `<button class="danger" data-do="delete" data-job="${j.ID}">${icon('trash', 16)}Удалить</button>`}<button class="primary" data-do="repeat" data-job="${j.ID}">${icon('repeat', 16)}Повторить</button></div>`;
-    sheet(jobName(j), html, { type: 'job', id, stamp: jobStamp(s), priority: j.Priority || 0 });
+    sheet(jobName(j), html, { type: 'job', id, stamp: jobStamp(s), priority: j.Priority || 0, live: streaming && state === 'running' });
     if (keep) $('sheet').scrollTop = scroll;
+    if (streaming && follow && $('output')) $('output').scrollTop = $('output').scrollHeight;
   } finally {
     detailBusy = false;
   }
@@ -840,7 +883,7 @@ function refreshSheet() {
   if (!sheetState || !$('sheet').open) return;
   if (sheetState.type === 'job') {
     const j = data.Jobs.find((x) => x.ID === sheetState.id);
-    if (j && jobStamp(j) !== sheetState.stamp) openJob(j.ID, true).catch(() => {});
+    if (j && (jobStamp(j) !== sheetState.stamp || sheetState.live)) openJob(j.ID, true).catch(() => {});
   }
   if (sheetState.type === 'node') {
     const n = data.Nodes.find((x) => x.Name === sheetState.id);
@@ -945,7 +988,9 @@ async function base64(file) {
   return btoa(bin);
 }
 function createJob(target = '') {
+  if (role === 'tenant' && !can('compute')) return;
   const profiles = [...new Set(data.Nodes.flatMap((n) => n.Profiles || []))].sort();
+  const quota = role === 'tenant' ? data.Account?.Quota : null;
   sheet(
     'Новая задача',
     `<form id="jobForm" class="grid">
@@ -982,6 +1027,12 @@ function createJob(target = '') {
     { type: 'new' },
   );
   const f = $('jobForm');
+  if (quota) {
+    // Kinds and devices the user's limits allow.
+    if (!quota.Programs) for (const v of ['program', 'wasm']) f.querySelector(`input[name=kind][value=${v}]`).closest('label').hidden = true;
+    if (!quota.GPU) $('gpuRow').style.display = 'none'; // stays unchecked
+    f.insertAdjacentHTML('afterbegin', `<p class="hint">Задача выполняется в пределах лимитов учётной записи: ${lim(quota.CPU)} CPU и ${lim(quota.MiB, mib)} на все задачи и проекты одновременно, ${lim(quota.CPUHours)} CPU-часов за 24 часа.</p>`);
+  }
   const kind = () => f.kind.value;
   const group = () => {
     const m = $('fMode').value;
@@ -1236,19 +1287,20 @@ function pairingCommands(o, key) {
   ].join('\n');
   const dockerServer = local ? 'http://127.0.0.1:8080' : base;
   const limits = o.max ? '' : ` --cpus=${o.cpu} --memory=${o.mem}m --memory-swap=${o.mem}m`;
+  // One line: it pastes the same into PowerShell, cmd and POSIX shells.
   const docker = [
-    `docker run -d --name orbita-${o.name.toLowerCase()} --restart unless-stopped${local ? ' --network container:orbita-main' : ''}${o.port && !local ? ` -p ${o.port}:${o.port}` : ''}${limits}${o.gpu ? ' --gpus all' : ''} \\`,
-    `  --read-only --tmpfs /tmp:exec,size=2g --cap-drop=ALL --security-opt=no-new-privileges \\`,
-    `  -e CLUSTER_WORKER_TOKEN=${key} \\`,
-    `  local/cluster-node:${data.Version || '1.3'} ${args(dockerServer)} -profiles /opt/orbita/docker.json`,
-  ].join('\n');
+    `docker run -d --name orbita-${o.name.toLowerCase()} --restart unless-stopped${local ? ' --network container:orbita-main' : ''}${o.port && !local ? ` -p ${o.port}:${o.port}` : ''}${limits}${o.gpu ? ' --gpus all' : ''}`,
+    `--read-only --tmpfs /tmp:exec,size=2g --cap-drop=ALL --security-opt=no-new-privileges`,
+    `-e CLUSTER_WORKER_TOKEN=${key}`,
+    `local/cluster-node:${data.Version || '1.3'} ${args(dockerServer)} -profiles /opt/orbita/docker.json`,
+  ].join(' ');
   return { local, base, win, linux, docker };
 }
 
 function showPairing(o, key) {
   const c = pairingCommands(o, key);
   const block = (id, title, text, note = '') =>
-    `<h3>${title}</h3>${note ? `<p class="hint" style="margin:0 0 10px">${note}</p>` : ''}<pre id="${id}">${esc(text)}</pre><div class="row"><button type="button" data-copy="${id}">${icon('copy', 16)}Скопировать</button></div>`;
+    `<h3>${title}</h3>${note ? `<p class="hint" style="margin:0 0 10px">${note}</p>` : ''}<pre id="${id}" class="cmd">${esc(text)}</pre><div class="row"><button type="button" data-copy="${id}">${icon('copy', 16)}Скопировать</button></div>`;
   let html = `<p class="hint" style="margin:0 0 12px">Ключ отображается однократно и уже включён в приведённые ниже команды.</p>
 <div class="keyline"><pre id="secret" class="secret">${esc(key)}</pre><button type="button" data-copy="secret" title="Скопировать ключ">${icon('copy', 16)}</button></div>`;
   if (c.local)
@@ -1347,7 +1399,7 @@ document.addEventListener('keydown', (e) => {
     go('jobs');
     $('query').focus();
   } else if (e.key === '?') help();
-  else if (['1', '2', '3', '4', '5'].includes(e.key) && role !== 'tenant') go(['home', 'jobs', 'hosting', 'nodes', 'log'][+e.key - 1]);
+  else if (/^[1-6]$/.test(e.key) && views()[+e.key - 1]) go(views()[+e.key - 1]);
 });
 
 document.addEventListener('click', async (e) => {

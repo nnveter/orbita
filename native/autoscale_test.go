@@ -111,14 +111,14 @@ func TestBuildLogFiles(t *testing.T) {
 	q.nodes["s1"] = presence{Node: Node{Name: "pc", Session: "s1"}, Seen: now, Key: "k"}
 	q.leases["JOB"] = lease{Owner: "s1", Until: now.Add(time.Minute)}
 	q.Deployments = append(q.Deployments, Deployment{ID: "DEP3", Job: "JOB"})
-	if dep, src := q.buildLogTarget("s1", "k", "JOB", ""); dep != "DEP3" || src != "build" {
+	if dep, src := q.buildLogTarget("s1", "k", "JOB", "", ""); dep != "DEP3" || src != "build" {
 		t.Fatal(dep, src)
 	}
-	if dep, _ := q.buildLogTarget("s1", "other", "JOB", ""); dep != "" {
+	if dep, _ := q.buildLogTarget("s1", "other", "JOB", "", ""); dep != "" {
 		t.Fatal("wrong key accepted")
 	}
 	q.leases["JOB"] = lease{Owner: "s2"}
-	if dep, _ := q.buildLogTarget("s1", "k", "JOB", ""); dep != "" {
+	if dep, _ := q.buildLogTarget("s1", "k", "JOB", "", ""); dep != "" {
 		t.Fatal("a device without the lease accepted")
 	}
 }

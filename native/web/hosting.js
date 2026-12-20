@@ -4,10 +4,8 @@
    users poll their own state. */
 
 let hostTab = 'projects';
-let tenantState = null;
-let tenantTimer = null;
 const emptyHosting = { Projects: [], Hosts: [], Services: [], Tenants: [], Invites: [] };
-const hs = () => (role === 'tenant' ? tenantState : data.Hosting) || emptyHosting;
+const hs = () => data.Hosting || emptyHosting;
 const hostApi = (path, body) => api('hosting/' + path, body);
 const projectApi = (body) => hostApi('project', body);
 
@@ -19,33 +17,24 @@ const depStates = { queued: 'В очереди', building: 'Сборка', ready
 const depClass = { queued: 'pending', building: 'running', ready: 'done', error: 'failed', canceled: 'cancelled' };
 
 /* Startup: invite links, invited users and the administrator. */
-function startTenant() {
+function startTenant(access) {
   role = 'tenant';
+  if (access) sessionStorage.setItem('access', JSON.stringify(access));
   sessionStorage.setItem('admin', key);
   sessionStorage.setItem('role', 'tenant');
   document.body.classList.add('tenant');
-  $('login').hidden = true;
-  $('app').hidden = false;
-  if (location.hash !== '#hosting') history.replaceState(null, '', '#hosting');
+  syncAccess();
   route();
-  const tick = async () => {
-    try {
-      tenantState = await hostApi('state');
-      setLive(true, 'Обновление каждые 3 с');
-      render();
-      refreshSheet();
-    } catch (e) {
-      if (key) setLive(false, 'Нет связи');
-    }
-  };
-  stopTenant();
-  tick();
-  tenantTimer = setInterval(tick, 3000);
+  connect();
 }
 function stopTenant() {
-  clearInterval(tenantTimer);
-  tenantTimer = null;
-  tenantState = null;
+  document.body.classList.remove('tenant', 'can-hosting', 'can-compute');
+  sessionStorage.removeItem('access');
+}
+// syncAccess shows the sections open to the user.
+function syncAccess() {
+  document.body.classList.toggle('can-hosting', role !== 'tenant' || can('hosting'));
+  document.body.classList.toggle('can-compute', role !== 'tenant' || can('compute'));
 }
 
 function joinScreen(code) {
@@ -53,8 +42,8 @@ function joinScreen(code) {
   const box = document.createElement('form');
   box.id = 'joinForm';
   box.className = 'auth';
-  box.innerHTML = `<div class="mark" aria-hidden="true"><i></i></div><h1>Хостинг Орбиты</h1>
-<p>Вам предоставлена возможность размещать проекты: сайты, API и приложения. Укажите имя, под которым учётная запись будет отображаться администратору.</p>
+  box.innerHTML = `<div class="mark" aria-hidden="true"><i></i></div><h1>Приглашение в Орбиту</h1>
+<p>Вам предоставлен доступ к кластеру Орбита: размещение проектов и (или) распределённые вычисления в пределах лимитов, установленных администратором. Укажите имя, под которым учётная запись будет отображаться администратору.</p>
 <label class="field"><span class="sr">Имя пользователя</span><input id="joinName" required minlength="2" maxlength="64" placeholder="Имя пользователя или название команды" autocomplete="name"></label>
 <small id="joinProblem" role="alert"></small>
 <button class="primary wide">Зарегистрироваться</button>`;
@@ -91,10 +80,11 @@ function joinScreen(code) {
 function hostingLede() {
   const h = hs();
   if (role === 'tenant') {
-    if (!tenantState) return 'Загрузка…';
-    const q = h.Quota || {},
-      u = h.Usage || {};
-    return `${esc(h.Name)}: проектов <b>${u.Services} из ${lim(q.Services)}</b>, памяти <b>${mib(u.MiB)} из ${lim(q.MiB, mib)}</b>, доменов ${u.Domains} из ${lim(q.Domains)}, сборка ${u.BuildMinutes} из ${lim(q.BuildMinutes)} мин в сутки.`;
+    const a = data.Account;
+    if (!a) return 'Загрузка…';
+    const q = a.Quota,
+      u = a.Usage;
+    return `Проектов <b>${u.Services} из ${lim(q.Services)}</b>, копий ${u.Replicas} из ${lim(q.Replicas)}, доменов ${u.Domains} из ${lim(q.Domains)}, сборка ${u.BuildMinutes} из ${lim(q.BuildMinutes)} мин за 24 часа. Подробности — на вкладке «Лимиты».`;
   }
   const ps = h.Projects || [];
   const live = ps.filter((p) => p.Service?.Running > 0).length;
@@ -111,7 +101,6 @@ function renderHosting() {
       : [
           ['projects', 'Проекты'],
           ['devices', 'Устройства'],
-          ['users', 'Пользователи'],
           ['settings', 'Настройки'],
         ];
   put(
@@ -121,7 +110,7 @@ function renderHosting() {
       : '',
   );
   $('navHosting').textContent = (h.Projects || []).filter((p) => p.State === 'building' || p.State === 'queued').length || '';
-  const body = { projects: projectsTab, devices: devicesTab, users: usersTab, settings: settingsTab }[hostTab] || projectsTab;
+  const body = { projects: projectsTab, devices: devicesTab, settings: settingsTab }[hostTab] || projectsTab;
   put($('hostBody'), body(h));
 }
 
@@ -206,52 +195,6 @@ function devicesTab(h) {
 <p class="legend">Проекты пользователей размещаются только на устройствах с отметкой «Для пользователей». Копии одного проекта всегда располагаются на разных устройствах; при отключении устройства его копии переносятся на другие.</p>`;
 }
 
-const lim = (v, f = (x) => x) => (v === unlimited ? '∞' : f(v));
-const quotaText = (q, u) =>
-  [
-    ['проекты', u?.Services, lim(q.Services)],
-    ['копии', u?.Replicas, lim(q.Replicas)],
-    ['память', u ? mib(u.MiB) : null, lim(q.MiB, mib)],
-    ['CPU', u?.CPU, lim(q.CPU)],
-    ['домены', u?.Domains, lim(q.Domains)],
-    ['сборка, мин/сут', u?.BuildMinutes, lim(q.BuildMinutes)],
-  ]
-    .map(([n, a, b]) => `<span>${n} <b>${a != null ? a + ' / ' : ''}${b}</b></span>`)
-    .join('');
-
-function usersTab(h) {
-  const ts = h.Tenants || [],
-    inv = h.Invites || [];
-  return `<div class="block"><div class="head"><h2>Пользователи</h2><button class="primary" data-invite>${icon('plus', 16)}Пригласить</button></div>
-${
-  ts.length
-    ? `<div class="hostlist">${ts
-        .map(
-          (t) => `<div class="hostrow">
-  <div class="who"><b><i class="dot ${t.Suspended ? 'paused' : 'idle'}"></i><span>${esc(t.Name)}</span></b><small>${t.Suspended ? 'Приостановлен' : 'Активен'}, с ${new Date(t.Created * 1000).toLocaleDateString('ru-RU')}</small></div>
-  <div class="facts quota">${quotaText(t.Quota, t.Usage)}</div>
-  <div class="ops"><button data-tenant-edit="${t.ID}">Лимиты</button><button data-tenant-toggle="${t.ID}">${t.Suspended ? 'Возобновить' : 'Приостановить'}</button><button class="ghost danger" data-tenant-delete="${t.ID}" aria-label="Удалить ${esc(t.Name)}">${icon('trash', 16)}</button></div>
-</div>`,
-        )
-        .join('')}</div>`
-    : '<p class="quiet">Пользователи отсутствуют. Для предоставления доступа создайте приглашение и передайте ссылку пользователю.</p>'
-}</div>
-<div class="block"><div class="head"><h2>Приглашения</h2></div>
-${
-  inv.length
-    ? `<div class="hostlist">${inv
-        .map(
-          (i) => `<div class="hostrow">
-  <div class="who"><b><span>${esc(i.Note || 'Без описания')}</span></b><small>использовано ${i.Uses} из ${i.MaxUses}, ${i.Expires * 1000 < Date.now() ? 'истекло' : 'действует до ' + new Date(i.Expires * 1000).toLocaleDateString('ru-RU')}</small></div>
-  <div class="facts quota">${quotaText(i.Quota)}</div>
-  <div class="ops"><button class="ghost danger" data-invite-revoke="${i.ID}">Отозвать</button></div>
-</div>`,
-        )
-        .join('')}</div>`
-    : '<p class="quiet">Активных приглашений нет.</p>'
-}</div>`;
-}
-
 function settingsTab(h) {
   const s = h.Settings || {};
   const caddy = h.Domain
@@ -334,7 +277,7 @@ function projectOverview(p) {
     html += `<h3>Копии</h3>${s.Waiting ? `<p class="fit wait">${esc(s.Waiting)}</p>` : ''}${
       s.Items?.length
         ? `<div class="replicas">${s.Items.map(
-            (r) => `<details><summary><span class="state ${r.State === 'running' ? 'done' : r.State === 'failed' ? 'failed' : 'running'}">${{ running: 'Работает', starting: 'Запускается', assigned: 'Назначена', restarting: 'Перезапуск', failed: 'Сбой' }[r.State] || r.State}</span><b>${esc(r.Device)}</b><span class="muted">${r.Route === 'direct' ? 'напрямую' : 'туннель'} ${r.RTTMS} мс${r.Restarts ? `, перезапусков ${r.Restarts}` : ''}</span></summary>${r.Error ? `<pre class="bad">${esc(r.Error)}</pre>` : ''}<pre>${esc(r.Log || 'Журнал пуст')}</pre></details>`,
+            (r) => `<details><summary><span class="state ${r.State === 'running' ? 'done' : r.State === 'failed' ? 'failed' : 'running'}">${{ running: 'Работает', starting: 'Запускается', assigned: 'Назначена', restarting: 'Перезапуск', failed: 'Сбой' }[r.State] || r.State}</span><b>${esc(r.Device)}</b><span class="muted">${r.Route === 'direct' ? 'напрямую' : 'туннель'} ${r.RTTMS} мс${r.Restarts ? `, перезапусков ${r.Restarts}` : ''}</span></summary>${r.Error ? `<pre class="bad">${esc(r.Error)}</pre>` : ''}<pre>${esc(r.Log || 'Журнал пуст')}</pre><div class="row"><button class="ghost" data-rlog="${r.ID}">${icon('logs', 16)}Журнал в реальном времени</button></div></details>`,
           ).join('')}</div>`
         : `<p class="muted">${p.Sleep ? 'Проект приостановлен из-за отсутствия посетителей; первый запрос возобновит его работу.' : 'Копии ещё не запущены.'}</p>`
     }<p class="hint">${scaleText(p, s)}</p>`;
@@ -599,40 +542,39 @@ function bindProject(p) {
 }
 
 /* Build log */
-async function openLog(projectID, depID) {
+// liveLog shows a log that updates while the modal is open. load returns
+// { text, size, state, live }.
+async function liveLog(title, file, load) {
   let timer,
     last = '';
-  const load = async () => {
+  const tick = async () => {
     try {
-      const r = await projectApi({ Action: 'logs', ID: projectID, Deployment: depID });
+      const r = await load(false);
       const pre = $('buildLog');
       if (!pre) return clearInterval(timer);
-      const p = hs().Projects?.find((x) => x.ID === projectID);
-      const d = p?.Deployments?.find((x) => x.ID === depID);
-      const text = r.Log || (d?.Waiting ? `Сборка ожидает в очереди. ${d.Waiting}.` : 'Журнал пуст: сборка ещё не начата.');
-      if (text !== last) {
+      if (r.text !== last) {
         const atEnd = pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 20;
-        pre.textContent = last = text;
+        pre.textContent = last = r.text;
         if (atEnd || !pre.dataset.seen) pre.scrollTop = pre.scrollHeight;
         pre.dataset.seen = 1;
       }
-      const live = d && (d.State === 'building' || d.State === 'queued' || (d.ID === p.Production && p.Service && p.Service.Running < (p.Service.Items?.length || 0)));
-      $('logState').innerHTML = `${d ? `<span class="state ${depClass[d.State]}">${depStates[d.State]}</span>` : ''}<span class="muted">${live ? 'Журнал обновляется в реальном времени' : 'Журнал завершён'}${r.Size ? `, ${(r.Size / 1024).toFixed(r.Size < 10240 ? 1 : 0)} КиБ` : ''}</span>`;
+      $('logState').innerHTML = `${r.state || ''}<span class="muted">${r.live ? 'Журнал обновляется в реальном времени' : 'Журнал завершён'}${r.size ? `, ${(r.size / 1024).toFixed(r.size < 10240 ? 1 : 0)} КиБ` : ''}</span>`;
     } catch (e) {
       clearInterval(timer);
+      $('logState') && ($('logState').innerHTML = `<span class="badText">${esc(e.message)}</span>`);
     }
   };
   modal(
-    'Журнал сборки',
+    title,
     `<p id="logState" class="logstate"></p><pre id="buildLog" class="log">Загрузка…</pre><div class="actions"><button class="ghost" id="logCopy">${icon('copy', 16)}Копировать</button><button class="ghost" id="logSave">${icon('download', 16)}Скачать полностью</button></div>`,
   );
   $('logCopy').onclick = () => navigator.clipboard.writeText($('buildLog').textContent).then(() => toast('Журнал скопирован'));
   $('logSave').onclick = async () => {
     try {
-      const r = await projectApi({ Action: 'logs', ID: projectID, Deployment: depID, Full: true });
+      const r = await load(true);
       const a = document.createElement('a');
-      a.href = URL.createObjectURL(new Blob([r.Log || ''], { type: 'text/plain;charset=utf-8' }));
-      a.download = `build-${depID.slice(0, 8).toLowerCase()}.log`;
+      a.href = URL.createObjectURL(new Blob([r.text || ''], { type: 'text/plain;charset=utf-8' }));
+      a.download = file;
       a.click();
       setTimeout(() => URL.revokeObjectURL(a.href), 1000);
     } catch (err) {
@@ -640,8 +582,36 @@ async function openLog(projectID, depID) {
     }
   };
   $('modal').addEventListener('close', () => clearInterval(timer), { once: true });
-  await load();
-  timer = setInterval(load, 1500);
+  await tick();
+  timer = setInterval(tick, 1500);
+}
+
+function openLog(projectID, depID) {
+  return liveLog('Журнал сборки', `build-${depID.slice(0, 8).toLowerCase()}.log`, async (full) => {
+    const r = await projectApi({ Action: 'logs', ID: projectID, Deployment: depID, Full: full });
+    const p = hs().Projects?.find((x) => x.ID === projectID);
+    const d = p?.Deployments?.find((x) => x.ID === depID);
+    const live = d && (d.State === 'building' || d.State === 'queued' || (d.ID === p.Production && p.Service && p.Service.Running < (p.Service.Items?.length || 0)));
+    return {
+      text: r.Log || (d?.Waiting ? `Сборка ожидает в очереди. ${d.Waiting}.` : 'Журнал пуст: сборка ещё не начата.'),
+      size: r.Size,
+      live,
+      state: d ? `<span class="state ${depClass[d.State]}">${depStates[d.State]}</span>` : '',
+    };
+  });
+}
+
+const replicaStates = { running: 'Работает', starting: 'Запускается', assigned: 'Назначена', restarting: 'Перезапуск', failed: 'Сбой' };
+function openReplicaLog(id) {
+  return liveLog('Журнал копии', `replica-${id.slice(0, 8).toLowerCase()}.log`, async () => {
+    const r = await hostApi('replicalog', { Replica: id });
+    return {
+      text: r.Log || 'Копия пока ничего не вывела.',
+      size: r.Size,
+      live: true,
+      state: `<span class="state ${r.State === 'running' ? 'done' : r.State === 'failed' ? 'failed' : 'running'}">${replicaStates[r.State] || r.State}</span><span class="muted">${esc(r.Device)}</span>`,
+    };
+  });
 }
 
 /* New project wizard */
@@ -749,8 +719,7 @@ ${settingsFields(v)}
       toast('Проект создан, выполняется первое развёртывание');
       projectTab = 'deployments';
       hostTab = 'projects';
-      if (role === 'tenant') tenantState = await hostApi('state');
-      setTimeout(() => openProject(out.ID), role === 'tenant' ? 0 : 600);
+      setTimeout(() => openProject(out.ID), 600);
     } catch (err) {
       fail(err);
       btn.disabled = false;
@@ -758,78 +727,10 @@ ${settingsFields(v)}
   };
 }
 
-/* Invites and users */
-const unlimited = -1;
-function quotaField(id, label, value, step = 1) {
-  const free = value === unlimited;
-  return `<label>${label}<span class="qfield"><input id="${id}" type="number" min="0" step="${step}" value="${free ? '' : value}" data-prev="${free ? '' : value}" ${free ? 'disabled placeholder="без лимита"' : ''}><span class="check"><input type="checkbox" data-unlimited="${id}" ${free ? 'checked' : ''} title="Без ограничений">∞</span></span></label>`;
-}
-function quotaForm(q) {
-  return `<div class="cols">${quotaField('qServices', 'Проектов', q.Services ?? 2)}${quotaField('qReplicas', 'Копий всего', q.Replicas ?? 4)}${quotaField('qDomains', 'Доменов', q.Domains ?? 1)}</div>
-<div class="cols">${quotaField('qMiB', 'Памяти всего, МиБ', q.MiB ?? 512)}${quotaField('qCPU', 'Гарантированных CPU', q.CPU ?? 0)}${quotaField('qBuild', 'Минут сборки в сутки', q.BuildMinutes ?? 60)}</div>
-<p class="hint">Отметка ∞ снимает ограничение. Значение 0 запрещает соответствующий ресурс, например сборку проектов. Пользователю доступны сведения о собственных лимитах и их использовании.</p>`;
-}
-const quotaValue = (id) => (document.querySelector(`[data-unlimited="${id}"]`).checked ? unlimited : +$(id).value || 0);
-const readQuota = () => ({
-  Services: quotaValue('qServices'),
-  Replicas: quotaValue('qReplicas'),
-  Domains: quotaValue('qDomains'),
-  MiB: quotaValue('qMiB'),
-  CPU: quotaValue('qCPU'),
-  BuildMinutes: quotaValue('qBuild'),
-});
-document.addEventListener('change', (e) => {
-  const id = e.target.dataset?.unlimited;
-  if (!id) return;
-  const f = $(id);
-  f.disabled = e.target.checked;
-  if (f.disabled) [f.dataset.prev, f.value, f.placeholder] = [f.value, '', 'без лимита'];
-  else [f.value, f.placeholder] = [f.dataset.prev || '0', ''];
-});
-function invite() {
-  modal(
-    'Пригласить пользователя',
-    `<form id="invForm" class="grid"><label>Для кого<input id="invNote" maxlength="200" placeholder="Например: Аня, сайт портфолио"></label>${quotaForm({})}
-<div class="cols"><label>Действует, дней<input id="invDays" type="number" min="1" max="365" value="7"></label><label>Регистраций по ссылке<input id="invUses" type="number" min="1" max="1000" value="1"></label></div>
-<div class="actions"><button class="primary">Создать ссылку</button></div></form>`,
-  );
-  $('invForm').onsubmit = async (e) => {
-    e.preventDefault();
-    try {
-      const r = await hostApi('admin', { Action: 'invite', Note: $('invNote').value.trim(), ...readQuota(), Days: +$('invDays').value, MaxUses: +$('invUses').value });
-      const link = location.origin + '/#join=' + r.Code;
-      modal(
-        'Ссылка-приглашение',
-        `<p class="hint" style="margin:0 0 10px">Ссылка отображается однократно. Передайте её пользователю: по ссылке он сможет зарегистрироваться и получить ключ для входа.</p><pre id="invLink" class="secret">${esc(link)}</pre><div class="row"><button data-copy="invLink">${icon('copy', 16)}Скопировать</button></div>`,
-      );
-    } catch (err) {
-      fail(err);
-    }
-  };
-}
-function editTenant(id) {
-  const t = hs().Tenants?.find((x) => x.ID === id);
-  if (!t) return;
-  modal(
-    'Лимиты: ' + t.Name,
-    `<form id="tenForm" class="grid">${quotaForm(t.Quota)}<div class="actions"><button class="primary">Сохранить</button></div></form>`,
-  );
-  $('tenForm').onsubmit = async (e) => {
-    e.preventDefault();
-    try {
-      await hostApi('admin', { Action: 'tenant', ID: id, ...readQuota(), Suspended: t.Suspended });
-      closeLayer($('modal'));
-      toast('Лимиты сохранены');
-    } catch (err) {
-      fail(err);
-    }
-  };
-}
-
 /* Clicks inside the hosting tab and sheets */
 document.addEventListener('click', async (e) => {
   if (e.target.closest('[data-stop]')) return; // links inside rows
-  const b = e.target.closest('[data-htab],[data-project],[data-newproject],[data-ptab],[data-paction],[data-log],[data-promote],[data-redeploy],[data-cancel-dep],[data-dverify],[data-dforce],[data-dremove],[data-invite],[data-invite-revoke],[data-tenant-edit],[data-tenant-toggle],[data-tenant-delete],[data-fill-url]');
+  const b = e.target.closest('[data-htab],[data-project],[data-newproject],[data-ptab],[data-paction],[data-log],[data-promote],[data-redeploy],[data-cancel-dep],[data-dverify],[data-dforce],[data-dremove],[data-fill-url],[data-rlog]');
   if (!b) return;
   const d = b.dataset;
   const p = sheetState?.type === 'project' ? hs().Projects?.find((x) => x.ID === sheetState.id) : null;
@@ -848,24 +749,7 @@ document.addEventListener('click', async (e) => {
       return p && openProject(p.ID);
     }
     if (d.fillUrl !== undefined) return ($('publicURL').value = location.origin);
-    if (d.invite !== undefined) return invite();
-    if (d.tenantEdit) return editTenant(d.tenantEdit);
-    if (d.inviteRevoke) {
-      if (!(await ask('Отозвать приглашение?', 'По этой ссылке больше нельзя будет зарегистрироваться. Уже созданные учётные записи останутся.', 'Отозвать'))) return;
-      await hostApi('admin', { Action: 'revoke-invite', ID: d.inviteRevoke });
-      return toast('Приглашение отозвано');
-    }
-    if (d.tenantToggle) {
-      const t = hs().Tenants.find((x) => x.ID === d.tenantToggle);
-      await hostApi('admin', { Action: 'tenant', ID: t.ID, ...t.Quota, Suspended: !t.Suspended });
-      return toast(t.Suspended ? 'Пользователь возобновлён' : 'Пользователь приостановлен, его проекты остановлены');
-    }
-    if (d.tenantDelete) {
-      const t = hs().Tenants.find((x) => x.ID === d.tenantDelete);
-      if (!(await ask('Удалить пользователя ' + t.Name + '?', 'Проекты, развёртывания и домены пользователя будут удалены.', 'Удалить'))) return;
-      await hostApi('admin', { Action: 'delete-tenant', ID: t.ID });
-      return toast('Пользователь удалён');
-    }
+    if (d.rlog) return openReplicaLog(d.rlog);
     if (!p) return;
     if (d.paction === 'delete') {
       if (!(await ask('Удалить проект ' + p.Name + '?', 'Развёртывания, домены и копии будут удалены, webhook в GitHub будет отключён.', 'Удалить проект'))) return;

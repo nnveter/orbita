@@ -159,7 +159,7 @@ func TestInvitesQuotasAndIsolation(t *testing.T) {
 	defer close(keepOnline(t, s.URL, n))
 
 	var inv map[string]string
-	if err := hostingCall(t, s.URL, "admin", "admin", hostingAdmin{Action: "invite", Note: "друг", Quota: Quota{Services: 1, Replicas: 1, CPU: 1, MiB: 512}, Days: 7, MaxUses: 1}, &inv); err != nil {
+	if err := hostingCall(t, s.URL, "admin", "admin", hostingAdmin{Action: "invite", Note: "друг", Quota: Quota{Access: []string{"hosting"}, Services: 1, Replicas: 1, CPU: 1, MiB: 512}, Days: 7, MaxUses: 1}, &inv); err != nil {
 		t.Fatal(err)
 	}
 	var joined map[string]string
@@ -187,8 +187,19 @@ func TestInvitesQuotasAndIsolation(t *testing.T) {
 	if hostingCall(t, s.URL, user, "whoami", nil, &who) != nil || who["Role"] != "tenant" {
 		t.Fatal("tenant login", who)
 	}
-	if call(s.URL, "status", user, nil, &who) == nil {
+	var st struct {
+		Keys    []string
+		Nodes   []nodeStatus
+		Account *tenantAccount
+	}
+	if err := call(s.URL, "status", user, nil, &st); err != nil || len(st.Keys) != 0 || st.Account == nil || st.Account.Name != "Аня" {
+		t.Fatal("a user sees a filtered status", err, st)
+	}
+	if call(s.URL, "action", user, request{Action: "issue"}, &who) == nil {
 		t.Fatal("a tenant reached the admin API")
+	}
+	if call(s.URL, "action", user, request{Action: "purge"}, &who) == nil {
+		t.Fatal("a hosting-only user used computation")
 	}
 	var ok bool
 	if hostingCall(t, s.URL, user, "admin", hostingAdmin{Action: "share", Name: "shared-pc", Shared: true}, &ok) == nil {

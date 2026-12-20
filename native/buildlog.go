@@ -213,8 +213,18 @@ func (s *logStream) Close() {
 
 // buildLogTarget finds the deployment a streaming agent writes to. Called
 // with q locked.
-func (q *queue) buildLogTarget(session, key, job, replicaID string) (dep, source string) {
+func (q *queue) buildLogTarget(session, key, job, replicaID, kind string) (dep, source string) {
 	if q.nodes[session].Key != key {
+		return "", ""
+	}
+	if kind == "run" {
+		// Live output of a running task or of a project copy.
+		if job != "" && q.leases[job].Owner == session {
+			return "job-" + job, "run"
+		}
+		if rep := q.replicas[replicaID]; job == "" && rep != nil && rep.Session == session {
+			return "rep-" + rep.ID, "run"
+		}
 		return "", ""
 	}
 	if job != "" {
@@ -239,7 +249,7 @@ func (q *queue) buildLogTarget(session, key, job, replicaID string) (dep, source
 func (q *queue) receiveBuildLog(w http.ResponseWriter, r *http.Request, key string) {
 	query := r.URL.Query()
 	q.Lock()
-	dep, source := q.buildLogTarget(r.Header.Get("X-Orbita-Session"), key, query.Get("job"), query.Get("replica"))
+	dep, source := q.buildLogTarget(r.Header.Get("X-Orbita-Session"), key, query.Get("job"), query.Get("replica"), query.Get("kind"))
 	q.Unlock()
 	if dep == "" || !safeName.MatchString(source) {
 		http.Error(w, "Сборка не найдена", http.StatusForbidden)
@@ -264,4 +274,39 @@ func readAllLimit(r io.Reader, limit int64) ([]byte, error) {
 		err = errors.New("too large")
 	}
 	return b, err
+}
+
+// pruneLiveLogs deletes live output of tasks that finished and of copies
+// that no longer exist, a minute after their last line. Called with q locked.
+func (q *queue) pruneLiveLogs(now time.Time) {
+	dir, base := filepath.Dir(q.file), filepath.Base(q.file)+".log."
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		rest, ok := strings.CutPrefix(e.Name(), base)
+		if !ok || !strings.HasSuffix(rest, ".run") {
+			continue
+		}
+		id := strings.TrimSuffix(rest, ".run")
+		live := false
+		if job, ok := strings.CutPrefix(id, "job-"); ok {
+			j, found := q.find(job)
+			live = found && j.State == "pending"
+		} else if rep, ok := strings.CutPrefix(id, "rep-"); ok {
+			live = q.replicas[rep] != nil
+		}
+		if info, err := e.Info(); err == nil && !live && now.Sub(info.ModTime()) > time.Minute {
+			logMu.Lock()
+			os.Remove(filepath.Join(dir, e.Name()))
+			logMu.Unlock()
+		}
+	}
+}
+
+// liveLog returns the end of a task's or copy's live output.
+func (q *queue) liveLog(id string) (string, int) {
+	text, size, _ := q.readLog(id, 128<<10)
+	return text, size
 }

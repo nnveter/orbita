@@ -188,6 +188,9 @@ func (q *queue) action(a request, now time.Time) (any, error) {
 		switch a.Action {
 		case "detail":
 			j.Output = q.output(j)
+			if j.State == "pending" && j.Output == "" {
+				j.Output, _ = q.liveLog("job-" + j.ID)
+			}
 			return j, nil
 		case "cancel":
 			if j.State != "pending" {
@@ -252,6 +255,11 @@ func (q *queue) purge() (any, error) {
 			finished[j.ID] = true
 		}
 	}
+	return q.purgeSet(finished)
+}
+
+// purgeSet deletes the given finished tasks with their parts and files.
+func (q *queue) purgeSet(finished map[string]bool) (any, error) {
 	if len(finished) == 0 {
 		return 0, nil
 	}
@@ -291,7 +299,7 @@ func (q *queue) find(id string) (Job, bool) {
 	return Job{}, false
 }
 
-var mimes = map[string]string{"/": "text/html; charset=utf-8", "/app.js": "text/javascript; charset=utf-8", "/style.css": "text/css; charset=utf-8", "/latin.woff2": "font/woff2", "/cyrillic.woff2": "font/woff2", "/art.js": "text/javascript; charset=utf-8", "/favicon.svg": "image/svg+xml", "/theme.js": "text/javascript; charset=utf-8", "/hosting.js": "text/javascript; charset=utf-8"}
+var mimes = map[string]string{"/": "text/html; charset=utf-8", "/app.js": "text/javascript; charset=utf-8", "/style.css": "text/css; charset=utf-8", "/latin.woff2": "font/woff2", "/cyrillic.woff2": "font/woff2", "/art.js": "text/javascript; charset=utf-8", "/favicon.svg": "image/svg+xml", "/theme.js": "text/javascript; charset=utf-8", "/hosting.js": "text/javascript; charset=utf-8", "/users.js": "text/javascript; charset=utf-8"}
 
 func (q *queue) api(admin, worker string) http.Handler {
 	isAdmin := func(r *http.Request) bool {
@@ -377,12 +385,33 @@ func (q *queue) api(admin, worker string) http.Handler {
 		}
 		isWorker := path == "/poll" || path == "/module" || path == "/input" || path == "/config"
 		key, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-		if !ok || r.Method != "POST" || len(key) > 256 || (!isWorker && subtle.ConstantTimeCompare([]byte(key), []byte(admin)) != 1) {
+		// An invited user reaches the task API for own tasks only.
+		var user string
+		if ok && !isWorker && r.Method == "POST" && len(key) <= 256 && subtle.ConstantTimeCompare([]byte(key), []byte(admin)) != 1 {
+			q.Lock()
+			if who := q.who(r, admin); who.tenant != nil {
+				user = who.tenant.ID
+			}
+			q.Unlock()
+			if user != "" && path != "/status" && path != "/events" && path != "/submit" && path != "/action" && path != "/download" {
+				http.Error(w, "Только для администратора", http.StatusForbidden)
+				return
+			}
+		}
+		if !ok || r.Method != "POST" || len(key) > 256 || (!isWorker && user == "" && subtle.ConstantTimeCompare([]byte(key), []byte(admin)) != 1) {
 			if !isWorker {
 				q.deny(r)
 			}
 			http.Error(w, "Неверный ключ", 401)
 			return
+		}
+		// tenant returns the user's current record, nil if it is gone.
+		tenant := func() *Tenant {
+			if t := q.tenant(user); t != nil {
+				c := *t
+				return &c
+			}
+			return nil
 		}
 		var a request
 		var p Poll
@@ -405,6 +434,15 @@ func (q *queue) api(admin, worker string) http.Handler {
 					}
 				}
 			}()
+			if user != "" {
+				q.Lock()
+				t := tenant()
+				q.Unlock()
+				if t == nil || t.Suspended || !t.can(accessCompute) {
+					http.Error(w, "Распределённые вычисления недоступны для учётной записи", http.StatusForbidden)
+					return
+				}
+			}
 			if e := a.readSubmit(q, r); e != nil {
 				if _, ok := e.(bad); ok {
 					http.Error(w, e.Error(), 400)
@@ -417,7 +455,19 @@ func (q *queue) api(admin, worker string) http.Handler {
 			q.Lock()
 			now := time.Now()
 			q.expire(now)
-			out, e := q.submit(a, now)
+			a.Owner = ""
+			var e error
+			if user != "" {
+				if t := tenant(); t == nil {
+					e = bad("Учётная запись не найдена")
+				} else {
+					e = q.checkTask(t, &a, now)
+				}
+			}
+			var out any
+			if e == nil {
+				out, e = q.submit(a, now)
+			}
 			committed = e == nil
 			if committed {
 				q.stats.Submitted++
@@ -428,13 +478,16 @@ func (q *queue) api(admin, worker string) http.Handler {
 				if j.Plan != nil {
 					detail += fmt.Sprintf(", частей: %d", j.Plan.Parts)
 				}
+				if user != "" {
+					detail += ", пользователь " + q.tenantName(user)
+				}
 				q.record(r, "submit", j.ID, j.Name, detail)
 			}
 			writeReply(w, out, e)
 			return
 		}
 		if path == "/events" {
-			q.events(w, r)
+			q.events(w, r, user)
 			return
 		}
 		if path != "/status" && json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<20)).Decode(input) != nil {
@@ -520,13 +573,46 @@ func (q *queue) api(admin, worker string) http.Handler {
 				}
 			}
 		} else {
+			t := tenant()
+			if user != "" && (t == nil || path != "/status" && (t.Suspended || !t.can(accessCompute))) {
+				q.Unlock()
+				http.Error(w, "Распределённые вычисления недоступны для учётной записи", http.StatusForbidden)
+				return
+			}
 			switch path {
 			case "/status":
-				out = q.status()
+				if t != nil {
+					out = q.tenantStatus(t)
+				} else {
+					out = q.status()
+				}
 			case "/action":
-				out, err = q.action(a, now)
+				switch {
+				case t == nil:
+					out, err = q.action(a, now)
+				case a.Action == "purge":
+					out, err = q.purgeOwned(t.ID)
+				case a.Action != "detail" && a.Action != "cancel" && a.Action != "priority" && a.Action != "repeat" && a.Action != "delete":
+					err = bad("Только для администратора")
+				case !q.owns(t, a.ID):
+					err = bad("Задача не найдена")
+				case a.Action == "repeat":
+					j, _ := q.find(a.ID)
+					r := request{Task: j.Task}
+					if j.Plan != nil {
+						r.Mode, r.Plan = "distributed", *j.Plan
+					}
+					if err = q.checkTask(t, &r, now); err == nil {
+						out, err = q.action(a, now)
+					}
+				default:
+					out, err = q.action(a, now)
+				}
 			case "/download":
 				j, ok := q.find(a.ID)
+				if ok && t != nil && (j.Owner != t.ID || j.Parent != "") {
+					ok = false
+				}
 				if !ok {
 					q.Unlock()
 					http.Error(w, "Задача не найдена", 404)
@@ -559,6 +645,9 @@ func (q *queue) api(admin, worker string) http.Handler {
 			detail := ""
 			if a.Action == "priority" {
 				detail = fmt.Sprint(a.Priority)
+			}
+			if user != "" {
+				detail = strings.TrimSpace("пользователь " + q.tenantName(user) + " " + detail)
 			}
 			q.record(r, a.Action, target, "", detail)
 		}
@@ -597,7 +686,7 @@ func (q *queue) serveModule(w http.ResponseWriter, r *http.Request, p Poll, key 
 
 // events streams status snapshots as server-sent events. Fetch with the
 // Authorization header. It works through Caddy without buffering.
-func (q *queue) events(w http.ResponseWriter, r *http.Request) {
+func (q *queue) events(w http.ResponseWriter, r *http.Request, user string) {
 	rc := http.NewResponseController(w)
 	rc.SetWriteDeadline(time.Time{})
 	w.Header().Set("Content-Type", "text/event-stream")
@@ -609,9 +698,18 @@ func (q *queue) events(w http.ResponseWriter, r *http.Request) {
 		now := time.Now()
 		q.expire(now)
 		q.deadlines(now)
-		b, err := json.Marshal(q.status())
+		var state any
+		if user == "" {
+			state = q.status()
+		} else if t := q.tenant(user); t != nil {
+			state = q.tenantStatus(t)
+		}
 		changed := q.changed
 		q.Unlock()
+		if state == nil {
+			return // the account was deleted
+		}
+		b, err := json.Marshal(state)
 		if err != nil {
 			return
 		}
