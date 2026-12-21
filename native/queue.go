@@ -18,7 +18,7 @@ import (
 	"time"
 )
 
-const version = "1.3"
+const version = "1.4"
 
 // agentLevel grows with what agents can do (storage, encryption per chunk,
 // disk encryption reports…); the panel asks to update agents below it.

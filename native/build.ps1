@@ -15,8 +15,8 @@ if ($LASTEXITCODE) {throw 'Windows build failed'}
 $env:GOOS = "linux"
 go build -trimpath -ldflags="-s -w" -o bin/cluster .
 if ($LASTEXITCODE) {throw 'Linux build failed'}
-docker build -t local/cluster-node:1.3 .
+docker build -t local/cluster-node:1.4 .
 if ($LASTEXITCODE) {throw 'Docker build failed'}
-docker image save -o bin/cluster-amd64.tar local/cluster-node:1.3
+docker image save -o bin/cluster-amd64.tar local/cluster-node:1.4
 if ($LASTEXITCODE) {throw 'Docker export failed'}
 

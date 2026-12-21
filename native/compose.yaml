@@ -1,6 +1,6 @@
 services:
   main:
-    image: local/cluster-node:1.3
+    image: local/cluster-node:1.4
     container_name: orbita-main
     pull_policy: never
     restart: unless-stopped

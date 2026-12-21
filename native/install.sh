@@ -23,7 +23,7 @@ DATA=/var/lib/orbita
 OPT=/opt/orbita
 STATE=$ETC/install.state
 LOG=/var/log/orbita-install.log
-IMAGE=local/cluster-node:1.3
+IMAGE=local/cluster-node:1.4
 
 ARGS=("$@")
 DRY=0 YES=0 UNINSTALL=0 PURGE=0

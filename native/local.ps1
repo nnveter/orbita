@@ -13,7 +13,7 @@ if (!(Test-Path -LiteralPath 'main.env')) {
 }
 $secret=((Get-Content -LiteralPath main.env | Where-Object { $_ -like 'CLUSTER_ADMIN_TOKEN=*' }) -split '=',2)[1]
 if (!$secret) {throw 'Check main.env'}
-$image=docker image ls --quiet local/cluster-node:1.3
+$image=docker image ls --quiet local/cluster-node:1.4
 if (!$image) {
     docker load -i bin/cluster-amd64.tar
     if ($LASTEXITCODE) {throw 'Image import failed'}

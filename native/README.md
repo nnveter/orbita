@@ -68,7 +68,7 @@
 | Агент | Windows x64, Linux amd64 или контейнер Docker. Для собственного кода — нужные среды выполнения (python, node и т. д.); для GPU — драйвер NVIDIA; для контейнерных задач и проектов — Docker |
 | Сборка из исходников | Go 1.26; для сборки образа — Docker |
 
-Готовый комплект содержит `bin/cluster.exe` (Windows), `bin/cluster` (Linux) и образ Docker `bin/cluster-amd64.tar` (`local/cluster-node:1.3`).
+Готовый комплект содержит `bin/cluster.exe` (Windows), `bin/cluster` (Linux) и образ Docker `bin/cluster-amd64.tar` (`local/cluster-node:1.4`).
 
 ### 2.2. Локальный запуск на Windows
 
@@ -131,7 +131,7 @@ docker load -i bin/cluster-amd64.tar
 docker run -d --name orbita-worker --restart unless-stopped --cpus=8 --memory=16g --memory-swap=16g \
   --read-only --tmpfs /tmp:exec,size=2g -v orbita-worker-data:/data -v /etc/machine-id:/etc/host-machine-id:ro \
   --cap-drop=ALL --security-opt=no-new-privileges --env-file worker.env \
-  local/cluster-node:1.3 worker -server https://cluster.example.com -name Linux-PC -cpu 8 -memory-mib 16384
+  local/cluster-node:1.4 worker -server https://cluster.example.com -name Linux-PC -cpu 8 -memory-mib 16384
 ```
 
 Если Main работает на том же компьютере без Docker, контейнер агента обращается к нему по адресу `http://host.docker.internal:ПОРТ`; незашифрованный HTTP допускается только для адресов этого компьютера (`127.0.0.1`, `localhost`, `host.docker.internal`).
