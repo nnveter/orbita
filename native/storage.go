@@ -22,14 +22,12 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"flag"
 	"fmt"
 	"io"
 	"log"
 	"maps"
 	"net"
 	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -1501,87 +1499,6 @@ func (q *queue) moduleRefs(out map[string]blobNeed) {
 	for _, a := range q.artifacts {
 		add(a.digest, "")
 	}
-}
-
-/* Command line: cluster storage put FILE | ls */
-
-func storageCLI(args []string) {
-	if len(args) == 0 || args[0] != "put" && args[0] != "ls" {
-		log.Fatal("usage: cluster storage put FILE [-name NAME] [-replicas 2] [-chunk MiB] | cluster storage ls")
-	}
-	f := flag.NewFlagSet("storage "+args[0], flag.ExitOnError)
-	base := f.String("server", env("CLUSTER_SERVER", "http://127.0.0.1:8080"), "Main HTTPS origin")
-	name := f.String("name", "", "name in storage (default: file name)")
-	replicas := f.Int("replicas", defaultReplicas, "copies of every chunk on different computers, 1-10")
-	chunk := f.Int("chunk", 0, "chunk size in MiB (default: at least 64, at most 500 chunks)")
-	rest := args[1:]
-	var path string
-	if len(rest) > 0 && !strings.HasPrefix(rest[0], "-") {
-		path, rest = rest[0], rest[1:] // the file may come before the flags
-	}
-	f.Parse(rest)
-	if path == "" {
-		path = f.Arg(0)
-	}
-	u, err := url.Parse(*base)
-	if err != nil || u.Scheme != "https" && !(u.Scheme == "http" && localHost(u.Hostname())) {
-		log.Fatal("use https://host, or http:// only for this computer")
-	}
-	key := token("ADMIN") // the administrator's key or a user's key
-	if args[0] == "ls" {
-		var out struct{ Files []fileView }
-		if err := call(u.String(), "storage/files", key, nil, &out); err != nil {
-			log.Fatal(err)
-		}
-		for _, x := range out.Files {
-			fmt.Printf("%s  %8.1f GiB  %4d chunks  %d copies  %s\n", x.ID, float64(x.Size)/(1<<30), x.Chunks, x.Copies, x.Name)
-		}
-		return
-	}
-	if path == "" {
-		log.Fatal("set the file to upload")
-	}
-	file, err := os.Open(path)
-	if err != nil {
-		log.Fatal(err)
-	}
-	defer file.Close()
-	info, _ := file.Stat()
-	if *name == "" {
-		*name = filepath.Base(path)
-	}
-	q := url.Values{"name": {*name}, "replicas": {strconv.Itoa(*replicas)}}
-	if *chunk > 0 {
-		q.Set("chunk", strconv.Itoa(*chunk))
-	}
-	var sent atomic.Int64
-	start := time.Now()
-	ticker := time.NewTicker(5 * time.Second)
-	defer ticker.Stop()
-	go func() {
-		for range ticker.C {
-			n := sent.Load()
-			log.Printf("uploaded %.1f of %.1f GiB, %.0f MiB/s", float64(n)/(1<<30), float64(info.Size())/(1<<30), float64(n)/(1<<20)/time.Since(start).Seconds())
-		}
-	}()
-	req, err := http.NewRequest("POST", u.String()+"/storage/upload?"+q.Encode(), &countingReader{file, &sent})
-	if err != nil {
-		log.Fatal(err)
-	}
-	req.ContentLength = info.Size()
-	req.Header.Set("Authorization", "Bearer "+key)
-	resp, err := streamClient.Do(req)
-	if err != nil {
-		log.Fatal(err)
-	}
-	defer resp.Body.Close()
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if resp.StatusCode != 200 {
-		log.Fatalf("%s: %s", resp.Status, strings.TrimSpace(string(body)))
-	}
-	var out StoredFile
-	json.Unmarshal(body, &out)
-	fmt.Printf("%s  %s, %d chunks\n", out.ID, out.Name, len(out.Chunks))
 }
 
 type countingReader struct {
