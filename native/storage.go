@@ -702,6 +702,7 @@ func (q *queue) dropHolder(digest, name string) {
 // deleteOn removes a chunk from a device.
 func (q *queue) deleteOn(name, digest string) error {
 	if name == mainHolder {
+		os.Remove(sealSidecar(q.mainBlob(digest)))
 		err := os.Remove(q.mainBlob(digest))
 		if errors.Is(err, os.ErrNotExist) {
 			err = nil
@@ -896,6 +897,7 @@ func (q *queue) repairStorage(now time.Time) {
 				db := q.database
 				db.Blobs = maps.Clone(q.Blobs)
 				delete(db.Blobs, j.digest)
+				forgetSealed(&db, j.digest)
 				q.save(db)
 			}
 			q.Unlock()
@@ -1230,19 +1232,29 @@ func openLocalBlob(digest string) (io.ReadCloser, bool) {
 // repair pass registers the chunk and moves it to devices.
 func (q *queue) keepModule(data []byte) error {
 	d := digest(data)
-	if fileExists(q.mainBlob(d)) {
+	if _, ok := pendingSeal.Load(d); ok {
 		return nil
 	}
+	// Encrypted with a key of its own, like every chunk (storeseal.go).
+	name, ct, iv := q.sealBytes(data)
 	os.MkdirAll(q.file+".blobs", 0o700)
-	if err := atomicWrite(q.mainBlob(d), data); err != nil {
+	meta, _ := json.Marshal(sealMeta{Of: d, IV: hex.EncodeToString(iv)})
+	if err := atomicWrite(sealSidecar(q.mainBlob(name)), meta); err != nil {
 		return err
 	}
+	if err := atomicWrite(q.mainBlob(name), ct); err != nil {
+		return err
+	}
+	pendingSeal.Store(d, sealMeta{Of: name, IV: hex.EncodeToString(iv)})
 	q.kickStorage()
 	return nil
 }
 
 // hasModule reports whether code is kept anywhere. Called with q locked.
 func (q *queue) hasModule(d string) bool {
+	if name, _, _ := q.sealedChunk(d); name != "" {
+		return true
+	}
 	_, ok := q.Blobs[d]
 	return ok || fileExists(q.mainBlob(d)) || fileExists(q.module(d))
 }
@@ -1250,6 +1262,20 @@ func (q *queue) hasModule(d string) bool {
 // openModule reads code from a device, from Main's buffer or from a file of
 // an earlier version.
 func (q *queue) openModule(d string) (io.ReadCloser, int64, error) {
+	q.Lock()
+	name, key, iv := q.sealedChunk(d)
+	q.Unlock()
+	if name != "" {
+		rd, size, err := q.openBlob(name, "", 0, 0)
+		if err == nil {
+			return &cryptReader{rd, ctrAt(key, iv, 0)}, size, nil
+		}
+		if f, e := os.Open(q.mainBlob(name)); e == nil {
+			info, _ := f.Stat()
+			return &cryptReader{f, ctrAt(key, iv, 0)}, info.Size(), nil
+		}
+		return nil, 0, err
+	}
 	rd, size, err := q.openBlob(d, "", 0, 0)
 	if err == nil {
 		return rd, size, nil
@@ -1269,17 +1295,25 @@ func (q *queue) putBlob(r io.Reader, owner string, limit int64) (string, int64, 
 	if len(sinks) == 0 {
 		return "", 0, errors.New("нет места для хранения")
 	}
-	h := sha256.New()
+	// The plain digest names the result; the chunk is encrypted with a
+	// key of its own and named by its ciphertext.
+	plain, h := sha256.New(), sha256.New()
+	iv := make([]byte, 16)
+	rand.Read(iv)
+	enc := ctrAt(chunkKey(q.chunkMaster, iv), iv, 0)
 	var size int64
 	buf := make([]byte, 1<<20)
 	var rerr error
 	for {
 		n, err := r.Read(buf)
 		if n > 0 {
-			h.Write(buf[:n])
+			plain.Write(buf[:n])
+			c := make([]byte, n)
+			enc.XORKeyStream(c, buf[:n])
+			h.Write(c)
 			size += int64(n)
 			for _, s := range sinks {
-				s.write(buf[:n])
+				s.write(c)
 			}
 		}
 		if size > limit {
@@ -1328,8 +1362,15 @@ func (q *queue) putBlob(r io.Reader, owner string, limit int64) (string, int64, 
 		}
 	}
 	b.Freed = false
+	b.IV, b.PerChunk = hex.EncodeToString(iv), true
 	db.Blobs[d] = b
-	return d, size, q.save(db)
+	pd := hex.EncodeToString(plain.Sum(nil))
+	db.Sealed = maps.Clone(q.Sealed)
+	if db.Sealed == nil {
+		db.Sealed = map[string]string{}
+	}
+	db.Sealed[pd] = d
+	return pd, size, q.save(db)
 }
 
 var legacyModule = regexp.MustCompile(`\.([0-9a-f]{64})\.wasm$`)
@@ -1378,6 +1419,7 @@ func (q *queue) adoptBuffered() {
 			b = Blob{Size: info.Size(), Created: info.ModTime().Unix()}
 		}
 		b.Holders = append(slices.Clone(b.Holders), mainHolder)
+		q.adoptSealed(db, d, &b)
 		db.Blobs[d] = b
 	}
 	if db != nil {
@@ -1390,6 +1432,11 @@ func (q *queue) moduleRefs(out map[string]blobNeed) {
 	add := func(d, owner string) {
 		if d == "" {
 			return
+		}
+		if c := q.Sealed[d]; c != "" {
+			d = c
+		} else if v, ok := pendingSeal.Load(d); ok {
+			d = v.(sealMeta).Of
 		}
 		n := out[d]
 		n.replicas = max(n.replicas, defaultReplicas)
@@ -1530,7 +1577,8 @@ func (q *queue) storageLoop() {
 			}
 		}
 		q.repairStorage(time.Now())
-		q.resealSome(4) // chunks of older schemes get keys of their own
+		q.resealSome(4)    // chunks of older schemes get keys of their own
+		q.resealModules(4) // and so does code kept plain by earlier versions
 	}
 }
 

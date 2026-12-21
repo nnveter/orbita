@@ -295,10 +295,13 @@ type database struct {
 	Shares     []Share         `json:",omitempty"`
 	StorageKey string          `json:",omitempty"`
 	// S3 API: access keys and multipart uploads in progress.
-	S3Keys    []S3Key         `json:",omitempty"`
-	S3Uploads []S3Upload      `json:",omitempty"`
-	Blobs     map[string]Blob `json:",omitempty"`
-	Files     []StoredFile    `json:",omitempty"`
+	S3Keys    []S3Key    `json:",omitempty"`
+	S3Uploads []S3Upload `json:",omitempty"`
+	// Sealed maps code, archives and build results (by the SHA-256 of
+	// their plain bytes) to the encrypted chunk that keeps them.
+	Sealed map[string]string `json:",omitempty"`
+	Blobs  map[string]Blob   `json:",omitempty"`
+	Files  []StoredFile      `json:",omitempty"`
 }
 type counters struct {
 	Polls, Results, Failed, Retried, Timeouts, Submitted, Saves, Speculated uint64
@@ -346,6 +349,9 @@ type queue struct {
 	gh          *github
 	seal        *sealer
 	domain      string // optional wildcard domain for services
+	// chunkMaster is the storage key, set when the queue opens and never
+	// changed, so it is read without the lock.
+	chunkMaster []byte
 }
 
 func digest(b []byte) string { return fmt.Sprintf("%x", sha256.Sum256(b)) }
@@ -356,6 +362,7 @@ func openQueue(file string) (*queue, error) {
 		gh: newGitHub("https://api.github.com"), seal: newSealer("")}
 	b, e := os.ReadFile(file)
 	if errors.Is(e, os.ErrNotExist) {
+		q.storageKey()
 		return q, q.save(q.database)
 	}
 	if e != nil {
@@ -385,6 +392,7 @@ func openQueue(file string) (*queue, error) {
 		q.Shared = map[string]bool{}
 	}
 	migrateQuotas(&q.database)
+	q.storageKey()
 	return q, nil
 }
 func atomicWrite(file string, data []byte) error {

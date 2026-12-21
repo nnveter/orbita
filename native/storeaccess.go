@@ -68,6 +68,9 @@ func (q *queue) share(secret string, now time.Time) *Share {
 // storageKey returns the key of the storage, creating it once. Called with
 // q locked.
 func (q *queue) storageKey() []byte {
+	if q.chunkMaster != nil {
+		return q.chunkMaster
+	}
 	if q.StorageKey == "" {
 		k := make([]byte, 32)
 		rand.Read(k)
@@ -76,6 +79,7 @@ func (q *queue) storageKey() []byte {
 		q.save(db)
 	}
 	k, _ := hex.DecodeString(q.StorageKey)
+	q.chunkMaster = k
 	return k
 }
 
