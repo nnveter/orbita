@@ -265,13 +265,15 @@ func (q *queue) storageHolders(owner string, needMiB int, exclude []string) []ho
 	})
 	// One device per computer: the one with the most room.
 	seen := map[string]bool{}
-	return slices.DeleteFunc(out, func(h holder) bool {
+	out = slices.DeleteFunc(out, func(h holder) bool {
 		if seen[h.machine] {
 			return true
 		}
 		seen[h.machine] = true
 		return false
 	})
+	// External buckets come after devices (s3target.go).
+	return append(out, q.s3Holders(owner, needMiB, exclude, used)...)
 }
 
 func (q *queue) mainBlob(digest string) string {
@@ -346,6 +348,9 @@ func (q *queue) openSinks(owner string, replicas, needMiB int) []*sink {
 	for _, h := range hs {
 		if len(out) == replicas {
 			break
+		}
+		if h.session == "" {
+			continue // a bucket gets its copy from the repair pass
 		}
 		c, err := q.storeConn(h.session, 5*time.Second)
 		if err != nil {
@@ -579,11 +584,17 @@ func indexByteFrom(b []byte, c byte, from int) int {
 func (q *queue) openBlob(digest, avoid string, offset, length int64) (io.ReadCloser, int64, error) {
 	q.Lock()
 	b, ok := q.Blobs[digest]
-	var sessions []string
+	var sessions, buckets []string
 	local := false
 	for _, h := range b.Holders {
 		if h == mainHolder {
 			local = true
+			continue
+		}
+		if strings.HasPrefix(h, s3HolderPrefix) {
+			if h != avoid {
+				buckets = append(buckets, h)
+			}
 			continue
 		}
 		for session, p := range q.nodes {
@@ -626,6 +637,14 @@ func (q *queue) openBlob(digest, avoid string, offset, length int64) (io.ReadClo
 			io.Closer
 		}{io.LimitReader(c, length), c}, length, nil
 	}
+	for _, name := range buckets {
+		if rd, err := q.openFromS3(name, digest, offset, length); err == nil {
+			return struct {
+				io.Reader
+				io.Closer
+			}{io.LimitReader(rd, length), rd}, length, nil
+		}
+	}
 	return nil, 0, errors.New("данные недоступны: устройства с копиями этого куска не в сети")
 }
 
@@ -637,6 +656,9 @@ func (q *queue) copyBlob(digest string, owner string) error {
 	q.Unlock()
 	if len(hs) == 0 {
 		return errors.New("нет устройства для новой копии")
+	}
+	if hs[0].session == "" {
+		return q.copyToS3(hs[0].name, digest)
 	}
 	src, size, err := q.openBlob(digest, "", 0, 0)
 	if err != nil {
@@ -701,6 +723,9 @@ func (q *queue) dropHolder(digest, name string) {
 
 // deleteOn removes a chunk from a device.
 func (q *queue) deleteOn(name, digest string) error {
+	if strings.HasPrefix(name, s3HolderPrefix) {
+		return q.deleteFromS3(name, digest)
+	}
 	if name == mainHolder {
 		os.Remove(sealSidecar(q.mainBlob(digest)))
 		err := os.Remove(q.mainBlob(digest))
@@ -801,6 +826,12 @@ func (q *queue) repairStorage(now time.Time) {
 		}
 		if q.Agents[p.Name].Drain {
 			draining[p.Name] = true
+		}
+	}
+	for _, t := range q.S3Targets {
+		online[t.holder()] = true
+		if t.Drain {
+			draining[t.holder()] = true
 		}
 	}
 	for d, b := range q.Blobs {

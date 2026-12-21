@@ -17,29 +17,38 @@ const presets = {
   both: { Access: ['hosting', 'compute'], CPU: 8, MiB: 16384, DiskMiB: 20480, Services: 3, Replicas: 6, Domains: 3, BuildMinutes: 120, Tasks: 20, CPUHours: 48, StorageMiB: 102400, Programs: true, GPU: false },
   free: { Access: ['hosting', 'compute'], CPU: -1, MiB: -1, DiskMiB: -1, Services: -1, Replicas: -1, Domains: -1, BuildMinutes: -1, Tasks: -1, CPUHours: -1, StorageMiB: -1, Programs: true, GPU: true },
 };
-function quotaField(id, label, value, step = 1, scale = 1) {
+// quotaField is a number with its unit and a toggle that lifts the limit;
+// used, when known, shows the current consumption under the field.
+function quotaField(id, label, value, opts = {}) {
+  const { step = 1, scale = 1, unit = '', used } = opts;
   const free = value === unlimited;
   const shown = free ? '' : Math.round((value / scale) * 100) / 100;
-  return `<label>${label}<span class="qfield"><input id="${id}" type="number" min="0" step="${step}" data-scale="${scale}" value="${shown}" data-prev="${shown}" ${free ? 'disabled placeholder="без лимита"' : ''}><span class="check"><input type="checkbox" data-unlimited="${id}" ${free ? 'checked' : ''} title="Без ограничений">∞</span></span></label>`;
+  return `<div class="qf"><label for="${id}">${label}</label><span class="qfield">
+<input id="${id}" type="number" min="0" step="${step}" data-scale="${scale}" value="${shown}" data-prev="${shown}" ${free ? 'disabled placeholder="∞"' : ''}>${unit ? `<span class="unit">${unit}</span>` : ''}
+<label class="unl" title="Без ограничения"><input type="checkbox" data-unlimited="${id}" ${free ? 'checked' : ''} aria-label="${label}: без ограничения">∞</label></span>${used !== undefined ? `<small class="muted">сейчас ${used}</small>` : ''}</div>`;
 }
-function quotaForm(q) {
+function quotaForm(q, u) {
   q = { ...presets.site, ...q };
-  const acc = (v, t, d) =>
-    `<label class="accessCard"><input type="checkbox" name="access" value="${v}" ${q.Access?.includes(v) ? 'checked' : ''}><span><b>${t}</b><small>${d}</small></span></label>`;
-  return `<div class="presets"><span class="muted">Шаблон:</span><button type="button" class="ghost" data-preset="site">Сайты</button><button type="button" class="ghost" data-preset="compute">Вычисления</button><button type="button" class="ghost" data-preset="both">Сайты и вычисления</button><button type="button" class="ghost" data-preset="free">Без ограничений</button></div>
-<fieldset class="qgroup"><legend>Доступ</legend><div class="cols">${acc('hosting', 'Хостинг', 'Сайты, API и приложения из GitHub, архивов и образов')}${acc('compute', 'Распределённые вычисления', 'Задачи на устройствах кластера, в том числе распределённые')}</div></fieldset>
-<fieldset class="qgroup"><legend>Общий пул ресурсов</legend><div class="cols">${quotaField('qCPU', 'CPU', q.CPU)}${quotaField('qMiB', 'Память, ГиБ', q.MiB, 0.25, 1024)}${quotaField('qDisk', 'Диск, ГиБ', q.DiskMiB, 0.5, 1024)}</div>
-<p class="hint">Пул делят гарантированные ресурсы копий проектов и выполняющиеся задачи. Задачи, не помещающиеся в остаток пула, ожидают в очереди.</p></fieldset>
-<fieldset class="qgroup" data-for="hosting"><legend>Хостинг</legend><div class="cols">${quotaField('qServices', 'Проектов', q.Services)}${quotaField('qReplicas', 'Копий всего', q.Replicas)}</div><div class="cols">${quotaField('qDomains', 'Доменов', q.Domains)}${quotaField('qBuild', 'Минут сборки в сутки', q.BuildMinutes)}</div></fieldset>
-<fieldset class="qgroup" data-for="compute"><legend>Вычисления</legend><div class="cols">${quotaField('qTasks', 'Задач в очереди', q.Tasks)}${quotaField('qHours', 'CPU-часов за 24 часа', q.CPUHours)}${quotaField('qStore', 'Хранилище, ГиБ', q.StorageMiB ?? 0, 1, 1024)}</div>
-<label class="check"><input type="checkbox" id="qPrograms" ${q.Programs ? 'checked' : ''}>Собственные программы: загружаемый код и модули WebAssembly</label>
-<label class="check"><input type="checkbox" id="qGPU" ${q.GPU ? 'checked' : ''}>Видеокарта</label>
-<p class="hint">Без собственных программ доступны проверочный расчёт и программы, установленные владельцами устройств. Задачи пользователей выполняются только на устройствах с отметкой «Для пользователей».</p></fieldset>
-<p class="hint">Отметка ∞ снимает ограничение, значение 0 запрещает ресурс. Пользователю доступны сведения о собственных лимитах и их использовании.</p>`;
+  const now = (v, f = (x) => nf(x, 0)) => (u ? f(v || 0) : undefined);
+  const acc = (v, ic, t, d) =>
+    `<label class="accessCard"><input type="checkbox" name="access" value="${v}" ${q.Access?.includes(v) ? 'checked' : ''}><span class="ic">${icon(ic, 18)}</span><span><b>${t}</b><small>${d}</small></span></label>`;
+  return `<div class="quotaForm">
+<div class="presetBar" role="group" aria-label="Шаблон лимитов"><span>Шаблон</span><button type="button" data-preset="site">Сайты</button><button type="button" data-preset="compute">Вычисления</button><button type="button" data-preset="both">Сайты и вычисления</button><button type="button" data-preset="free">Без ограничений</button></div>
+<div class="cols">${acc('hosting', 'globe', 'Хостинг', 'Сайты, API и приложения')}${acc('compute', 'tasks', 'Вычисления', 'Задачи и хранилище')}</div>
+<section class="qgroup"><h4>Общий пул</h4><div class="qgrid">${quotaField('qCPU', 'Процессор', q.CPU, { unit: 'CPU', used: now(u?.PoolCPU) })}${quotaField('qMiB', 'Память', q.MiB, { step: 0.25, scale: 1024, unit: 'ГиБ', used: now(u?.PoolMiB, mib) })}${quotaField('qDisk', 'Диск', q.DiskMiB, { step: 0.5, scale: 1024, unit: 'ГиБ', used: now(u?.PoolDiskMiB, gib) })}</div>
+<p class="hint">Общий для копий проектов и выполняющихся задач.</p></section>
+<section class="qgroup" data-for="hosting"><h4>Хостинг</h4><div class="qgrid">${quotaField('qServices', 'Проекты', q.Services, { used: now(u?.Services) })}${quotaField('qReplicas', 'Копии', q.Replicas, { used: now(u?.Replicas) })}${quotaField('qDomains', 'Домены', q.Domains, { used: now(u?.Domains) })}${quotaField('qBuild', 'Сборка в сутки', q.BuildMinutes, { unit: 'мин', used: now(u?.BuildMinutes) })}</div></section>
+<section class="qgroup" data-for="compute"><h4>Вычисления</h4><div class="qgrid">${quotaField('qTasks', 'Задачи', q.Tasks, { used: now(u?.Tasks) })}${quotaField('qHours', 'Процессорное время', q.CPUHours, { unit: 'ч/сут', used: now(u?.ComputeHours, (x) => nf(x)) })}${quotaField('qStore', 'Хранилище', q.StorageMiB ?? 0, { scale: 1024, unit: 'ГиБ', used: now(u?.StorageMiB, gib) })}</div>
+<div class="qswitches"><label class="check"><input type="checkbox" id="qPrograms" ${q.Programs ? 'checked' : ''}>Собственные программы и WebAssembly</label><label class="check"><input type="checkbox" id="qGPU" ${q.GPU ? 'checked' : ''}>Видеокарта</label></div></section>
+<p class="hint">∞ — без ограничения, 0 — запрещено. Задачи пользователей выполняются только на устройствах с отметкой «Для пользователей».</p>
+</div>`;
 }
 function syncQuotaForm() {
   const on = [...document.querySelectorAll('input[name=access]:checked')].map((x) => x.value);
   document.querySelectorAll('.qgroup[data-for]').forEach((g) => (g.hidden = !on.includes(g.dataset.for)));
+  // The preset matching the form is marked.
+  const cur = JSON.stringify(readQuotaLoose());
+  document.querySelectorAll('[data-preset]').forEach((b) => b.setAttribute('aria-pressed', JSON.stringify(presetLoose(presets[b.dataset.preset])) === cur));
 }
 function fillQuota(q) {
   document.querySelectorAll('input[name=access]').forEach((x) => (x.checked = q.Access.includes(x.value)));
@@ -48,7 +57,7 @@ function fillQuota(q) {
       u = document.querySelector(`[data-unlimited="${id}"]`);
     u.checked = v === unlimited;
     f.disabled = u.checked;
-    f.placeholder = u.checked ? 'без лимита' : '';
+    f.placeholder = u.checked ? '∞' : '';
     f.value = u.checked ? '' : Math.round((v / +f.dataset.scale) * 100) / 100;
   };
   set('qCPU', q.CPU), set('qMiB', q.MiB), set('qDisk', q.DiskMiB), set('qServices', q.Services), set('qReplicas', q.Replicas);
@@ -62,6 +71,16 @@ const quotaValue = (id) => {
   const f = $(id);
   return Math.round((+f.value || 0) * +f.dataset.scale);
 };
+// readQuotaLoose and presetLoose compare the form with a preset.
+const quotaKeys = ['CPU', 'MiB', 'DiskMiB', 'Services', 'Replicas', 'Domains', 'BuildMinutes', 'Tasks', 'CPUHours', 'StorageMiB'];
+const presetLoose = (p) => ({ a: [...p.Access].sort(), ...Object.fromEntries(quotaKeys.map((k) => [k, p[k]])), Programs: p.Programs, GPU: p.GPU });
+function readQuotaLoose() {
+  try {
+    return presetLoose(readQuota());
+  } catch {
+    return {};
+  }
+}
 function readQuota() {
   const access = [...document.querySelectorAll('input[name=access]:checked')].map((x) => x.value);
   if (!access.length) throw Error('Отметьте хотя бы один раздел: хостинг или вычисления');
@@ -87,8 +106,12 @@ document.addEventListener('change', (e) => {
   if (!id) return;
   const f = $(id);
   f.disabled = e.target.checked;
-  if (f.disabled) [f.dataset.prev, f.value, f.placeholder] = [f.value, '', 'без лимита'];
+  if (f.disabled) [f.dataset.prev, f.value, f.placeholder] = [f.value, '', '∞'];
   else [f.value, f.placeholder] = [f.dataset.prev || '0', ''];
+  syncQuotaForm();
+});
+document.addEventListener('input', (e) => {
+  if (e.target.closest?.('.quotaForm')) syncQuotaForm();
 });
 
 /* Usage meters */
@@ -232,7 +255,7 @@ function editTenant(id) {
   if (!t) return;
   modal(
     'Пользователь ' + t.Name,
-    `<form id="tenForm" class="grid"><label>Имя<input id="tenName" value="${esc(t.Name)}" minlength="2" maxlength="64"></label>${quotaForm(t.Quota)}<div class="actions"><button class="primary">Сохранить</button></div></form>`,
+    `<form id="tenForm" class="grid"><label>Имя<input id="tenName" value="${esc(t.Name)}" minlength="2" maxlength="64"></label>${quotaForm(t.Quota, t.Usage)}<div class="actions"><button class="primary">Сохранить</button></div></form>`,
   );
   syncQuotaForm();
   $('tenForm').onsubmit = async (e) => {

@@ -305,6 +305,8 @@ type database struct {
 	// Sealed maps code, archives and build results (by the SHA-256 of
 	// their plain bytes) to the encrypted chunk that keeps them.
 	Sealed map[string]string `json:",omitempty"`
+	// S3Targets are external buckets that keep copies of chunks.
+	S3Targets []S3Target `json:",omitempty"`
 	Blobs  map[string]Blob   `json:",omitempty"`
 	Files  []StoredFile      `json:",omitempty"`
 }

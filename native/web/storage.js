@@ -233,21 +233,117 @@ ${
 function devicesSection() {
   const st = data.Storage || {};
   const devices = st.Devices || [];
+  const targets = st.S3Targets || [];
   const sc = st.Scrub || {};
-  return `<div class="block"><div class="head"><h2>Устройства хранения</h2><button class="ghost" data-fscrub>${icon('check', 16)}Проверить целостность</button></div>
-<p class="hint">Проверено копий: ${sc.Checked || 0}, повреждённых найдено: ${sc.Bad || 0}${sc.Last ? `; последняя проверка ${ago(sc.Last)}` : ''}. Часть копий проверяется постоянно; повреждённые восстанавливаются с исправных копий.</p>${
-    devices.length
-      ? `<div class="hostlist">${devices
-          .map((d) => {
-            const node = data.Nodes.find((n) => n.Name === d.Name);
-            const pct = Math.min(100, (100 * d.StoredMiB) / Math.max(1, d.DiskMiB));
-            return `<div class="hostrow"><div class="who"><b><i class="dot ${d.Draining ? 'paused' : 'idle'}"></i><span>${esc(d.Name)}</span></b><small>${node ? esc(machineText(node)) : ''}${d.Shared ? ', открыто для пользователей' : ''}</small></div>
-<div class="meters"><div class="track thin"><span class="seg" style="left:0;width:${pct}%;--h:200"></span></div><small class="muted">хранится ${gib(d.StoredMiB)} из ${gib(d.DiskMiB)}, файлов ${d.Files}${d.Draining ? `; <b class="warnText">${d.StoredMiB ? `освобождается, осталось ${gib(d.StoredMiB)}` : 'освобождено, можно отключать'}</b>` : ''}</small></div>
-<div class="ops"><button class="ghost" data-fdrain="${esc(d.Name)}" data-on="${d.Draining ? 0 : 1}" title="${d.Draining ? 'Снова хранить данные на устройстве' : 'Перенести все куски на другие компьютеры перед отключением'}">${d.Draining ? 'Отменить освобождение' : 'Освободить'}</button></div></div>`;
-          })
-          .join('')}</div>`
-      : '<p class="fit wait">Устройства хранения не подключены. Пока их нет, загружаемые данные временно хранит Main.</p>'
-  }<p class="legend">Копии одного куска всегда лежат на разных физических компьютерах. При подключении нового компьютера куски понемногу переносятся, чтобы диски заполнялись равномерно.</p></div>`;
+  const rows = devices
+    .map((d) => {
+      const node = data.Nodes.find((n) => n.Name === d.Name);
+      const pct = Math.min(100, (100 * d.StoredMiB) / Math.max(1, d.DiskMiB));
+      return `<div class="hostrow"><div class="who"><b><i class="dot ${d.Draining ? 'paused' : 'idle'}"></i><span>${esc(d.Name)}</span></b><small>${node ? esc(machineText(node)) : ''}${d.Shared ? ', для пользователей' : ''}</small></div>
+<div class="meters"><div class="track thin"><span class="seg" style="left:0;width:${pct}%;--h:200"></span></div><small class="muted">${gib(d.StoredMiB)} из ${gib(d.DiskMiB)}, файлов ${d.Files}${d.Draining ? `; <b class="warnText">${d.StoredMiB ? `освобождается, осталось ${gib(d.StoredMiB)}` : 'освобождено, можно отключать'}</b>` : ''}</small></div>
+<div class="ops"><button class="ghost" data-fdevset="${esc(d.Name)}">${icon('settings', 16)}Настроить</button><button class="ghost" data-fdrain="${esc(d.Name)}" data-on="${d.Draining ? 0 : 1}" title="${d.Draining ? 'Снова хранить данные на устройстве' : 'Перенести все куски на другие компьютеры перед отключением'}">${d.Draining ? 'Вернуть' : 'Освободить'}</button></div></div>`;
+    })
+    .join('');
+  const buckets = targets
+    .map((t) => {
+      const pct = t.DiskMiB ? Math.min(100, (100 * t.StoredMiB) / t.DiskMiB) : 0;
+      const err = t.LastError && t.LastErrorAt > (t.LastOK || 0);
+      return `<div class="hostrow"><div class="who"><b><i class="dot ${err ? 'failed' : t.Drain ? 'paused' : 'idle'}"></i><span>${esc(t.Name)}</span></b><small>${esc(t.Bucket)}${t.Prefix ? '/' + esc(t.Prefix) : ''}, ${esc(t.Endpoint.replace(/^https?:\/\//, ''))}${t.Shared ? ', для пользователей' : ''}</small></div>
+<div class="meters">${t.DiskMiB ? `<div class="track thin"><span class="seg" style="left:0;width:${pct}%;--h:200"></span></div>` : ''}<small class="muted">${gib(t.StoredMiB)}${t.DiskMiB ? ' из ' + gib(t.DiskMiB) : ', без ограничения'}, кусков ${t.Chunks}${t.Drain ? `; <b class="warnText">${t.StoredMiB ? 'освобождается' : 'освобождено, можно удалить'}</b>` : ''}</small>${err ? `<small class="badText" title="${esc(t.LastError)}">Ошибка ${ago(t.LastErrorAt)}: ${esc(t.LastError.slice(0, 140))}</small>` : ''}</div>
+<div class="ops"><button class="ghost" data-fs3edit="${t.ID}">${icon('settings', 16)}Изменить</button><button class="ghost" data-fs3drain="${t.ID}" data-on="${t.Drain ? 0 : 1}">${t.Drain ? 'Вернуть' : 'Освободить'}</button>${t.Drain && !t.StoredMiB ? `<button class="ghost danger" data-fs3remove="${t.ID}">Удалить</button>` : ''}</div></div>`;
+    })
+    .join('');
+  return `<div class="block"><div class="head"><h2>Устройства</h2><button class="ghost" data-fscrub ${sc.Running ? 'disabled' : ''}>${icon('check', 16)}${sc.Running ? 'Идёт проверка' : 'Проверить целостность'}</button></div>
+${scrubState(sc)}
+${devices.length ? `<div class="hostlist">${rows}</div>` : '<p class="fit wait">Устройства хранения не подключены. Пока их нет, загружаемые данные временно хранит Main.</p>'}
+</div>
+<div class="block"><div class="head"><h2>Внешние хранилища S3</h2><button class="ghost" data-fs3edit="">${icon('plus', 16)}Подключить</button></div>
+${buckets ? `<div class="hostlist">${buckets}</div>` : '<p class="quiet">Бакет S3 (AWS, Yandex Object Storage, MinIO, Cloudflare R2 и др.) хранит копии кусков наравне с устройствами. Куски зашифрованы, провайдер получает только шифр.</p>'}
+<p class="legend">Копии одного куска размещаются на разных компьютерах; бакет считается отдельным компьютером и заполняется после устройств.</p></div>`;
+}
+
+// scrubState shows the integrity check in progress or its last result.
+function scrubState(sc) {
+  if (sc.Running) {
+    const pct = sc.Total ? Math.floor((100 * sc.Done) / sc.Total) : 0;
+    return `<div class="scrub"><div class="line"><b>Проверка целостности: ${pct}%</b><span class="muted">${sc.Done} из ${count(sc.Total, 'копии', 'копий', 'копий')}${sc.Found ? `, <b class="badText">повреждённых ${sc.Found}</b>` : ''}</span></div><span class="progress wide"><i style="width:${pct}%"></i></span></div>`;
+  }
+  if (sc.Finished)
+    return `<p class="hint">Последняя проверка ${ago(sc.Finished)}: ${count(sc.Total, 'копия', 'копии', 'копий')}${sc.Full ? ', все' : ''}; ${sc.Found ? `<b class="badText">повреждённых ${sc.Found}, восстанавливаются с исправных копий</b>` : 'повреждений не найдено'}.</p>`;
+  return '<p class="hint">Проверка целостности ещё не выполнялась. Часть копий проверяется автоматически каждые 10 минут.</p>';
+}
+
+// deviceSettings edits what matters for storage on an agent.
+function deviceSettings(name) {
+  const n = data.Nodes.find((x) => x.Name === name);
+  if (!n) return toast('Устройство не в сети');
+  const s = data.Agents?.[name] || {};
+  const cap = n.CapacityDiskMiB ? Math.floor(n.CapacityDiskMiB / 1024) : 0;
+  formModal(
+    'Устройство ' + name,
+    `<form class="grid">
+<label>Диск для кластера, ГиБ${cap ? `, до ${cap}` : ''}<input id="dsDisk" type="number" min="0" step="1" ${cap ? `max="${cap}"` : 'disabled'} value="${s.DiskMiB ? Math.round(s.DiskMiB / 1024) : ''}" placeholder="${Math.round((n.DiskMiB || 0) / 1024)} — как при запуске"></label>
+<label>Физический компьютер<input id="dsMachine" maxlength="64" value="${esc(s.Machine || '')}" placeholder="${esc(machineText(n))}"></label>
+<label class="check"><input type="checkbox" id="dsShared" ${n.Shared ? 'checked' : ''}>Хранить данные и выполнять задачи пользователей</label>
+<p class="hint">Диск делится между хранилищем и задачами. Агенты одного компьютера с одинаковым названием компьютера не получают копии одного куска.</p>
+<div class="actions"><button class="primary">Сохранить</button></div></form>`,
+    async () => {
+      await act('configure', {
+        Name: name,
+        Agent: { CPU: s.CPU || 0, MiB: s.MiB || 0, DiskMiB: Math.round((+$('dsDisk').value || 0) * 1024), Code: s.Code || '', Hosting: s.Hosting || '', GPU: s.GPU || '', Labels: s.Labels || [], Machine: $('dsMachine').value.trim() },
+      });
+      if ($('dsShared').checked !== !!n.Shared) await api('hosting/admin', { Action: 'share', Name: name, Shared: $('dsShared').checked });
+      closeLayer($('modal'));
+      toast('Настройки отправлены устройству');
+    },
+  );
+}
+
+// s3TargetDialog connects a bucket or edits one.
+function s3TargetDialog(id) {
+  const t = (data.Storage?.S3Targets || []).find((x) => x.ID === id) || { PathStyle: false };
+  formModal(
+    id ? 'Хранилище ' + t.Name : 'Подключение хранилища S3',
+    `<form class="grid">
+<div class="cols"><label>Название<input id="s3tName" required maxlength="64" pattern="[A-Za-z0-9._\\-]+" value="${esc(t.Name || '')}" placeholder="Например: yandex-backup"></label>
+<label>Лимит, ГиБ<input id="s3tLimit" type="number" min="0" step="1" value="${t.DiskMiB ? Math.round(t.DiskMiB / 1024) : ''}" placeholder="Без ограничения"></label></div>
+<label>Адрес сервиса<input id="s3tEndpoint" type="url" required list="s3tEndpoints" value="${esc(t.Endpoint || '')}" placeholder="https://storage.yandexcloud.net" autocomplete="off"></label>
+<datalist id="s3tEndpoints"><option value="https://s3.amazonaws.com">AWS</option><option value="https://storage.yandexcloud.net">Yandex Object Storage</option><option value="https://s3.ru-1.storage.selcloud.ru">Selectel</option><option value="https://ACCOUNT.r2.cloudflarestorage.com">Cloudflare R2</option></datalist>
+<div class="cols"><label>Бакет<input id="s3tBucket" required value="${esc(t.Bucket || '')}" autocomplete="off"></label><label>Регион<input id="s3tRegion" value="${esc(t.Region || '')}" placeholder="us-east-1" autocomplete="off"></label></div>
+<label>Папка в бакете<input id="s3tPrefix" value="${esc(t.Prefix || '')}" placeholder="Необязательно, например orbita" autocomplete="off"></label>
+<div class="cols"><label>Access Key ID<input id="s3tKey" required value="${esc(t.AccessKey || '')}" autocomplete="off" spellcheck="false"></label><label>Secret Access Key<input id="s3tSecret" type="password" ${id ? '' : 'required'} placeholder="${id ? 'Без изменений' : ''}" autocomplete="new-password"></label></div>
+<label class="check"><input type="checkbox" id="s3tPath" ${t.PathStyle ? 'checked' : ''}>Адресация по пути (MinIO и большинство локальных серверов)</label>
+<label class="check"><input type="checkbox" id="s3tShared" ${t.Shared ? 'checked' : ''}>Хранить данные пользователей</label>
+<p class="hint">Перед сохранением Main записывает, читает и удаляет проверочный объект.</p>
+<div class="actions"><button class="primary">${id ? 'Сохранить' : 'Подключить'}</button></div></form>`,
+    async () => {
+      const btn = $('modal').querySelector('button.primary');
+      btn.disabled = true;
+      btn.textContent = 'Проверка…';
+      try {
+        await api('storage/s3-target-save', {
+          Target: {
+            ID: id || '',
+            Name: $('s3tName').value.trim(),
+            Endpoint: $('s3tEndpoint').value.trim(),
+            Region: $('s3tRegion').value.trim(),
+            Bucket: $('s3tBucket').value.trim(),
+            Prefix: $('s3tPrefix').value.trim(),
+            AccessKey: $('s3tKey').value.trim(),
+            Secret: $('s3tSecret').value,
+            PathStyle: $('s3tPath').checked,
+            Shared: $('s3tShared').checked,
+            DiskMiB: Math.round((+$('s3tLimit').value || 0) * 1024),
+          },
+        });
+        closeLayer($('modal'));
+        toast(id ? 'Хранилище S3 сохранено' : 'Хранилище S3 подключено');
+      } finally {
+        btn.disabled = false;
+        btn.textContent = id ? 'Сохранить' : 'Подключить';
+      }
+    },
+  );
 }
 
 /* Upload queue: resumable sessions, two files at a time */
@@ -780,7 +876,19 @@ const fsClick = {
     await api('storage/s3-key-delete', { Name: d.fs3del });
     toast('Ключ удалён');
   },
-  fscrub: async () => (await api('storage/scrub', {}), toast('Проверка целостности запущена')),
+  fscrub: async () => (await api('storage/scrub', {}), toast('Проверка целостности запущена, ход виден в этом разделе')),
+  fdevset: (d) => deviceSettings(d.fdevset),
+  fs3edit: (d) => s3TargetDialog(d.fs3edit),
+  async fs3drain(d) {
+    if (d.on === '1' && !(await ask('Освободить хранилище?', 'Копии будут перенесены на устройства или другие хранилища, новые данные в бакет не поступят.', 'Освободить'))) return;
+    await api(d.on === '1' ? 'storage/s3-target-drain' : 'storage/s3-target-undrain', { Name: d.fs3drain });
+    toast(d.on === '1' ? 'Хранилище освобождается' : 'Хранилище снова принимает данные');
+  },
+  async fs3remove(d) {
+    if (!(await ask('Удалить хранилище?', 'Бакет и его содержимое у провайдера не изменятся; Orbita перестанет его использовать.', 'Удалить'))) return;
+    await api('storage/s3-target-delete', { Name: d.fs3remove });
+    toast('Хранилище удалено');
+  },
   async fdrain(d) {
     if (d.on === '1' && !(await ask('Освободить ' + d.fdrain + '?', 'Все куски будут перенесены на другие компьютеры, новые данные на устройство не поступят. Когда перенос закончится, устройство можно отключить.', 'Освободить'))) return;
     await api('storage/drain', { Name: d.fdrain, Replicas: +d.on });
@@ -848,19 +956,47 @@ document.addEventListener('dragstart', (e) => {
   e.dataTransfer.setData('application/x-orbita', JSON.stringify(sel));
   e.dataTransfer.effectAllowed = 'move';
 });
+// Files from the computer may be dropped anywhere in the window while the
+// storage is open; an overlay names the folder they go to.
+const fromComputer = (e) => [...(e.dataTransfer?.types || [])].includes('Files');
+const canUpload = () => fsState.section === 'mine' || fsState.section === 'shared';
+function dropOverlay(folder) {
+  let o = $('dropOverlay');
+  if (folder === null) return o?.remove();
+  if (!o) {
+    o = document.createElement('div');
+    o.id = 'dropOverlay';
+    o.setAttribute('aria-hidden', 'true');
+    document.body.append(o);
+  }
+  const text = canUpload()
+    ? `<b>Отпустите, чтобы загрузить</b><span>в папку «${esc(folder || (fsState.section === 'shared' ? 'Доступные мне' : 'Мои файлы'))}»</span>`
+    : '<b>Загрузка доступна в разделе «Мои файлы»</b>';
+  if (o.dataset.text !== text) {
+    o.innerHTML = `<div>${icon('upload', 32)}${text}</div>`;
+    o.dataset.text = text;
+  }
+}
 document.addEventListener('dragover', (e) => {
+  if (view !== 'storage') return;
+  const files = fromComputer(e);
   const zone = e.target.closest?.('[data-drop]');
-  if (view !== 'storage' || !zone) return;
+  if (!files && !zone) return;
   e.preventDefault();
   clearDrop();
-  (e.target.closest('[data-fdrop]') || zone).classList.add('droptarget');
+  const folder = e.target.closest?.('[data-fdrop]');
+  if (folder) folder.classList.add('droptarget');
+  if (files) dropOverlay(folder ? folder.dataset.fdrop : fsState.cwd);
+  else zone.classList.add('droptarget');
 });
 document.addEventListener('dragleave', (e) => {
+  if (!e.relatedTarget) dropOverlay(null); // the pointer left the window
   if (!e.relatedTarget?.closest?.('[data-drop]')) clearDrop();
 });
-document.addEventListener('dragend', clearDrop);
+document.addEventListener('dragend', () => (clearDrop(), dropOverlay(null)));
 document.addEventListener('drop', async (e) => {
-  if (view !== 'storage' || !e.target.closest?.('[data-drop]')) return;
+  dropOverlay(null);
+  if (view !== 'storage' || (!fromComputer(e) && !e.target.closest?.('[data-drop]'))) return;
   e.preventDefault();
   clearDrop();
   const target = e.target.closest('[data-fdrop]')?.dataset.fdrop ?? fsState.cwd;
@@ -875,7 +1011,7 @@ document.addEventListener('drop', async (e) => {
       fsState.selected.clear();
       return toast('Перемещено в «' + (target || 'Мои файлы') + '»');
     }
-    if (fsState.section !== 'mine' && fsState.section !== 'shared') return toast('Чтобы загрузить файлы, откройте «Мои файлы»');
+    if (!canUpload()) return toast('Чтобы загрузить файлы, откройте «Мои файлы»');
     const items = await collectEntries([...e.dataTransfer.items]);
     uploadDialog(items.map((it) => ({ file: it.file, rel: it.path })), target);
   } catch (err) {

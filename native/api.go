@@ -125,7 +125,7 @@ func (q *queue) action(a request, now time.Time) (any, error) {
 			db.Agents = map[string]AgentSettings{}
 		}
 		old := db.Agents[a.Name]
-		next := AgentSettings{Rev: old.Rev + 1, Updated: now.Unix(), Profiles: old.Profiles, Machine: old.Machine, Labels: old.Labels}
+		next := AgentSettings{Rev: old.Rev + 1, Updated: now.Unix(), Profiles: old.Profiles, Machine: old.Machine, Labels: old.Labels, Drain: old.Drain}
 		switch a.Action {
 		case "configure":
 			s := a.Agent

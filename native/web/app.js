@@ -643,12 +643,14 @@ $('kpis').addEventListener('pointerleave', () => {
   render();
 });
 
-function attention() {
+// attentionItems lists everything that needs the administrator; the
+// overview shows the first few and the header opens the rest.
+const attentionShown = 4;
+function attentionItems() {
   const items = [];
   const add = (level, title, text, attrs, action) => items.push({ level, title, text, attrs, action });
   const day = data.Jobs.filter((j) => j.State === 'failed' && now() / 1000 - j.Finished < 86400).sort((a, b) => b.Finished - a.Finished);
-  for (const j of day.slice(0, 3)) add('bad', 'Ошибка: ' + jobName(j), (j.Error || '').split('\n')[0], `data-open="${j.ID}"`, 'Открыть');
-  if (day.length > 3) add('bad', `Ещё ${count(day.length - 3, 'ошибка', 'ошибки', 'ошибок')} за сутки`, '', 'data-status="failed"', 'Показать');
+  for (const j of day) add('bad', 'Ошибка: ' + jobName(j), (j.Error || '').split('\n')[0], `data-open="${j.ID}"`, 'Открыть');
   for (const j of data.Jobs.filter((j) => j.State === 'pending' && !j.Running)) {
     const w = why(groupNeed(j));
     if (w.blocked) add('warn', 'Не запустится: ' + jobName(j), w.text, `data-open="${j.ID}"`, 'Открыть');
@@ -664,16 +666,25 @@ function attention() {
     add('info', `Агент ${n.Name} устарел`, `Версия ${n.Version || 'до 1.3'}, у Main ${data.Version}. Обновите агент на устройстве.`, `data-node="${esc(n.Name)}"`, 'Подробнее');
   for (const k of data.Keys.filter((k) => !data.Nodes.some((n) => n.Name === k)))
     add('info', `${k} не в сети`, 'Ключ выпущен, однако устройство в настоящее время не подключено.', 'data-go="nodes"', 'Устройства');
-  if (!items.length)
-    return `<div class="calm">${icon('check', 20)}<div><b>Замечаний нет</b><span>Ошибки, приостановленные устройства и заблокированные задачи отсутствуют.</span></div></div>`;
-  return items
-    .slice(0, 7)
-    .map(
-      (i) =>
-        `<div class="alert ${i.level}"><i aria-hidden="true"></i><div><b>${esc(i.title)}</b>${i.text ? `<span>${esc(i.text)}</span>` : ''}</div><button ${i.attrs}>${i.action}</button></div>`,
-    )
-    .join('');
+  return items;
 }
+const alertRow = (i) =>
+  `<div class="alert ${i.level}"><i aria-hidden="true"></i><div><b>${esc(i.title)}</b>${i.text ? `<span>${esc(i.text)}</span>` : ''}</div><button ${i.attrs}>${i.action}</button></div>`;
+function attention() {
+  const items = attentionItems();
+  const all = $('attnAll');
+  all.hidden = items.length <= attentionShown;
+  all.textContent = `Все (${items.length})`;
+  if (!items.length) return `<div class="calm">${icon('check', 20)}<div><b>Замечаний нет</b><span>Ошибки, приостановленные устройства и заблокированные задачи отсутствуют.</span></div></div>`;
+  return items.slice(0, attentionShown).map(alertRow).join('');
+}
+document.addEventListener('click', (e) => {
+  if (e.target.closest('#attnAll')) {
+    modal('Требует внимания', `<div class="attention" id="attnFull">${attentionItems().map(alertRow).join('')}</div>`);
+    // An action in the list leaves the list.
+    $('attnFull').addEventListener('click', (ev) => ev.target.closest('button') && closeLayer($('modal')), { capture: true });
+  }
+});
 function eta(j) {
   if (!j.Plan || j.Completed < 3 || j.Completed >= j.Plan.Parts) return '';
   const spent = now() / 1000 - j.Created;

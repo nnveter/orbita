@@ -156,6 +156,7 @@ func (q *queue) storageView(owner *string) map[string]any {
 		out["Devices"] = devices
 		out["OnMainMiB"] = stored[mainHolder]
 		out["Scrub"] = q.scrubState
+		out["S3Targets"] = q.s3TargetViews()
 	}
 	return out
 }
@@ -272,6 +273,19 @@ func (q *queue) storageAPI(w http.ResponseWriter, r *http.Request, admin string)
 	}
 	if a.ID != "" && len(a.IDs) == 0 {
 		a.IDs = []string{a.ID}
+	}
+	if route == "s3-target-save" {
+		// Checking the bucket goes over the network: without the lock.
+		if owner != nil || a.Target == nil {
+			writeReply(w, nil, bad("Только для администратора"))
+			return
+		}
+		out, err := q.saveS3Target(*a.Target)
+		if err == nil {
+			q.record(r, "storage-s3-target", a.Target.Name, a.Target.Bucket, a.Target.Endpoint)
+		}
+		writeReply(w, out, err)
+		return
 	}
 	q.Lock()
 	defer q.Unlock()
@@ -419,6 +433,12 @@ func (q *queue) storageAPI(w http.ResponseWriter, r *http.Request, admin string)
 			break
 		}
 		out, err = q.setDrain(a.Name, a.Replicas != 0)
+	case "s3-target-drain", "s3-target-undrain", "s3-target-delete":
+		if owner != nil {
+			err = bad("Только для администратора")
+			break
+		}
+		out, err = q.s3TargetAction(a.Name, strings.TrimPrefix(route, "s3-target-"))
 	case "scrub":
 		if owner != nil {
 			err = bad("Только для администратора")

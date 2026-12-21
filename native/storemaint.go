@@ -28,11 +28,17 @@ import (
 	"time"
 )
 
-// scrubInfo tells how the last integrity check went.
+// scrubInfo tells how integrity checks went: totals since Main started and
+// the pass in progress or the last one.
 type scrubInfo struct {
 	Checked, Bad int
 	Last         int64
 	cursor       int
+	// The current or last pass: copies to check, checked, damaged found.
+	Running            bool
+	Total, Done, Found int
+	Started, Finished  int64
+	Full               bool // the pass covers every copy
 }
 
 /* Integrity */
@@ -58,12 +64,20 @@ func (q *queue) verifyOn(session, digest string) (bool, error) {
 func (q *queue) scrub(now time.Time, limit int) {
 	type check struct{ digest, name, session string }
 	q.Lock()
+	if q.scrubState.Running {
+		q.Unlock()
+		return // one pass at a time
+	}
 	digests := slices.Sorted(maps.Keys(q.Blobs))
 	start := q.scrubState.cursor
 	var todo []check
 	for k := 0; k < len(digests) && len(todo) < limit; k++ {
 		d := digests[(start+k)%len(digests)]
 		for _, h := range q.Blobs[d].Holders {
+			if strings.HasPrefix(h, s3HolderPrefix) {
+				todo = append(todo, check{d, h, ""})
+				continue
+			}
 			for session, p := range q.nodes {
 				if p.Name == h && p.Storage {
 					todo = append(todo, check{d, h, session})
@@ -72,25 +86,39 @@ func (q *queue) scrub(now time.Time, limit int) {
 		}
 		q.scrubState.cursor = (start + k + 1) % max(1, len(digests))
 	}
+	st := &q.scrubState
+	st.Running, st.Total, st.Done, st.Found, st.Started, st.Finished, st.Full = true, len(todo), 0, 0, now.Unix(), 0, limit >= len(digests)
 	q.Unlock()
+	q.changedNow()
 	bad := 0
-	for _, c := range todo {
-		ok, err := q.verifyOn(c.session, c.digest)
-		if err != nil {
-			continue
+	for i, c := range todo {
+		var ok bool
+		var err error
+		if c.session == "" {
+			ok, err = q.verifyS3(c.name, c.digest)
+		} else {
+			ok, err = q.verifyOn(c.session, c.digest)
 		}
-		if !ok {
+		if err == nil && !ok {
 			bad++
 			log.Printf("storage: copy of %s… on %s is damaged or missing; restoring", c.digest[:12], c.name)
 			q.deleteOn(c.name, c.digest)
 			q.dropHolder(c.digest, c.name)
 		}
+		q.Lock()
+		st.Done, st.Found = i+1, bad
+		q.Unlock()
+		if i%20 == 19 {
+			q.changedNow()
+		}
 	}
 	q.Lock()
-	q.scrubState.Checked += len(todo)
-	q.scrubState.Bad += bad
-	q.scrubState.Last = now.Unix()
+	st.Checked += len(todo)
+	st.Bad += bad
+	st.Last = now.Unix()
+	st.Running, st.Finished = false, time.Now().Unix()
 	q.Unlock()
+	q.changedNow()
 	if bad > 0 {
 		q.kickStorage()
 	}
@@ -380,4 +408,11 @@ func (q *queue) receiveImported(w http.ResponseWriter, r *http.Request, key stri
 	}
 	q.kickStorage()
 	writeReply(w, map[string]string{"File": f.ID}, nil)
+}
+
+// changedNow wakes live panels from code that does not hold the lock.
+func (q *queue) changedNow() {
+	q.Lock()
+	q.notify()
+	q.Unlock()
 }

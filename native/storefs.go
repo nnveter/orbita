@@ -202,6 +202,7 @@ type fsRequest struct {
 	Size     int64
 	Folder   string
 	Offset   int64
+	Target   *S3Target `json:",omitempty"` // an external bucket to save
 }
 
 func uniqueName(files []StoredFile, owner, p string) string {
