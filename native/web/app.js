@@ -395,7 +395,9 @@ function lede() {
   }
   if (view === 'nodes') {
     if (!n) return 'Подключённые устройства отсутствуют. Для запуска задач необходимо подключить хотя бы одно устройство.';
-    return `${count(n, 'устройство', 'устройства', 'устройств')} в сети: <b>${nf(t.cpu, 0)} CPU</b> и <b>${mib(t.mem)}</b>. Сейчас нагрузка ${nf(t.usedCPU)} CPU, свободно для новых задач ${nf(t.freeCPU, 0)} CPU.`;
+    const plain = data.Nodes.filter((x) => x.DiskCrypt !== 'on').length;
+    return `${count(n, 'устройство', 'устройства', 'устройств')} в сети: <b>${nf(t.cpu, 0)} CPU</b> и <b>${mib(t.mem)}</b>. Сейчас нагрузка ${nf(t.usedCPU)} CPU, свободно для новых задач ${nf(t.freeCPU, 0)} CPU.
+<label class="check cryptRule" title="Файлы и код в хранилище зашифрованы всегда. Чтобы запустить код, устройство держит его на своём диске в открытом виде, как при BitLocker: защиту на диске даёт шифрование диска операционной системой."><input type="checkbox" data-diskcrypt ${data.RequireDiskCrypt ? 'checked' : ''}><span>Запускать код только на устройствах с зашифрованным диском (BitLocker, FileVault, LUKS)${plain ? `. <span class="${data.RequireDiskCrypt ? 'warnText' : 'muted'}">Без шифрования диска: ${plain} из ${n}.</span>` : ''}</span></label>`;
   }
   if (view === 'hosting') return hostingLede();
   if (view === 'users') return usersLede();
@@ -439,6 +441,17 @@ function render() {
 const rank = (j) => ({ running: 0, pending: 1 })[j.State] ?? 2;
 const ownerName = (id) => data.Hosting?.Tenants?.find((t) => t.ID === id)?.Name || 'пользователь';
 // machineText names a device's physical computer and the agents sharing it.
+document.addEventListener('change', async (e) => {
+  const c = e.target.closest('[data-diskcrypt]');
+  if (!c) return;
+  try {
+    await api('hosting/admin', { Action: 'require-disk-crypt', Shared: c.checked });
+    toast(c.checked ? 'Код будет выполняться только на устройствах с зашифрованным диском' : 'Код может выполняться на любых устройствах');
+  } catch (err) {
+    c.checked = !c.checked;
+    fail(err);
+  }
+});
 function machineText(n) {
   const label = n.Machine?.startsWith('label:') ? n.Machine.slice(6) : '';
   const peers = data.Nodes.filter((x) => x.Name !== n.Name && x.Machine && x.Machine === n.Machine).map((x) => x.Name);
@@ -750,6 +763,7 @@ function renderNodes() {
     <span>Собственный код <b>${n.Code ? 'разрешён' : 'запрещён'}</b></span>
     <span>Агент <b>${esc(n.Version || 'до 1.3')}</b>${n.Version !== data.Version ? ' <span class="warnTag">обновите</span>' : ''}</span>
     <span>Компьютер <b>${esc(machineText(n))}</b></span>
+    <span title="Код и данные, которые устройство держит для выполнения, защищены шифрованием диска операционной системы">Шифрование диска <b class="${n.DiskCrypt === 'on' ? 'okText' : n.DiskCrypt === 'off' ? 'warnText' : ''}">${{ on: 'включено', off: 'выключено' }[n.DiskCrypt] || 'не определено'}</b></span>
     ${n.Labels?.length ? `<span>Метки <b>${esc(n.Labels.join(', '))}</b></span>` : ''}
   </div></div>
   <div class="ops">
@@ -811,6 +825,11 @@ function why(j) {
   if (code && !c.some((n) => n.Code))
     return r('Ни одно подходящее устройство не допускает выполнение кода. Включите параметр «Собственный код» в настройках устройства или запустите агент с флагом -allow-code.', 'Нет устройств для кода', true);
   if (code) c = c.filter((n) => n.Code);
+  if (data.RequireDiskCrypt && j.Kind !== 'fetch' && j.Kind !== 'grep') {
+    if (!c.some((n) => n.DiskCrypt === 'on'))
+      return r('Код выполняется только на устройствах с зашифрованным диском, а у подходящих устройств диск не зашифрован. Включите BitLocker, FileVault или LUKS на устройстве либо снимите правило на вкладке «Устройства».', 'Нет устройств с шифрованием диска', true);
+    c = c.filter((n) => n.DiskCrypt === 'on');
+  }
   if (j.Shared) {
     if (!c.some((n) => n.Shared))
       return r('Задача пользователя выполняется только на устройствах с отметкой «Для пользователей» (вкладка «Устройства»); такие устройства не подключены.', 'Нет устройств для пользователей', true);

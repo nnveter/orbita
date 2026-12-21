@@ -252,6 +252,12 @@ func main() {
 			log.Print("uploaded programs are allowed on this device (-allow-code)")
 		}
 		n.HWIDs = hardwareIDs(hwid)
+		switch n.DiskCrypt = diskEncryption(workRoot); n.DiskCrypt {
+		case "on":
+			log.Print("the disk of the work folder is encrypted")
+		case "off":
+			log.Print("the disk of the work folder is not encrypted; turn on BitLocker, FileVault or LUKS so code and data are unreadable at rest")
+		}
 		for _, l := range strings.Split(labels, ",") {
 			if l = strings.TrimSpace(l); l != "" {
 				n.Labels = append(n.Labels, l)

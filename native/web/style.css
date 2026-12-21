@@ -3077,3 +3077,8 @@ table.csvtable {
     font-weight: 600;
   }
 }
+.check.cryptRule {
+  margin-top: 10px;
+  align-items: flex-start;
+  font-size: 14px;
+}

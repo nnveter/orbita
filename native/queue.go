@@ -220,8 +220,11 @@ type Node struct {
 	InputStream bool
 	// Storage: the agent keeps chunks of files; ReadsBlobs: its tasks can
 	// read chunks as input.
-	Storage    bool `json:",omitempty"`
-	ReadsBlobs bool `json:",omitempty"`
+	Storage bool `json:",omitempty"`
+	// DiskCrypt: whether the disk of the work folder is encrypted by the
+	// operating system (BitLocker, FileVault, dm-crypt): "on", "off" or "".
+	DiskCrypt  string `json:",omitempty"`
+	ReadsBlobs bool   `json:",omitempty"`
 	// HWIDs are hashes of the computer's identifiers: copies of data never
 	// share one physical computer.
 	HWIDs []string `json:",omitempty"`
@@ -277,6 +280,8 @@ type database struct {
 	Tenants  []Tenant        `json:",omitempty"`
 	Invites  []Invite        `json:",omitempty"`
 	Shared   map[string]bool `json:",omitempty"`
+	// RequireDiskCrypt: code runs only on devices with an encrypted disk.
+	RequireDiskCrypt bool `json:",omitempty"`
 	// Agents holds settings changed in the panel, applied without a restart.
 	Agents map[string]AgentSettings `json:",omitempty"`
 	// Projects: git or upload driven apps with deployments and domains.
@@ -551,7 +556,13 @@ func (q *queue) eligible(j Job, n Node) bool {
 	return !q.Paused[n.Name] && (j.Stream == nil || n.InputStream) && (j.Blob == "" || n.ReadsBlobs) && (j.Target == "" || j.Target == n.Name) &&
 		(j.Kind != "image" || n.Code && slices.Contains(n.Builders, "image")) && (j.Kind != "fetch" || n.Storage && !q.Agents[n.Name].Drain) && (j.InputFrom == "" || n.ReadsBlobs) && q.hasLabels(j, n) &&
 		j.Resources.fits(n.Resources) && j.DiskMiB <= n.DiskMiB && (!j.GPU || n.GPU != "") && (j.Kind != "local" || slices.Contains(n.Profiles, j.Profile)) && (j.Kind != "program" && j.Kind != "build" || n.Code) &&
-		(j.OS == "" || j.OS == n.OS) && (!j.Shared || q.Shared[n.Name])
+		(j.OS == "" || j.OS == n.OS) && (!j.Shared || q.Shared[n.Name]) && q.cryptOK(j, n)
+}
+
+// cryptOK applies the rule that code runs only on encrypted disks. Fetches
+// write ciphertext and text search reads in memory, so they run anywhere.
+func (q *queue) cryptOK(j Job, n Node) bool {
+	return !q.RequireDiskCrypt || n.DiskCrypt == "on" || j.Kind == "fetch" || j.Kind == "grep"
 }
 
 func (q *queue) poll(p Poll, now time.Time, key string) ([]Job, error) {
@@ -906,6 +917,8 @@ type nodeStatus struct {
 	// Machine is the physical computer the device belongs to.
 	Machine string   `json:",omitempty"`
 	Labels  []string `json:",omitempty"`
+	// DiskCrypt: whether the operating system encrypts the work disk.
+	DiskCrypt string `json:",omitempty"`
 }
 type summary struct {
 	Progress
@@ -920,7 +933,7 @@ func (q *queue) status() any {
 		n := &nodeStatus{Name: p.Name, OS: p.OS, GPU: p.GPU, Version: p.Version, Profiles: p.Profiles, Total: p.Resources, Free: p.Resources,
 			UsedCPU: p.UsedCPU, UsedMiB: p.UsedMiB, Seen: p.Seen.Unix(), Paused: q.Paused[p.Name], GPUFree: p.GPU != "", InputStream: p.InputStream, Code: p.Code, Hosting: p.Hosting,
 			DiskMiB: p.DiskMiB, FreeDiskMiB: p.FreeDiskMiB, DiskHeld: q.reservedDisk(session),
-			Capacity: p.Capacity, CapacityDiskMiB: p.CapacityDiskMiB, ConfigRev: p.ConfigRev, CanCode: p.CanCode, CanHosting: p.CanHosting, GPUName: p.GPUName, Builders: p.Builders, Shared: q.Shared[p.Name], Machine: q.machineOf(p.Name), Labels: q.labelsOf(p.Node)}
+			Capacity: p.Capacity, CapacityDiskMiB: p.CapacityDiskMiB, ConfigRev: p.ConfigRev, CanCode: p.CanCode, CanHosting: p.CanHosting, GPUName: p.GPUName, Builders: p.Builders, Shared: q.Shared[p.Name], Machine: q.machineOf(p.Name), Labels: q.labelsOf(p.Node), DiskCrypt: p.DiskCrypt}
 		nodes[session] = n
 		list = append(list, n)
 	}
@@ -989,7 +1002,7 @@ func (q *queue) status() any {
 	}
 	sort.Strings(keys)
 	return map[string]any{"Nodes": list, "Jobs": jobs, "Keys": keys, "Version": version, "Now": time.Now().UnixMilli(), "Since": q.started.Unix(), "History": q.history, "Hosting": q.hostingView(nil),
-		"Agents": q.Agents, "MainDisk": mainDisk(q.file), "InDocker": inDocker, "Storage": q.storageView(nil), "Schedules": q.Schedules}
+		"Agents": q.Agents, "MainDisk": mainDisk(q.file), "InDocker": inDocker, "Storage": q.storageView(nil), "Schedules": q.Schedules, "RequireDiskCrypt": q.RequireDiskCrypt}
 }
 
 // inDocker tells the panel whether Main itself runs in a container, which

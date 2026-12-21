@@ -405,7 +405,8 @@ func (q *queue) dropHost(session string) {
 // hostAllowed tells whether a device may run a service at all.
 func (q *queue) hostAllowed(s *Service, p presence) bool {
 	return p.Hosting && !q.Paused[p.Name] && (s.Owner == "" || q.Shared[p.Name]) && (s.OS == "" || s.OS == p.OS) &&
-		(s.Builder == "" || slices.Contains(p.Builders, s.Builder)) && (s.Device == "" || s.Device == p.Name)
+		(s.Builder == "" || slices.Contains(p.Builders, s.Builder)) && (s.Device == "" || s.Device == p.Name) &&
+		(!q.RequireDiskCrypt || p.DiskCrypt == "on")
 }
 
 // bestHost picks a device for one more replica of s. It balances latency to
@@ -1362,6 +1363,13 @@ func (q *queue) hostingAdmin(a hostingAdmin, now time.Time) (any, error) {
 		}
 		for _, m := range modules {
 			q.removeUnusedModule(m)
+		}
+		q.placeServices(now)
+		return true, nil
+	case "require-disk-crypt":
+		db.RequireDiskCrypt = a.Shared
+		if err := q.save(db); err != nil {
+			return nil, err
 		}
 		q.placeServices(now)
 		return true, nil
