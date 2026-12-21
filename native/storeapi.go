@@ -259,8 +259,7 @@ func (q *queue) storageAPI(w http.ResponseWriter, r *http.Request, admin string)
 	allowed := who.admin || who.tenant != nil && !who.tenant.Suspended && who.tenant.can(accessCompute)
 	q.Unlock()
 	if !allowed {
-		q.deny(r)
-		http.Error(w, "Хранилище недоступно для этого ключа", http.StatusUnauthorized)
+		q.refuse(w, r, admin, "Хранилище недоступно для этого ключа")
 		return
 	}
 	if route == "upload" {

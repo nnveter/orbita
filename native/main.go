@@ -57,6 +57,10 @@ func send(ctx context.Context, c *http.Client, base, path, secret string, in, ou
 		return err
 	}
 	defer r.Body.Close()
+	if r.StatusCode == 401 && r.Header.Get("X-Orbita-2FA") == "required" {
+		msg, _ := io.ReadAll(io.LimitReader(r.Body, 512))
+		return errors.New(string(bytes.TrimSpace(msg)))
+	}
 	if r.StatusCode == 401 {
 		return unauthorized
 	}
@@ -102,6 +106,18 @@ func main() {
 		q.sharedKey = worker != ""
 		q.applySettings()
 		q.seal = newSealer(admin)
+		if os.Getenv("ORBITA_ADMIN_2FA") == "off" && q.Security.TOTP != "" {
+			// Recovery when the authenticator and the recovery codes are lost:
+			// whoever edits the server's environment already owns Main.
+			db := q.database
+			db.Security.TOTP, db.Security.Recovery, db.Security.LastStep, db.Security.Since = "", nil, 0, 0
+			db.Security.Epoch++
+			if err := q.save(db); err != nil {
+				log.Fatal(err)
+			}
+			q.refreshAuth()
+			log.Print("two-step login of the administrator is turned off by ORBITA_ADMIN_2FA=off; remove the variable")
+		}
 		q.gh = newGitHub(env("ORBITA_GITHUB_API", "https://api.github.com"))
 		if q.domain != "" {
 			log.Printf("services are served at NAME.%s", q.domain)

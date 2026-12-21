@@ -1122,7 +1122,7 @@ func (q *queue) who(r *http.Request, admin string) role {
 	if !ok || len(key) > 256 || key == "" {
 		return role{}
 	}
-	if subtle.ConstantTimeCompare([]byte(key), []byte(admin)) == 1 {
+	if q.admits(key, admin) {
 		return role{admin: true}
 	}
 	h := digest([]byte(key))
@@ -1686,8 +1686,7 @@ func (q *queue) hostingAPI(w http.ResponseWriter, r *http.Request, admin, worker
 	who := q.who(r, admin)
 	if !who.admin && who.tenant == nil {
 		q.Unlock()
-		q.deny(r)
-		http.Error(w, "Неверный ключ", 401)
+		q.refuse(w, r, admin, "Неверный ключ")
 		return
 	}
 	if who.tenant != nil && path != "whoami" && !who.tenant.can(accessHosting) {

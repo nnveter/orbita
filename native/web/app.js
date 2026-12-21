@@ -334,12 +334,56 @@ $('reveal').onclick = () => {
   $('reveal').innerHTML = icon(hidden ? 'hide' : 'eye');
   $('reveal').ariaLabel = hidden ? 'Скрыть ключ' : 'Показать ключ';
 };
+// pendingKey is the admin key waiting for its code (two-step login).
+let pendingKey = '';
+function codeStep(on) {
+  $('codeStep').hidden = !on;
+  $('token').closest('.field').hidden = on;
+  $('token').required = !on;
+  $('otp').required = on;
+  $('otp').value = '';
+  $('loginLead').innerHTML = on
+    ? 'Включён вход с кодом подтверждения. Введите шестизначный код из приложения-аутентификатора.'
+    : 'Введите ключ доступа. Ключ администратора указан в файле <code>main.env</code> после знака «=».';
+  if (on) $('otp').focus();
+  else pendingKey = '';
+}
+$('backToKey').onclick = () => {
+  codeStep(false);
+  $('problem').textContent = '';
+  $('token').focus();
+};
 $('auth').onsubmit = async (e) => {
   e.preventDefault();
-  key = $('token').value.trim().replace(/^CLUSTER_ADMIN_TOKEN=/, '');
   $('problem').textContent = '';
   $('enter').disabled = true;
   try {
+    if (pendingKey) {
+      const res = await fetch('/auth/login', {
+        method: 'POST',
+        headers: { Authorization: 'Bearer ' + pendingKey, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ Code: $('otp').value }),
+      });
+      if (!res.ok) {
+        $('otp').value = '';
+        $('otp').focus();
+        throw Error((await res.text()).trim() || 'Код не принят');
+      }
+      const out = await res.json();
+      key = out.Token;
+      codeStep(false);
+      if (out.RecoveryLeft !== undefined && out.RecoveryLeft < 3) setTimeout(() => toast(`Осталось резервных кодов: ${out.RecoveryLeft}. Выпустите новые в «Настройках».`), 1500);
+    } else {
+      key = $('token').value.trim().replace(/^CLUSTER_ADMIN_TOKEN=/, '');
+      const probe = await fetch('/hosting/whoami', { method: 'POST', headers: { Authorization: 'Bearer ' + key } }).catch(() => null);
+      if (probe?.status === 401 && probe.headers.get('X-Orbita-2FA') === 'required') {
+        pendingKey = key;
+        key = '';
+        $('token').value = '';
+        codeStep(true);
+        return;
+      }
+    }
     const who = await api('hosting/whoami');
     role = who.Role === 'tenant' ? 'tenant' : 'admin';
     sessionStorage.setItem('role', role);
@@ -354,6 +398,7 @@ $('auth').onsubmit = async (e) => {
 };
 function logout() {
   key = '';
+  codeStep(false);
   seen = null;
   stream?.abort();
   stopTenant();
@@ -1348,7 +1393,7 @@ function help() {
     `<h3 style="margin-top:0">Клавиши</h3><dl class="facts"><dt><kbd>N</kbd></dt><dd>Новая задача</dd><dt><kbd>/</kbd></dt><dd>Поиск по задачам</dd><dt><kbd>1</kbd>–<kbd>4</kbd></dt><dd>Разделы</dd><dt><kbd>Esc</kbd></dt><dd>Закрыть панель</dd></dl>
 <h3>Живое обновление</h3><p>Main передаёт состояние кластера при каждом изменении и не реже одного раза в две секунды. Агент считается отключённым после 30 секунд без связи; его задачи возвращаются в очередь.</p>
 <h3>Дорожки устройств</h3><p>Каждая ячейка соответствует одному CPU устройства; цветом обозначены занимающие его задачи. Тонкая линия под ячейками отражает фактическую нагрузку, отдельная полоса — использование памяти.</p>
-<h3>Мониторинг</h3><p>Метрики Prometheus доступны по адресу <code>/metrics</code> с заголовком <code>Authorization: Bearer</code> и ключом администратора.</p>
+<h3>Мониторинг</h3><p>Метрики Prometheus доступны по адресу <code>/metrics</code> с заголовком <code>Authorization: Bearer</code> и ключом администратора; при включённом входе с кодом — с токеном доступа.</p>
 <p class="hint">Main ${esc(data.Version || '')}, ${esc(location.host)}</p>`,
   );
 }

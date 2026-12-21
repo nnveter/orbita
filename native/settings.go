@@ -108,7 +108,7 @@ func (q *queue) settingsView() map[string]any {
 		"DomainSetting": q.Settings.Domain, "EnvDomain": q.envDomain, "ChunkMiB": q.Settings.ChunkMiB, "Versions": q.maxVersions(),
 		"ScrubMinutes": q.scrubEvery(), "ScrubCopies": q.scrubCopies(), "SleepMinutes": int(q.sleepAfter().Minutes()), "HistoryDays": q.Settings.HistoryDays,
 		"SharedKey": q.sharedKey, "AgentUpdates": !q.Settings.NoAgentUpdates,
-		"Raw": q.Settings,
+		"Raw": q.Settings, "Security": q.securityView(),
 	}
 }
 

@@ -324,10 +324,7 @@ func (q *queue) find(id string) (Job, bool) {
 var mimes = map[string]string{"/": "text/html; charset=utf-8", "/app.js": "text/javascript; charset=utf-8", "/style.css": "text/css; charset=utf-8", "/latin.woff2": "font/woff2", "/cyrillic.woff2": "font/woff2", "/art.js": "text/javascript; charset=utf-8", "/favicon.svg": "image/svg+xml", "/theme.js": "text/javascript; charset=utf-8", "/hosting.js": "text/javascript; charset=utf-8", "/users.js": "text/javascript; charset=utf-8", "/storage.js": "text/javascript; charset=utf-8", "/newtask.js": "text/javascript; charset=utf-8", "/settings.js": "text/javascript; charset=utf-8"}
 
 func (q *queue) api(admin, worker string) http.Handler {
-	isAdmin := func(r *http.Request) bool {
-		key, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-		return ok && len(key) <= 256 && subtle.ConstantTimeCompare([]byte(key), []byte(admin)) == 1
-	}
+	isAdmin := func(r *http.Request) bool { return q.admits(bearer(r), admin) }
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Hosted services first: their responses must not carry the panel's headers.
 		if id, prefix, ok := q.resolve(r); ok {
@@ -349,12 +346,16 @@ func (q *queue) api(admin, worker string) http.Handler {
 		if r.URL.Path == "/backup" {
 			w.Header().Set("Cache-Control", "no-store")
 			if r.Method != "GET" || !isAdmin(r) {
-				q.deny(r)
-				http.Error(w, "Только для администратора", http.StatusUnauthorized)
+				q.refuse(w, r, admin, "Только для администратора")
 				return
 			}
 			q.record(r, "backup", "", "", "")
 			q.serveBackup(w)
+			return
+		}
+		if strings.HasPrefix(r.URL.Path, "/auth/") {
+			w.Header().Set("Cache-Control", "no-store")
+			q.authAPI(w, r, admin)
 			return
 		}
 		if r.URL.Path == davPrefix || strings.HasPrefix(r.URL.Path, davPrefix+"/") {
@@ -403,8 +404,7 @@ func (q *queue) api(admin, worker string) http.Handler {
 		path := r.URL.Path
 		if r.Method == "GET" && path == "/metrics" {
 			if !isAdmin(r) {
-				q.deny(r)
-				http.Error(w, "Неверный ключ", 401)
+				q.refuse(w, r, admin, "Неверный ключ")
 				return
 			}
 			q.Lock()
@@ -458,7 +458,7 @@ func (q *queue) api(admin, worker string) http.Handler {
 		key, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 		// An invited user reaches the task API for own tasks only.
 		var user string
-		if ok && !isWorker && r.Method == "POST" && len(key) <= 256 && subtle.ConstantTimeCompare([]byte(key), []byte(admin)) != 1 {
+		if ok && !isWorker && r.Method == "POST" && len(key) <= 256 && !q.admits(key, admin) {
 			q.Lock()
 			if who := q.who(r, admin); who.tenant != nil {
 				user = who.tenant.ID
@@ -469,9 +469,10 @@ func (q *queue) api(admin, worker string) http.Handler {
 				return
 			}
 		}
-		if !ok || r.Method != "POST" || len(key) > 256 || (!isWorker && user == "" && subtle.ConstantTimeCompare([]byte(key), []byte(admin)) != 1) {
+		if !ok || r.Method != "POST" || len(key) > 256 || (!isWorker && user == "" && !q.admits(key, admin)) {
 			if !isWorker {
-				q.deny(r)
+				q.refuse(w, r, admin, "Неверный ключ")
+				return
 			}
 			http.Error(w, "Неверный ключ", 401)
 			return

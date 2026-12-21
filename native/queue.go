@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -316,6 +317,8 @@ type database struct {
 	Sealed map[string]string `json:",omitempty"`
 	// S3Targets are external buckets that keep copies of chunks.
 	S3Targets []S3Target      `json:",omitempty"`
+	// Security: the administrator's second factor and access tokens.
+	Security AdminSecurity   `json:",omitzero"`
 	Blobs     map[string]Blob `json:",omitempty"`
 	Files     []StoredFile    `json:",omitempty"`
 }
@@ -373,6 +376,12 @@ type queue struct {
 	lastPrune time.Time
 	// sharedKey: agents may join with the shared CLUSTER_WORKER_TOKEN.
 	sharedKey bool
+	// Two-step login: the published state, a secret being set up and
+	// recent wrong codes.
+	authState    atomic.Pointer[authSnap]
+	pendingTOTP  []byte
+	pendingUntil time.Time
+	codeFails    []time.Time
 }
 
 func digest(b []byte) string { return fmt.Sprintf("%x", sha256.Sum256(b)) }
@@ -384,6 +393,7 @@ func openQueue(file string) (*queue, error) {
 	b, e := os.ReadFile(file)
 	if errors.Is(e, os.ErrNotExist) {
 		q.storageKey()
+		q.refreshAuth()
 		return q, q.save(q.database)
 	}
 	if e != nil {
@@ -414,6 +424,7 @@ func openQueue(file string) (*queue, error) {
 	}
 	migrateQuotas(&q.database)
 	q.storageKey()
+	q.refreshAuth()
 	return q, nil
 }
 func atomicWrite(file string, data []byte) error {

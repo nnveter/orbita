@@ -31,7 +31,7 @@ func (q *queue) davOwner(r *http.Request, admin string) (string, bool) {
 	if !ok || pass == "" || len(pass) > 256 {
 		return "", false
 	}
-	if subtle.ConstantTimeCompare([]byte(pass), []byte(admin)) == 1 {
+	if q.admits(pass, admin) {
 		return "", true
 	}
 	for _, k := range q.S3Keys {

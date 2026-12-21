@@ -27,6 +27,7 @@ function renderSettings() {
   // The form is not rebuilt under the administrator's hands.
   if (settingsDirty && $('clusterForm')) return;
   const s = data.Settings || {};
+  const sec = s.Security || {};
   const md = data.MainDisk;
   const scrub = s.ScrubMinutes || 0;
   const section = (id, title, intro, rows) =>
@@ -114,6 +115,25 @@ ${section(
   'Безопасность',
   'Файлы и код в хранилище зашифрованы всегда, у каждого куска свой ключ.',
   setRow(
+    'Вход с кодом подтверждения',
+    sec.TwoFactor
+      ? `Включён ${new Date(sec.Since * 1000).toLocaleDateString('ru-RU')}. Резервных кодов осталось: ${sec.RecoveryLeft}.`
+      : 'Кроме ключа администратора вход требует шестизначный код из приложения-аутентификатора. Ключ без кода перестаёт действовать в панели, API, WebDAV и командной строке.',
+    sec.TwoFactor
+      ? `<span class="btnRow"><span class="badgeState ok">включён</span><button type="button" data-tfa-codes>Новые резервные коды</button><button type="button" class="danger" data-tfa-off>Отключить</button></span>`
+      : `<span class="btnRow"><span class="badgeState warn">выключен</span><button type="button" class="primary" data-tfa-on>${icon('key', 16)}Включить</button></span>`,
+  ) +
+    `<div class="setRow tokRow"><div class="setText"><label>Токены доступа</label><small>Для командной строки, скриптов, Prometheus и WebDAV, когда включён вход с кодом. Токен действует как ключ администратора, но не управляет безопасностью.</small></div><div class="setControl"><button type="button" data-tok-new>${icon('plus', 16)}Создать токен</button></div>${
+      sec.Tokens?.length
+        ? `<ul class="tokList">${sec.Tokens.map((t) => `<li>${icon('key', 16)}<b>${esc(t.Name)}</b><span class="muted">создан ${new Date(t.Created * 1000).toLocaleDateString('ru-RU')}</span><button type="button" class="ghost danger" data-tok-del="${esc(t.ID)}" data-name="${esc(t.Name)}">Отозвать</button></li>`).join('')}</ul>`
+        : ''
+    }</div>` +
+    setRow(
+      'Сеансы панели',
+      'Сеанс после входа с кодом действует 12 часов. Выход на всех устройствах завершает остальные сеансы.',
+      `<button type="button" data-logout-all>${icon('exit', 16)}Выйти на всех устройствах</button>`,
+    ) +
+    setRow(
     'Только зашифрованные диски',
     'Код задач, сборки и проекты выполняются только на устройствах с BitLocker, FileVault или LUKS: пока код работает, он лежит на диске устройства в открытом виде.',
     toggle('csCrypt', data.RequireDiskCrypt, 'Только зашифрованные диски'),
@@ -226,6 +246,97 @@ document.addEventListener('click', async (e) => {
     fail(err);
   }
 });
+// useSession switches the panel to a new session token.
+function useSession(token) {
+  if (!token) return;
+  key = token;
+  sessionStorage.setItem('admin', key);
+}
+const recoveryList = (codes) =>
+  `<p class="hint">Каждый код подходит для входа один раз, если телефон недоступен. Сохраните их в надёжном месте: повторно они не показываются.</p><pre id="tfaCodes" class="secret codes">${esc(codes.join('\n'))}</pre><div class="actions"><button type="button" data-copy="tfaCodes">${icon('copy', 16)}Скопировать</button><button type="button" class="primary" data-close-modal>Готово</button></div>`;
+const codeInput = (id, label = 'Код из приложения') =>
+  `<label>${label}<input id="${id}" class="otp" inputmode="numeric" autocomplete="one-time-code" maxlength="11" required placeholder="000000" spellcheck="false"></label>`;
+
+async function tfaSetup() {
+  const s = await api('auth/setup');
+  formModal(
+    'Вход с кодом подтверждения',
+    `<form class="grid tfa"><div class="tfaPair"><div class="qr" role="img" aria-label="QR-код для приложения-аутентификатора">${s.QR}</div>
+<ol class="tfaSteps"><li><b>Отсканируйте QR-код</b><span>в приложении-аутентификаторе: Google Authenticator, Яндекс Ключ, Microsoft Authenticator, Aegis и других.</span></li>
+<li><b>Или введите ключ вручную</b><span class="keyline"><pre id="tfaSecret" class="secret">${esc(s.Secret)}</pre><button type="button" class="ghost icon" data-copy="tfaSecret" title="Скопировать ключ" aria-label="Скопировать ключ">${icon('copy', 16)}</button></span></li>
+<li><b>Подтвердите кодом</b>${codeInput('tfaCode', '<span class="sr">Код из приложения</span>')}</li></ol></div>
+<p class="hint">После включения ключ администратора без кода не принимается. Для скриптов и командной строки создайте токены доступа.</p>
+<div class="actions"><button type="button" class="ghost" data-close-modal>Отмена</button><button class="primary">Включить</button></div></form>`,
+    async () => {
+      const out = await api('auth/enable', { Code: $('tfaCode').value });
+      useSession(out.Token);
+      modal('Резервные коды', recoveryList(out.Recovery));
+      toast('Вход с кодом включён');
+    },
+  );
+  $('tfaCode').focus();
+}
+
+const securityActions = {
+  tfaOn: tfaSetup,
+  tfaOff: () =>
+    formModal(
+      'Отключить вход с кодом?',
+      `<form class="grid"><p>Ключ администратора снова будет действовать без кода. Токены доступа сохранятся.</p>${codeInput('tfaOffCode', 'Код из приложения или резервный код')}<div class="actions"><button type="button" class="ghost" data-close-modal>Отмена</button><button class="danger">Отключить</button></div></form>`,
+      async () => {
+        await api('auth/disable', { Code: $('tfaOffCode').value });
+        closeLayer($('modal'));
+        toast('Вход с кодом отключён');
+      },
+    ),
+  tfaCodes: () =>
+    formModal(
+      'Новые резервные коды',
+      `<form class="grid"><p>Прежние резервные коды перестанут действовать.</p>${codeInput('tfaNewCode')}<div class="actions"><button type="button" class="ghost" data-close-modal>Отмена</button><button class="primary">Выпустить</button></div></form>`,
+      async () => {
+        const out = await api('auth/recovery', { Code: $('tfaNewCode').value });
+        modal('Резервные коды', recoveryList(out.Recovery));
+      },
+    ),
+  tokNew: () =>
+    formModal(
+      'Токен доступа',
+      `<form class="grid"><label>Название<input id="tokName" maxlength="64" required placeholder="Например: резервное копирование"></label><div class="actions"><button class="primary">Создать</button></div></form>`,
+      async () => {
+        const t = await api('auth/token-create', { Name: $('tokName').value.trim() });
+        modal(
+          'Токен создан',
+          `<p class="hint">Сохраните токен: он показывается один раз. Указывайте его вместо ключа администратора.</p><div class="keyline"><pre id="tokValue" class="secret">${esc(t.Token)}</pre><button type="button" class="ghost icon" data-copy="tokValue" title="Скопировать токен" aria-label="Скопировать токен">${icon('copy', 16)}</button></div>
+<h3>Командная строка</h3><pre class="secret">${esc(`CLUSTER_ADMIN_TOKEN=${t.Token} cluster storage ls -server ${location.origin}`)}</pre>
+<div class="actions"><button type="button" class="primary" data-close-modal>Готово</button></div>`,
+        );
+      },
+    ),
+  async tokDel(b) {
+    if (!(await ask(`Отозвать токен «${b.dataset.name}»?`, 'Программы, использующие этот токен, потеряют доступ.', 'Отозвать'))) return;
+    await api('auth/token-delete', { ID: b.dataset.tokDel });
+    toast('Токен отозван');
+  },
+  async logoutAll() {
+    if (!(await ask('Выйти на всех устройствах?', 'Сеансы панели в других браузерах завершатся. Токены доступа продолжат действовать.', 'Выйти'))) return;
+    const out = await api('auth/logout-all');
+    useSession(out.Token);
+    toast('Остальные сеансы завершены');
+  },
+};
+document.addEventListener('click', async (e) => {
+  if (e.target.closest('#modal [data-close-modal]')) return closeLayer($('modal'));
+  const b = e.target.closest('[data-tfa-on],[data-tfa-off],[data-tfa-codes],[data-tok-new],[data-tok-del],[data-logout-all]');
+  if (!b) return;
+  e.preventDefault();
+  const name = Object.keys(b.dataset).find((k) => securityActions[k]);
+  try {
+    await securityActions[name](b);
+  } catch (err) {
+    fail(err);
+  }
+});
+
 // markSetNav marks the section in view in the list on the left.
 function markSetNav() {
   if (view !== 'settings') return;

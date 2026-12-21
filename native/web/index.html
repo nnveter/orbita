@@ -22,12 +22,19 @@
       <form id="auth">
         <div class="mark" aria-hidden="true"><i></i></div>
         <h1>Орбита</h1>
-        <p>Введите ключ доступа. Ключ администратора указан в файле <code>main.env</code> после знака «=».</p>
+        <p id="loginLead">Введите ключ доступа. Ключ администратора указан в файле <code>main.env</code> после знака «=».</p>
         <label class="field">
           <span class="sr">Ключ администратора</span>
           <input type="password" id="token" autocomplete="current-password" required placeholder="Ключ администратора" spellcheck="false" />
           <button class="ghost icon" id="reveal" type="button" aria-label="Показать ключ" data-icon="eye"></button>
         </label>
+        <div id="codeStep" class="codeStep" hidden>
+          <label class="field">
+            <span class="sr">Код подтверждения</span>
+            <input id="otp" class="otp" inputmode="numeric" autocomplete="one-time-code" maxlength="11" placeholder="Код из приложения" spellcheck="false" />
+          </label>
+          <p class="codeHint">Или резервный код. <button type="button" class="link" id="backToKey">Другой ключ</button></p>
+        </div>
         <small id="problem" role="alert"></small>
         <button class="primary wide" id="enter">Войти</button>
         <span class="host muted"></span>
