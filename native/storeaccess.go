@@ -116,9 +116,11 @@ func (c *cryptReader) Close() error { return c.r.Close() }
 // decryptor decrypts a chunk read from offset. Called without the lock.
 func (q *queue) decryptor(digest string, rd io.ReadCloser, offset int64) io.ReadCloser {
 	q.Lock()
-	key := q.storageKey()
-	iv, _ := hex.DecodeString(q.Blobs[digest].IV)
+	key, iv := q.blobCipher(digest)
 	q.Unlock()
+	if key == nil {
+		return rd
+	}
 	return &cryptReader{rd, ctrAt(key, iv, offset)}
 }
 

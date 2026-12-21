@@ -376,4 +376,22 @@ func TestImportFromURL(t *testing.T) {
 	if f.Size != int64(len("line of data\n")*1000) {
 		t.Fatal("imported size", f.Size)
 	}
+	// The device wrote ciphertext with keys Main issued per chunk.
+	e.q.Lock()
+	for _, c := range f.Chunks {
+		if b := e.q.Blobs[c]; !b.PerChunk || !f.Encrypted {
+			e.q.Unlock()
+			t.Fatal("an imported chunk is not encrypted with its own key", b)
+		}
+	}
+	e.q.Unlock()
+	if raw, _ := os.ReadFile(filepath.Join(e.dirs["a"], f.Chunks[0])); bytes.Contains(raw, []byte("line of data")) {
+		t.Fatal("an imported chunk is kept in the clear")
+	}
+	rd := e.q.openFile(f)
+	got, _ := io.ReadAll(rd)
+	rd.Close()
+	if string(got) != strings.Repeat("line of data\n", 1000) {
+		t.Fatal("imported content")
+	}
 }

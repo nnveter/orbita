@@ -372,6 +372,8 @@ func (q *queue) api(admin, worker string) http.Handler {
 				q.hostingAgent(w, r, "storage-output", worker)
 			} else if r.URL.Path == "/storage/imported" {
 				q.hostingAgent(w, r, "storage-imported", worker)
+			} else if r.URL.Path == "/storage/chunk-key" {
+				q.hostingAgent(w, r, "storage-chunk-key", worker)
 			} else {
 				q.storageAPI(w, r, admin)
 			}

@@ -178,7 +178,7 @@ function filesSection() {
   const fileRow = (f) => {
     const [state, title] = copiesText(f);
     const name = searching || trash ? f.Name : baseName(f.Name);
-    const tags = `${f.Encrypted ? '<small class="chipTag">зашифрован</small>' : ''}${f.Version ? `<small class="muted">версий ${f.Version + 1}</small>` : ''}${role === 'admin' && f.OwnerName ? `<span class="ownerTag">${esc(f.OwnerName)}</span>` : ''}`;
+    const tags = `${f.Encrypted ? '' : '<small class="chipTag" title="Файл загружен до включения постоянного шифрования; Main перешифрует его в фоне">шифруется</small>'}${f.Version ? `<small class="muted">версий ${f.Version + 1}</small>` : ''}${role === 'admin' && f.OwnerName ? `<span class="ownerTag">${esc(f.OwnerName)}</span>` : ''}`;
     return grid
       ? `<div class="tile" data-fopen="${f.ID}" draggable="${!trash}" data-fdrag="${f.ID}">${check(f.ID)}${icon(fileIcon(f.Name), 28)}<b title="${esc(f.Name)}">${esc(name)}</b><small>${size(f.Size)}</small></div>`
       : `<tr data-fopen="${f.ID}" draggable="${!trash}" data-fdrag="${f.ID}"><td>${check(f.ID)}</td><td><span class="fname">${icon(fileIcon(f.Name), 18)}<b title="${esc(f.Name)}">${esc(name)}</b>${tags}</span></td><td>${size(f.Size)}</td><td class="muted">${trash ? 'удалён ' + ago(f.Deleted) : ago(f.Created)}</td><td title="${title}">${trash ? '' : state}</td><td><div class="ops">${
@@ -283,7 +283,7 @@ async function runUpload(u) {
     for (let attempt = 0; ; attempt++) {
       const offset = (await api('storage/session-state', { Name: u.session })).Committed;
       try {
-        await sendFrom(u, offset, o.encrypt);
+        await sendFrom(u, offset);
         u.state = 'done';
         return;
       } catch (e) {
@@ -300,12 +300,11 @@ async function runUpload(u) {
     }
   }
 }
-function sendFrom(u, offset, encrypt) {
+function sendFrom(u, offset) {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     u.xhr = xhr;
     const params = new URLSearchParams({ session: u.session, offset });
-    if (encrypt) params.set('encrypt', '1');
     xhr.open('POST', '/storage/upload?' + params);
     xhr.setRequestHeader('Authorization', 'Bearer ' + key);
     const started = Date.now();
@@ -356,7 +355,7 @@ function renderUploads() {
       return `<div class="uitem ${u.state}"><span title="${esc(u.path)}">${esc(u.path)}</span><small>${status}</small>${op}</div>`;
     })
     .join('')}</div>
-<footer><label class="check"><input type="checkbox" data-uenc ${opts.encrypt ? 'checked' : ''}>Шифровать новые загрузки</label><label>Копий <input type="number" min="0" max="${data.Storage?.MaxCopies || 10}" value="${opts.copies || ''}" placeholder="как у папки" data-ucopies></label></footer>`;
+<footer><span>Файлы шифруются, у каждого куска свой ключ</span><label>Копий <input type="number" min="0" max="${data.Storage?.MaxCopies || 10}" value="${opts.copies || ''}" placeholder="как у папки" data-ucopies></label></footer>`;
 }
 
 function uploadBase() {
@@ -583,7 +582,7 @@ async function openFile(id, keep = false) {
   const chunks = d.Chunks || [];
   const copy = (c) => `<span class="copy${c.Online ? '' : ' off'}" title="${esc(c.Machine)}${c.Online ? '' : ', не в сети'}">${esc(c.Device)}</span>`;
   const shown = prev?.allChunks ? chunks : chunks.slice(0, 20);
-  const html = `<div class="sheetHead"><span>${esc(f.Name)}</span><span>${size(f.Size)}</span><span>${count(f.Chunks, 'кусок', 'куска', 'кусков')}</span><span title="${hint}">копий ${state}</span>${f.Encrypted ? '<span class="chipTag">зашифрован</span>' : ''}</div>
+  const html = `<div class="sheetHead"><span>${esc(f.Name)}</span><span>${size(f.Size)}</span><span>${count(f.Chunks, 'кусок', 'куска', 'кусков')}</span><span title="${hint}">копий ${state}</span>${f.Encrypted ? '<span class="chipTag" title="У каждого куска свой ключ; задача получает ключ только своего куска">зашифрован</span>' : '<span class="chipTag">шифруется</span>'}</div>
 <div id="fpView" class="fpview">${preview}</div>
 ${d.Writable ? `<form id="fileForm" class="cols addline"><label>Копий на разных компьютерах<input id="ffCopies" type="number" min="1" max="${d.MaxCopies}" value="${f.Replicas}"></label><button class="primary">Сохранить</button></form>` : ''}
 ${
@@ -807,10 +806,9 @@ document.addEventListener('click', async (e) => {
   }
 });
 document.addEventListener('change', (e) => {
-  if (e.target.matches('[data-uenc],[data-ucopies]')) {
+  if (e.target.matches('[data-ucopies]')) {
     const o = uploadOpts();
-    if (e.target.matches('[data-uenc]')) o.encrypt = e.target.checked;
-    else o.copies = +e.target.value || 0;
+    o.copies = +e.target.value || 0;
     localStorage.setItem('fs-upload', JSON.stringify(o));
   }
 });

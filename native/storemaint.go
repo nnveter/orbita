@@ -8,6 +8,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/cipher"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
@@ -236,18 +237,23 @@ func fetchInto(ctx context.Context, j Job, base, key string, node Node, out io.W
 	}
 	chunk := chunkSize(resp.ContentLength, 0)
 	type part struct {
-		Digest string
-		Size   int64
+		Digest, IV string
+		Size       int64
 	}
 	var parts []part
 	br := bufio.NewReaderSize(resp.Body, 1<<20)
 	for {
+		// Each chunk is encrypted with a key Main issues for it alone.
+		ck, civ, err := fetchChunkKey(ctx, base, key, node, j)
+		if err != nil {
+			return err
+		}
 		tmp, err := os.CreateTemp(blobDir, ".put-*")
 		if err != nil {
 			return err
 		}
 		h := sha256.New()
-		w := io.MultiWriter(tmp, h)
+		w := cipher.StreamWriter{S: ctrAt(ck, civ, 0), W: io.MultiWriter(tmp, h)}
 		n, err := io.CopyN(w, br, chunk)
 		if err == nil {
 			// Finish the line so no line is split between chunks.
@@ -278,7 +284,7 @@ func fetchInto(ctx context.Context, j Job, base, key string, node Node, out io.W
 		if err := os.Rename(tmp.Name(), filepath.Join(blobDir, d)); err != nil {
 			return err
 		}
-		parts = append(parts, part{d, n})
+		parts = append(parts, part{d, hex.EncodeToString(civ), n})
 		fmt.Fprintf(out, "кусок %d: %.1f МиБ\n", len(parts), float64(n)/(1<<20))
 		if len(parts) > maxParts {
 			return errors.New("файл делится более чем на 512 кусков")
@@ -310,8 +316,8 @@ func fetchInto(ctx context.Context, j Job, base, key string, node Node, out io.W
 // receiveImported records the chunks a device fetched for a task.
 func (q *queue) receiveImported(w http.ResponseWriter, r *http.Request, key string) {
 	var parts []struct {
-		Digest string
-		Size   int64
+		Digest, IV string
+		Size       int64
 	}
 	if json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&parts) != nil || len(parts) == 0 || len(parts) > maxParts {
 		http.Error(w, "Некорректный список кусков", 400)
@@ -326,9 +332,13 @@ func (q *queue) receiveImported(w http.ResponseWriter, r *http.Request, key stri
 		http.Error(w, "Нет такой задачи", http.StatusForbidden)
 		return
 	}
-	f := StoredFile{ID: rand.Text(), Name: j.Root, Owner: j.Owner, Replicas: max(1, j.Index), Created: time.Now().Unix()}
+	f := StoredFile{ID: rand.Text(), Name: j.Root, Owner: j.Owner, Replicas: max(1, j.Index), Created: time.Now().Unix(), Encrypted: true}
 	var total int64
 	for _, x := range parts {
+		if v, ok := issuedIVs.Load(x.IV); x.IV != "" && (!ok || v != j.ID) {
+			http.Error(w, "Ключ куска выдан не для этой задачи", 400)
+			return
+		}
 		if !blobName.MatchString(x.Digest) || x.Size <= 0 {
 			http.Error(w, "Некорректный кусок", 400)
 			return
@@ -353,6 +363,11 @@ func (q *queue) receiveImported(w http.ResponseWriter, r *http.Request, key stri
 			b.Holders = append(slices.Clone(b.Holders), p.Name)
 		}
 		b.Freed = false
+		if x.IV != "" {
+			b.IV, b.PerChunk = x.IV, true
+		} else {
+			f.Encrypted = false // an older agent: re-encrypted later
+		}
 		db.Blobs[x.Digest] = b
 		f.Chunks = append(f.Chunks, x.Digest)
 		f.Sizes = append(f.Sizes, x.Size)

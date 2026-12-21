@@ -54,10 +54,10 @@ func TestOutputFiles(t *testing.T) {
 	// The content is read back from storage.
 	for _, o := range j.Outputs {
 		if o.Name == "square.txt" && o.Part == 2 {
-			rd, _, err := q.openBlob(q.storedFile(o.File).Chunks[0], "", 0, 0)
-			if err != nil {
-				t.Fatal(err)
-			}
+			q.Lock()
+			f := *q.storedFile(o.File)
+			q.Unlock()
+			rd := q.openFile(f) // decrypts: chunks are encrypted
 			buf := make([]byte, 16)
 			n, _ := rd.Read(buf)
 			rd.Close()

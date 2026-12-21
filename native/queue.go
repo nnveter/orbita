@@ -99,6 +99,9 @@ type Task struct {
 	// BlobKey and BlobIV decrypt the chunk of a part of an encrypted file.
 	BlobKey string `json:",omitempty"`
 	BlobIV  string `json:",omitempty"`
+	// BlobRelay: read the chunk through Main, which decrypts it (chunks of
+	// the older scheme, until they are re-encrypted).
+	BlobRelay bool `json:",omitempty"`
 	// MeshToken and MeshParts let parts of a group talk through Main.
 	MeshToken string `json:",omitempty"`
 	MeshParts int    `json:",omitempty"`

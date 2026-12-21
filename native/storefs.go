@@ -495,9 +495,10 @@ func (r *fileReader) Close() error {
 // openChunk reads part of chunk i of a file, decrypting it if needed.
 func (q *queue) openChunk(f StoredFile, i int, offset, length int64) (io.ReadCloser, int64, error) {
 	rd, n, err := q.openBlob(f.Chunks[i], "", offset, length)
-	if err != nil || !f.Encrypted {
+	if err != nil {
 		return rd, n, err
 	}
+	// Whether a chunk is encrypted is its own: older files may mix.
 	return q.decryptor(f.Chunks[i], rd, offset), n, nil
 }
 

@@ -211,7 +211,7 @@ func openInput(ctx context.Context, base, key string, n Node, j Job) (io.ReadClo
 	if j.Blob != "" {
 		// A chunk kept here is read from disk; otherwise Main relays it from
 		// a device that keeps it.
-		if f, ok := openLocalBlob(j.Blob); ok {
+		if f, ok := openLocalBlob(j.Blob); ok && !j.BlobRelay {
 			return agentDecryptor(j, f), nil
 		}
 		b, err := json.Marshal(Poll{Node: n})

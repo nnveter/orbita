@@ -1790,6 +1790,8 @@ func (q *queue) hostingAgent(w http.ResponseWriter, r *http.Request, path, worke
 		q.receiveOutput(w, r, h)
 	case "storage-imported":
 		q.receiveImported(w, r, h)
+	case "storage-chunk-key":
+		q.issueChunkKey(w, r, h)
 	case "buildlog":
 		q.receiveBuildLog(w, r, h)
 	case "artifact":

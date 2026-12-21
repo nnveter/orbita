@@ -730,9 +730,7 @@ func (q *queue) s3Object(w http.ResponseWriter, r *http.Request, s s3Req, now ti
 		}
 		w.Header().Set("ETag", s3ETag(f))
 		w.Header().Set("Accept-Ranges", "bytes")
-		if f.Encrypted {
-			w.Header().Set("X-Amz-Server-Side-Encryption", "AES256")
-		}
+		w.Header().Set("X-Amz-Server-Side-Encryption", "AES256")
 		rd := q.openFile(f)
 		defer rd.Close()
 		http.ServeContent(w, r, "", time.Unix(f.Created, 0), rd)
@@ -907,9 +905,7 @@ func (q *queue) s3Put(w http.ResponseWriter, r *http.Request, s s3Req, now time.
 	}
 	q.kickStorage()
 	w.Header().Set("ETag", `"`+etag+`"`)
-	if out.Encrypted {
-		w.Header().Set("X-Amz-Server-Side-Encryption", "AES256")
-	}
+	w.Header().Set("X-Amz-Server-Side-Encryption", "AES256")
 	return nil
 }
 

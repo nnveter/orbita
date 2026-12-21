@@ -3,7 +3,6 @@ package main
 import (
 	"crypto/rand"
 	_ "embed"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"math"
@@ -94,7 +93,6 @@ func (q *queue) submitGroup(a request, now time.Time) (Job, error) {
 	}
 	inputs := a.Batch
 	var chunks []string
-	var encrypted []bool
 	if t.Dataset != "" {
 		// One part per chunk of a stored file; a part reads its chunk.
 		files, err := q.datasetFiles(t.Dataset, t.Owner)
@@ -107,7 +105,6 @@ func (q *queue) submitGroup(a request, now time.Time) (Job, error) {
 		for _, f := range files {
 			for _, c := range f.Chunks {
 				chunks = append(chunks, c)
-				encrypted = append(encrypted, f.Encrypted)
 			}
 		}
 		if len(chunks) == 0 {
@@ -187,10 +184,7 @@ func (q *queue) submitGroup(a request, now time.Time) (Job, error) {
 		a.assignInput(&part, i, input)
 		if chunks != nil {
 			part.Input, part.Stream, part.Blob = "", nil, chunks[i]
-			part.BlobKey, part.BlobIV = "", ""
-			if encrypted[i] {
-				part.BlobKey, part.BlobIV = hex.EncodeToString(q.storageKey()), q.Blobs[chunks[i]].IV
-			}
+			q.partCipher(&part, chunks[i]) // the key of this chunk only
 		}
 		if part.Stream != nil {
 			db.Jobs[len(q.Jobs)].InputBytes += part.Stream.Bytes

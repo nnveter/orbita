@@ -21,6 +21,16 @@ func storageNode(name string) Node {
 	return Node{Resources: Resources{4, 4096}, Name: name, OS: "linux", Session: name + "-storage-session", Storage: true, ReadsBlobs: true, DiskMiB: 20000, FreeDiskMiB: 20000}
 }
 
+// plainChunk decrypts a chunk as kept on a device.
+func plainChunk(q *queue, digest string, raw []byte) []byte {
+	q.Lock()
+	key, iv := q.blobCipher(digest)
+	q.Unlock()
+	out := make([]byte, len(raw))
+	ctrAt(key, iv, 0).XORKeyStream(out, raw)
+	return out
+}
+
 func waitStores(t *testing.T, q *queue, names ...string) {
 	waitFor(t, "storage connections", func() bool {
 		q.Lock()
@@ -82,9 +92,12 @@ func TestDistributedStorage(t *testing.T) {
 		if h := blobs[c].Holders; len(h) != 2 || !slices.Contains(h, "a") || !slices.Contains(h, "b") {
 			t.Fatal("every chunk has two copies on devices", h)
 		}
-		data, err := os.ReadFile(filepath.Join(dirA, c))
-		if err != nil || !bytes.HasSuffix(data, []byte("\n")) {
-			t.Fatal("a chunk ends at a line break", err)
+		raw, err := os.ReadFile(filepath.Join(dirA, c))
+		if err != nil || bytes.Contains(raw, []byte("GET /")) {
+			t.Fatal("a device keeps only ciphertext", err)
+		}
+		if data := plainChunk(q, c, raw); !bytes.HasSuffix(data, []byte("\n")) {
+			t.Fatal("a chunk ends at a line break")
 		}
 	}
 	if entries, _ := os.ReadDir(q.file + ".blobs"); len(entries) != 0 {
@@ -196,7 +209,7 @@ func TestStorageMovesOffMain(t *testing.T) {
 	if _, err := os.Stat(q.mainBlob(digest)); err == nil {
 		t.Fatal("the chunk stays on Main")
 	}
-	if data, err := os.ReadFile(filepath.Join(dir, digest)); err != nil || string(data) != "one\ntwo\n" {
+	if data, err := os.ReadFile(filepath.Join(dir, digest)); err != nil || string(plainChunk(q, digest, data)) != "one\ntwo\n" {
 		t.Fatal("the chunk did not reach the device", err)
 	}
 	// Code of a task follows the same way and is read back from the device.

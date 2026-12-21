@@ -57,8 +57,11 @@ type Blob struct {
 	Size    int64
 	Holders []string `json:",omitempty"`
 	Created int64
-	// IV of an encrypted chunk (AES-256-CTR with the storage key).
-	IV string `json:",omitempty"`
+	// IV of an encrypted chunk (AES-256-CTR). PerChunk: the key is derived
+	// from the storage key and this IV (chunkKey); otherwise the chunk is of
+	// the older scheme, encrypted with the storage key itself.
+	IV       string `json:",omitempty"`
+	PerChunk bool   `json:",omitempty"`
 	// Freed marks chunks of a deleted file: they go without the grace
 	// period that protects chunks of uploads in progress.
 	Freed bool `json:",omitempty"`
@@ -399,10 +402,9 @@ func (q *queue) uploadWith(ctx context.Context, body io.Reader, f StoredFile, ch
 	if q.uploading == nil {
 		q.uploading = map[string]int{}
 	}
-	var key []byte
-	if f.Encrypted {
-		key = q.storageKey()
-	}
+	// Every chunk is encrypted with a key of its own (storecrypt.go).
+	key := q.storageKey()
+	f.Encrypted = true
 	q.Unlock()
 	var mine []string
 	defer func() {
@@ -426,11 +428,9 @@ func (q *queue) uploadWith(ctx context.Context, body io.Reader, f StoredFile, ch
 		var size int64
 		var iv []byte
 		var enc cipher.Stream
-		if key != nil {
-			iv = make([]byte, 16)
-			rand.Read(iv)
-			enc = ctrAt(key, iv, 0)
-		}
+		iv = make([]byte, 16)
+		rand.Read(iv)
+		enc = ctrAt(chunkKey(key, iv), iv, 0)
 		put := func(b []byte) {
 			if enc != nil {
 				c := make([]byte, len(b))
@@ -523,7 +523,7 @@ func (q *queue) uploadWith(ctx context.Context, body io.Reader, f StoredFile, ch
 			b = Blob{Size: size, Created: time.Now().Unix()}
 		}
 		if iv != nil {
-			b.IV = hex.EncodeToString(iv)
+			b.IV, b.PerChunk = hex.EncodeToString(iv), true
 		}
 		for _, n := range holders {
 			if !slices.Contains(b.Holders, n) {
@@ -972,6 +972,7 @@ func (q *queue) serveBlob(w http.ResponseWriter, r *http.Request, p Poll, key st
 			digest = j.Blob
 		}
 	}
+	plain := digest != "" && q.relayPlain(digest)
 	q.Unlock()
 	if digest == "" {
 		http.Error(w, "Нет активного задания", http.StatusForbidden)
@@ -981,6 +982,10 @@ func (q *queue) serveBlob(w http.ResponseWriter, r *http.Request, p Poll, key st
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusServiceUnavailable)
 		return
+	}
+	if plain {
+		// The task has no key for a chunk of the older scheme: Main decrypts.
+		rd = q.decryptor(digest, rd, 0)
 	}
 	defer rd.Close()
 	http.NewResponseController(w).SetWriteDeadline(time.Time{})
@@ -1525,6 +1530,7 @@ func (q *queue) storageLoop() {
 			}
 		}
 		q.repairStorage(time.Now())
+		q.resealSome(4) // chunks of older schemes get keys of their own
 	}
 }
 
