@@ -4,7 +4,9 @@ package main
 
 import (
 	"encoding/json"
+	"flag"
 	"fmt"
+	"log"
 	"net/http"
 	"net/url"
 	"strings"
@@ -105,8 +107,8 @@ func (q *queue) settingsView() map[string]any {
 		"Encrypted": q.StorageKey != "", "MaxCopies": maxCopies,
 		"DomainSetting": q.Settings.Domain, "EnvDomain": q.envDomain, "ChunkMiB": q.Settings.ChunkMiB, "Versions": q.maxVersions(),
 		"ScrubMinutes": q.scrubEvery(), "ScrubCopies": q.scrubCopies(), "SleepMinutes": int(q.sleepAfter().Minutes()), "HistoryDays": q.Settings.HistoryDays,
-		"SharedKey": q.sharedKey,
-		"Raw":       q.Settings,
+		"SharedKey": q.sharedKey, "AgentUpdates": !q.Settings.NoAgentUpdates,
+		"Raw": q.Settings,
 	}
 }
 
@@ -195,4 +197,47 @@ func (q *queue) roomFor(n int) error {
 		return bad(fmt.Sprintf("В очереди %d ожидающих задач и частей; допускается до %d. Дождитесь выполнения или отмените часть задач.", active, maxActive))
 	}
 	return nil
+}
+
+// settingsCLI changes settings of the cluster from the command line; the
+// installer uses it. Settings not given stay as they are.
+func settingsCLI(args []string) {
+	f := flag.NewFlagSet("settings", flag.ExitOnError)
+	base := f.String("server", env("CLUSTER_SERVER", "http://127.0.0.1:8080"), "Main origin")
+	name := f.String("name", "", "cluster name")
+	public := f.String("public-url", "", "public address of Main, e.g. https://cluster.example.com")
+	apps := f.String("apps", "", "domain for project addresses, e.g. apps.example.com")
+	done := f.Bool("setup-done", false, "mark the first-run wizard as done")
+	f.Parse(args)
+	key := token("ADMIN")
+	var view struct{ Raw Settings }
+	if err := call(*base, "action", key, request{Action: "cluster-settings"}, &view); err != nil {
+		log.Fatal(err)
+	}
+	s := view.Raw
+	if s.Copies == 0 {
+		s.Copies = defaultReplicas
+	}
+	if s.TrashDays == 0 {
+		s.TrashDays = int(trashKeep.Hours() / 24)
+	}
+	set := map[string]bool{}
+	f.Visit(func(fl *flag.Flag) { set[fl.Name] = true })
+	if set["name"] {
+		s.Name = *name
+	}
+	if set["public-url"] {
+		s.PublicURL = *public
+	}
+	if set["apps"] {
+		s.Domain = *apps
+	}
+	if set["setup-done"] {
+		s.SetupDone = *done
+	}
+	var out any
+	if err := call(*base, "action", key, request{Action: "cluster-settings", Settings: &s}, &out); err != nil {
+		log.Fatal(err)
+	}
+	fmt.Println("settings saved")
 }

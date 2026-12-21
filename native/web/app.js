@@ -537,7 +537,12 @@ const nodeState = (n) => (n.Paused ? 'paused' : n.Running ? 'busy' : 'idle');
 const nodeLabel = (n) =>
   n.Paused ? 'Пауза' : n.Running ? count(n.Tasks?.length || 0, 'задача', 'задачи', 'задач') : 'Свободно';
 // outdated tells an agent built before Main; it lacks newer abilities.
-const outdated = (n) => n.Version !== data.Version || (n.Level || 0) < (data.AgentLevel || 0);
+const outdated = (n) => {
+  const build = data.AgentBuilds?.[n.OS];
+  return n.Version !== data.Version || (n.Level || 0) < (data.AgentLevel || 0) || !!(n.Build && build && n.Build !== build);
+};
+// autoUpdates tells an outdated agent that will update itself.
+const autoUpdates = (n) => (n.Level || 0) >= 8 && !n.NoUpdate && data.Settings?.AgentUpdates !== false;
 const osName = (os) => ({ windows: 'Windows', linux: 'Linux', darwin: 'macOS' })[os] || os;
 function meters(n) {
   const tasks = n.Tasks || [];
@@ -669,7 +674,7 @@ function attentionItems() {
     add('warn', `На ${n.Name} недостаточно места на диске`, `Свободно ${gib(n.FreeDiskMiB)}. Задачи, требующие дискового пространства, на это устройство не направляются.`, `data-agent-settings="${esc(n.Name)}"`, 'Настройки');
   for (const n of data.Nodes.filter((n) => n.Paused))
     add('warn', `${n.Name} на паузе`, 'Новые задачи на это устройство не направляются.', `data-do="resume" data-name="${esc(n.Name)}"`, 'Возобновить');
-  for (const n of data.Nodes.filter(outdated))
+  for (const n of data.Nodes.filter((x) => outdated(x) && !autoUpdates(x)))
     add('info', `Агент ${n.Name} устарел`, `Агент собран раньше Main и не поддерживает часть возможностей, например хранение данных. Запустите установщик устройства заново: он загрузит актуальный агент.`, `data-node="${esc(n.Name)}"`, 'Подробнее');
   for (const k of data.Keys.filter((k) => !data.Nodes.some((n) => n.Name === k)))
     add('info', `${k} не в сети`, 'Ключ выпущен, однако устройство в настоящее время не подключено.', 'data-go="nodes"', 'Устройства');
@@ -824,7 +829,7 @@ function renderNodes() {
     <span>GPU <b>${esc(n.GPU) || 'нет'}</b>${n.GPU && !n.GPUFree ? ' занята' : ''}</span>
     <span>Профили <b>${esc((n.Profiles || []).join(', ')) || 'нет'}</b></span>
     <span>Собственный код <b>${n.Code ? 'разрешён' : 'запрещён'}</b></span>
-    <span>Агент <b>${esc(n.Version || 'до 1.3')}</b>${outdated(n) ? ' <span class="warnTag" title="Агент собран раньше Main: часть возможностей (хранилище, новые параметры запуска) недоступна">обновите</span>' : ''}</span>
+    <span>Агент <b>${esc(n.Version || 'до 1.3')}</b>${outdated(n) ? (autoUpdates(n) ? ' <span class="muted" title="Агент обновится сам, когда на нём не будет выполняющихся задач">обновится автоматически</span>' : ` <span class="warnTag" title="${esc(n.NoUpdate || 'Агент собран раньше Main и не умеет обновляться сам')}">обновите</span>`) : ''}</span>
     <span>Компьютер <b>${esc(machineText(n))}</b></span>
     <span title="Код и данные, которые устройство держит для выполнения, защищены шифрованием диска операционной системы">Шифрование диска <b class="${n.DiskCrypt === 'on' ? 'okText' : n.DiskCrypt === 'off' ? 'warnText' : ''}">${{ on: 'включено', off: 'выключено' }[n.DiskCrypt] || 'не определено'}</b></span>
     ${n.Labels?.length ? `<span>Метки <b>${esc(n.Labels.join(', '))}</b></span>` : ''}

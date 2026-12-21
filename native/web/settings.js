@@ -11,6 +11,7 @@ const setSections = [
   ['general', 'settings', 'Общие'],
   ['storage', 'storage', 'Хранилище'],
   ['tasks', 'tasks', 'Задачи'],
+  ['devices', 'devices', 'Устройства'],
   ['hosting', 'globe', 'Хостинг'],
   ['security', 'key', 'Безопасность'],
   ['system', 'devices', 'О системе'],
@@ -77,6 +78,17 @@ ${section(
     'Завершённые задачи вместе с результатами удаляются по истечении срока. Задачи с расписанием сохраняются.',
     options('csHistory', [[0, 'Хранить всегда'], [7, '7 дней'], [30, '30 дней'], [90, '90 дней'], [365, 'Год']], s.HistoryDays || 0),
     'csHistory',
+  ),
+)}
+${section(
+  'devices',
+  'Устройства',
+  '',
+  setRow(
+    'Автообновление агентов',
+    'Агент сам загружает новую версию с Main, когда на нём нет выполняющихся задач, и перезапускается. Агенты в Docker обновляются вместе с образом.',
+    toggle('csUpdates', s.AgentUpdates !== false, 'Автообновление агентов'),
+    'csUpdates',
   ),
 )}
 ${section(
@@ -149,6 +161,7 @@ async function saveSettings(extra = {}) {
         HistoryDays: +v('csHistory') || 0,
         Domain: v('csDomain').trim(),
         SleepMinutes: +v('csSleep') || 0,
+        NoAgentUpdates: !$('csUpdates').checked,
       }
     : {};
   const next = { Copies: data.Settings?.Copies || 2, TrashDays: data.Settings?.TrashDays || 7, ...raw, ...form, SetupDone: true, ...extra };

@@ -164,6 +164,8 @@ type Settings struct {
 	SleepMinutes int `json:",omitempty"`
 	// HistoryDays: finished tasks are deleted after them; 0 keeps them.
 	HistoryDays int `json:",omitempty"`
+	// NoAgentUpdates: agents do not update themselves.
+	NoAgentUpdates bool `json:",omitempty"`
 }
 
 func (q *queue) project(id string) *Project {

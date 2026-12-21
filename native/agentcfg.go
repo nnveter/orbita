@@ -47,6 +47,10 @@ type agent struct {
 	hoster                 *hoster
 	applied                AgentSettings
 	checked                time.Time
+	// Self-update (update.go): the agent Main serves, whether to follow it.
+	update       string
+	autoUpdate   bool
+	updateFailed time.Time
 }
 
 // refresh fetches settings from Main every few seconds and applies changes.
@@ -55,14 +59,15 @@ func (a *agent) refresh() {
 		return
 	}
 	a.checked = time.Now()
-	var s AgentSettings
+	var cfg agentConfig
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	if err := send(ctx, client, a.base, "config", a.key, Poll{Node: a.node}, &s); err != nil {
+	if err := send(ctx, client, a.base, "config", a.key, Poll{Node: a.node}, &cfg); err != nil {
 		return // older Main or no connection: keep current settings
 	}
-	if s.Rev != a.applied.Rev {
-		a.apply(s)
+	a.update = cfg.Update
+	if cfg.Rev != a.applied.Rev {
+		a.apply(cfg.AgentSettings)
 	}
 }
 

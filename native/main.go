@@ -137,6 +137,9 @@ func main() {
 	case "storage":
 		storageCLI(os.Args[2:])
 		return
+	case "settings":
+		settingsCLI(os.Args[2:])
+		return
 	case "worker", "submit", "status", "download":
 	default:
 		log.Fatal("unknown command")
@@ -161,7 +164,7 @@ func main() {
 	}
 	var name, target, profiles, profile, wasm, program, command, input, title string
 	var plan Plan
-	var gpu, allowCode, allowHosting, allowDocker, storage bool
+	var gpu, allowCode, allowHosting, allowDocker, storage, autoUpdate bool
 	var hostListen, hostPublic, hwid, labels string
 	var timeout, retries, priority int
 	var wait time.Duration
@@ -178,6 +181,7 @@ func main() {
 		f.BoolVar(&allowCode, "allow-code", false, "run programs uploaded by the administrator (trusted clusters only)")
 		f.BoolVar(&allowHosting, "allow-hosting", false, "run long-lived services (web apps, sites) assigned by Main")
 		f.BoolVar(&storage, "storage", true, "keep chunks of files from the cluster storage in the work folder")
+		f.BoolVar(&autoUpdate, "auto-update", true, "update this agent when Main has a newer one")
 		f.StringVar(&labels, "labels", "", "comma-separated labels of this device for task constraints, e.g. ssd,fast-net")
 		f.StringVar(&hwid, "hwid", "", "identity of the physical computer (default: detected); agents with the same one never keep the same data twice")
 		f.BoolVar(&allowDocker, "allow-docker", false, "build and run container projects with Docker (root-equivalent access)")
@@ -281,7 +285,15 @@ func main() {
 			}
 		}
 		a := &agent{base: u.String(), key: secret, node: n, programs: programs, wait: wait, launch: r, launchDisk: disk,
-			profilesFile: profiles, hostListen: hostListen, hostPublic: hostPublic}
+			profilesFile: profiles, hostListen: hostListen, hostPublic: hostPublic, autoUpdate: autoUpdate}
+		if d := ownDigest(); len(d) >= 12 {
+			a.node.Build = d[:12]
+		}
+		if err := canSelfUpdate(); err != nil {
+			a.node.NoUpdate = err.Error()
+		} else if !autoUpdate {
+			a.node.NoUpdate = "автообновление выключено флагом -auto-update=false"
+		}
 		if allowHosting {
 			if a.hoster, err = startHosting(u.String(), secret, n, hostListen, hostPublic); err != nil {
 				log.Fatal(err)

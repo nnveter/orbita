@@ -75,8 +75,10 @@ func run(a *agent) {
 			default:
 			}
 		}
-		// Settings changed in the panel apply here, between polls.
+		// Settings changed in the panel apply here, between polls; an idle
+		// agent also updates itself here when Main has a newer one.
 		a.refresh()
+		a.maybeUpdate(len(active) == 0 && len(results) == 0)
 		node, programs := a.node, a.programs
 		node.UsedCPU, node.UsedMiB = usage()
 		node.FreeDiskMiB, _ = freeDiskMiB(workRoot)

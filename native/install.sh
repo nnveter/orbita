@@ -27,7 +27,7 @@ IMAGE=local/cluster-node:1.3
 
 ARGS=("$@")
 DRY=0 YES=0 UNINSTALL=0 PURGE=0
-MODE="" DOMAIN="" APPS="" PORT="" PROXY="" EMAIL=""
+MODE="" DOMAIN="" APPS="" PORT="" PROXY="" EMAIL="" CLUSTER_NAME=""
 
 usage() {
 	cat <<'EOF'
@@ -41,6 +41,7 @@ usage() {
   --port N             локальный порт Main (по умолчанию первый свободный от 18080)
   --proxy caddy|nginx|none   как публиковать Main по HTTPS
   --email ADDR         адрес для Let's Encrypt (certbot)
+  --name NAME          название кластера в панели
   --uninstall          удалить то, что добавил установщик (данные остаются)
   --purge              вместе с --uninstall удалить и данные
 EOF
@@ -56,6 +57,7 @@ while [ $# -gt 0 ]; do
 	--port) PORT=${2:-}; shift ;;
 	--proxy) PROXY=${2:-}; shift ;;
 	--email) EMAIL=${2:-}; shift ;;
+	--name) CLUSTER_NAME=${2:-}; shift ;;
 	--uninstall) UNINSTALL=1 ;;
 	--purge) PURGE=1 ;;
 	-h | --help) usage; exit 0 ;;
@@ -355,6 +357,7 @@ if [ -n "$DOMAIN" ]; then
 	[ -n "$APPS" ] || APPS=$(recall APPS)
 	[ -n "$APPS" ] || APPS=$(prompt "Домен для проектов хостинга (например apps.example.com; пусто — не нужно)" "")
 	APPS=${APPS,,}
+	[ -n "$CLUSTER_NAME" ] || [ -n "$(recall MODE)" ] || CLUSTER_NAME=$(prompt "Название кластера (пусто — «Орбита»)" "")
 fi
 
 # How Main reaches the internet over HTTPS.
@@ -677,7 +680,46 @@ EOF
 		[ -n "$APPS" ] && warn "Для проектов на *.$APPS нужен сертификат на каждое имя; проще всего это делает Caddy (см. README)"
 	fi
 	;;
+none)
+	if [ -n "$DOMAIN" ]; then
+		title "5. HTTPS: настройте существующий прокси"
+		info "Направьте $DOMAIN${APPS:+ и *.$APPS} на http://127.0.0.1:$PORT (без буферизации ответов: панель получает обновления потоком)."
+		if [ "$WEB" = apache2 ] || [ "$WEB" = httpd ]; then
+			info "Для Apache (модули proxy, proxy_http, ssl):"
+			cat <<EOF
+    <VirtualHost *:443>
+        ServerName $DOMAIN
+        ProxyPreserveHost On
+        ProxyPass / http://127.0.0.1:$PORT/ flushpackets=on timeout=3600
+        ProxyPassReverse / http://127.0.0.1:$PORT/
+        # SSLEngine on и пути к сертификату, как у других сайтов этого сервера
+    </VirtualHost>
+EOF
+		elif [ -n "$TRAEFIK" ]; then
+			info "Прокси работает в контейнере $TRAEFIK: адрес 127.0.0.1 сервера ему недоступен."
+			info "Запустите установку с --port и опубликуйте Main на адресе моста Docker, либо подключите прокси к сети хоста."
+		fi
+	fi
+	;;
 esac
+
+# The address and the project domain go to the settings of the cluster, so
+# the panel, links and webhooks use them without further setup.
+if [ -n "$DOMAIN" ]; then
+	set_args=(-server "http://127.0.0.1:$PORT" -public-url "https://$DOMAIN")
+	[ -n "$APPS" ] && set_args+=(-apps "$APPS")
+	[ -n "$CLUSTER_NAME" ] && set_args+=(-name "$CLUSTER_NAME")
+	if [ "$DRY" = 1 ]; then
+		printf '    %s$ orbita settings %s%s\n' "$D" "${set_args[*]}" "$N"
+	else
+		adm=$(sed -n 's/^CLUSTER_ADMIN_TOKEN=//p' "$ETC/main.env")
+		if CLUSTER_ADMIN_TOKEN=$adm "$OPT/cluster" settings "${set_args[@]}" >>"$LOG" 2>&1; then
+			good "В настройках кластера записаны адрес https://$DOMAIN${APPS:+ и домен проектов $APPS}"
+		else
+			warn "Не удалось записать настройки кластера; задайте адрес в панели: «Настройки → Общие». Подробности в $LOG"
+		fi
+	fi
+fi
 
 # ---- 6. Firewall ----
 if [ "$PROXY" != none ] && [ -n "$DOMAIN" ]; then
@@ -733,7 +775,7 @@ After=orbita-main.service
 User=orbita
 EnvironmentFile=$ETC/agent.env
 Environment=ORBITA_WORK_DIR=$DATA/agent
-ExecStart=/usr/local/bin/orbita worker -server http://127.0.0.1:$PORT -name $name -cpu max -memory-mib max
+ExecStart=$DATA/agent/bin/orbita worker -server http://127.0.0.1:$PORT -name $name -cpu max -memory-mib max
 Restart=always
 RestartSec=5
 NoNewPrivileges=true
@@ -742,8 +784,10 @@ NoNewPrivileges=true
 WantedBy=multi-user.target
 EOF
 			created /etc/systemd/system/orbita-agent.service
-			run mkdir -p "$DATA/agent"
-			run chown orbita:orbita "$DATA/agent"
+			# The agent runs from a folder it owns, so it can update itself.
+			run mkdir -p "$DATA/agent/bin"
+			run install -m 755 "$BUNDLE/bin/cluster" "$DATA/agent/bin/orbita"
+			run chown -R orbita:orbita "$DATA/agent"
 			run systemctl daemon-reload
 			run systemctl enable --now orbita-agent
 		fi

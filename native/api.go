@@ -599,7 +599,7 @@ func (q *queue) api(admin, worker string) http.Handler {
 			}
 			switch path {
 			case "/config":
-				out := q.Agents[p.Name]
+				out := agentConfig{q.Agents[p.Name], q.updateFor(p.OS)}
 				q.Unlock()
 				writeReply(w, out, nil)
 				return
