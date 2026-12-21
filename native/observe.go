@@ -112,6 +112,9 @@ func (q *queue) metrics(w io.Writer) {
 	put("orbita_info", "Main version.", "gauge", fmt.Sprintf(`{version="%s"} 1`, version))
 	put("orbita_start_time_seconds", "Main start time.", "gauge", fmt.Sprintf(" %d", q.started.Unix()))
 	put("orbita_nodes_online", "Connected agents.", "gauge", fmt.Sprintf(" %d", len(q.nodes)))
+	put("orbita_storage_waiting_for_device", "Chunks waiting for another computer or bucket.", "gauge", fmt.Sprintf(" %d", len(q.repair.unplaced.pos)))
+	put("orbita_storage_unavailable", "Referenced chunks with no reachable copy.", "gauge", fmt.Sprintf(" %d", len(q.repair.unavailable)))
+	put("orbita_storage_queued", "Chunks in the current repair and cleanup queue.", "gauge", fmt.Sprintf(" %d", len(q.repair.queued)))
 	var cpu, cpuUsed, mem, memUsed, paused []string
 	names := []string{}
 	byName := map[string]presence{}

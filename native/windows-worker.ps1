@@ -27,6 +27,5 @@ if ($Examples) { $flags+=@('-profiles','examples/profiles.json') }
 if ($GPU) { $flags+='-gpu' }
 if ($AllowCode) { $flags+='-allow-code' }
 $binary='.\bin\cluster.exe'
-if (Test-Path -LiteralPath '.\bin\cluster-1.3.exe') { $binary='.\bin\cluster-1.3.exe' }
 & $binary @flags
 exit $LASTEXITCODE

@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"runtime/debug"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -89,7 +90,7 @@ func main() {
 		return
 	case "main":
 		addr := f.String("listen", "127.0.0.1:8080", "HTTP address behind TLS proxy")
-		state := f.String("state", "jobs.json", "queue file")
+		state := f.String("state", "jobs.json", "legacy import and local data path")
 		f.Parse(os.Args[2:])
 		admin, worker := token("ADMIN"), os.Getenv("CLUSTER_WORKER_TOKEN")
 		if worker != "" && len(worker) < 32 {
@@ -98,9 +99,18 @@ func main() {
 		if subtle.ConstantTimeCompare([]byte(admin), []byte(worker)) == 1 {
 			log.Fatal("tokens must differ")
 		}
-		q, err := openQueue(*state)
+		rate, err := strconv.ParseUint(env("ORBITA_REPAIR_MIBPS", "64"), 10, 32)
+		if err != nil {
+			log.Fatal("ORBITA_REPAIR_MIBPS must be a non-negative integer")
+		}
+		q, err := openQueueWithDatabase(*state, os.Getenv("ORBITA_DATABASE_URL"))
 		if err != nil {
 			log.Fatal(err)
+		}
+		q.repair.bytesPerSecond = int64(rate) << 20
+		if q.pg != nil {
+			log.Print("Main state: PostgreSQL")
+			go func() { log.Fatal(q.pg.watch(context.Background())) }()
 		}
 		q.envDomain = hostingDomain()
 		q.sharedKey = worker != ""

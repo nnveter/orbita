@@ -340,11 +340,7 @@ func (q *queue) reserved(session string) Resources {
 func (q *queue) reservedDisk(session string) int {
 	n := 0
 	if name := q.nodes[session].Name; name != "" {
-		for _, b := range q.Blobs {
-			if slices.Contains(b.Holders, name) {
-				n += int((b.Size + 1<<20 - 1) >> 20)
-			}
-		}
+		n += q.catalog.stored[name]
 	}
 	for _, j := range q.Jobs {
 		if l, ok := q.leases[j.ID]; ok && l.Owner == session && j.State == "pending" {

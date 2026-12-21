@@ -33,7 +33,8 @@ import (
 type scrubInfo struct {
 	Checked, Bad int
 	Last         int64
-	cursor       int
+	cursorName   string
+	cursor       uint64
 	// The current or last pass: copies to check, checked, damaged found.
 	Running            bool
 	Total, Done, Found int
@@ -62,66 +63,106 @@ func (q *queue) verifyOn(session, digest string) (bool, error) {
 // scrub checks up to limit copies, continuing where the last pass ended; a
 // damaged or missing copy is deleted and the repair pass restores it.
 func (q *queue) scrub(now time.Time, limit int) {
-	type check struct{ digest, name, session string }
+	// A cursor in the reverse index visits each reachable copy once,
+	// without sorting the catalogue or retaining a list of all checks.
 	q.Lock()
-	if q.scrubState.Running {
-		q.Unlock()
-		return // one pass at a time
-	}
-	digests := slices.Sorted(maps.Keys(q.Blobs))
-	start := q.scrubState.cursor
-	var todo []check
-	for k := 0; k < len(digests) && len(todo) < limit; k++ {
-		d := digests[(start+k)%len(digests)]
-		for _, h := range q.Blobs[d].Holders {
-			if strings.HasPrefix(h, s3HolderPrefix) {
-				todo = append(todo, check{d, h, ""})
-				continue
-			}
-			for session, p := range q.nodes {
-				if p.Name == h && p.Storage {
-					todo = append(todo, check{d, h, session})
-				}
-			}
-		}
-		q.scrubState.cursor = (start + k + 1) % max(1, len(digests))
-	}
 	st := &q.scrubState
-	st.Running, st.Total, st.Done, st.Found, st.Started, st.Finished, st.Full = true, len(todo), 0, 0, now.Unix(), 0, limit >= len(digests)
-	q.Unlock()
-	q.changedNow()
-	bad := 0
-	for i, c := range todo {
-		var ok bool
-		var err error
-		if c.session == "" {
-			ok, err = q.verifyS3(c.name, c.digest)
-		} else {
-			ok, err = q.verifyOn(c.session, c.digest)
-		}
-		if err == nil && !ok {
-			bad++
-			log.Printf("storage: copy of %s… on %s is damaged or missing; restoring", c.digest[:12], c.name)
-			q.deleteOn(c.name, c.digest)
-			q.dropHolder(c.digest, c.name)
-		}
-		q.Lock()
-		st.Done, st.Found = i+1, bad
+	if st.Running || limit <= 0 {
 		q.Unlock()
-		if i%20 == 19 {
-			q.changedNow()
+		return
+	}
+	var names []string
+	total := 0
+	through := map[string]uint64{}
+	for h, x := range q.catalog.holders {
+		if len(x.pos) > 0 && q.repair.devices[h].online {
+			names = append(names, h)
+			through[h] = x.last
+			total += len(x.pos)
+		}
+	}
+	slices.Sort(names)
+	start, _ := slices.BinarySearch(names, st.cursorName)
+	if start >= len(names) {
+		start = 0
+	}
+	cursor := st.cursor
+	if len(names) == 0 || names[start] != st.cursorName || limit >= total {
+		cursor = 0
+	}
+	st.Running, st.Total, st.Done, st.Found, st.Started, st.Finished, st.Full = true, min(limit, total), 0, 0, now.Unix(), 0, limit >= total
+	q.notify()
+	q.Unlock()
+	done, bad := 0, 0
+	for i := 0; i < len(names)+1 && len(names) > 0 && done < min(limit, total); i++ {
+		h := names[(start+i)%len(names)]
+		after, end := uint64(0), through[h]
+		if i == 0 {
+			after = cursor
+		}
+		if i == len(names) {
+			if cursor == 0 {
+				break
+			}
+			end = cursor
+		}
+		for done < min(limit, total) {
+			q.Lock()
+			ds, next := q.holderPageLocked(h, after, end, min(128, limit-done))
+			v := q.repair.devices[h]
+			q.Unlock()
+			if !v.online {
+				break
+			}
+			for _, d := range ds {
+				var ok bool
+				var err error
+				if v.session == "" {
+					ok, err = q.verifyS3(h, d)
+				} else {
+					ok, err = q.verifyOn(v.session, d)
+				}
+				if err == nil && !ok {
+					q.Lock()
+					pos := q.holderPositionLocked(h, d)
+					valid := pos > 0 && pos <= end && q.repair.devices[h].session == v.session && q.uploading[d] == 0
+					q.Unlock()
+					if valid {
+						bad++
+						log.Printf("storage: copy of %.12s on %s is damaged or missing", d, h)
+						q.deleteOn(h, d)
+						q.dropHolder(d, h)
+					}
+				}
+				done++
+				q.Lock()
+				st.Done, st.Found = done, bad
+				if done%20 == 0 {
+					q.notify()
+				}
+				q.Unlock()
+			}
+			q.Lock()
+			if next == 0 {
+				st.cursorName, st.cursor = names[(start+i+1)%len(names)], 0
+			} else {
+				st.cursorName, st.cursor = h, next
+			}
+			q.Unlock()
+			if next == 0 {
+				break
+			}
+			after = next
 		}
 	}
 	q.Lock()
-	st.Checked += len(todo)
+	st.Total = done
+	st.Checked += done
 	st.Bad += bad
 	st.Last = now.Unix()
 	st.Running, st.Finished = false, time.Now().Unix()
+	q.notify()
 	q.Unlock()
-	q.changedNow()
-	if bad > 0 {
-		q.kickStorage()
-	}
 }
 
 // verify answers VERIFY on the agent: the copy matches its name.
@@ -162,7 +203,7 @@ func (q *queue) setDrain(name string, on bool) (any, error) {
 
 // balanceJobs moves a few chunks from the fullest device to the emptiest
 // when their fill differs by more than a fifth. Called with q locked.
-func (q *queue) balanceJobs(refs map[string]blobNeed) (from string, digests []string) {
+func (q *queue) balanceJobs() (from string, digests []string) {
 	type dev struct {
 		name string
 		fill float64
@@ -183,16 +224,22 @@ func (q *queue) balanceJobs(refs map[string]blobNeed) (from string, digests []st
 	if full.fill-empty.fill < 0.2 || q.machineOf(full.name) == q.machineOf(empty.name) {
 		return "", nil
 	}
-	for d, b := range q.Blobs {
+	page, next := q.holderPageLocked(full.name, q.repair.balance[full.name], 0, repairPage)
+	q.repair.balance[full.name] = next
+	for _, d := range page {
+		b := q.Blobs[d]
 		if len(digests) >= 4 {
 			break
 		}
-		need, used := refs[d]
-		if !used || !slices.Contains(b.Holders, full.name) || slices.Contains(b.Holders, empty.name) || need.owner != "" && !q.Shared[empty.name] {
+		need, used := q.catalog.need(d)
+		if !used || len(b.Holders) != need.replicas || !slices.Contains(b.Holders, full.name) || slices.Contains(b.Holders, empty.name) || need.owner != "" && !q.Shared[empty.name] {
 			continue
 		}
 		// The emptiest computer must not hold this chunk already.
-		if slices.ContainsFunc(b.Holders, func(h string) bool { return q.machineOf(h) == q.machineOf(empty.name) }) {
+		if slices.ContainsFunc(b.Holders, func(h string) bool {
+			v := q.repair.devices[h]
+			return !v.online || v.drain || q.checking[v.session] || v.machine == q.repair.devices[empty.name].machine
+		}) {
 			continue
 		}
 		digests = append(digests, d)
@@ -378,12 +425,8 @@ func (q *queue) receiveImported(w http.ResponseWriter, r *http.Request, key stri
 		return
 	}
 	db := q.database
-	db.Blobs = maps.Clone(q.Blobs)
-	if db.Blobs == nil {
-		db.Blobs = map[string]Blob{}
-	}
 	for _, x := range parts {
-		b := db.Blobs[x.Digest]
+		b := db.pendingBlob(x.Digest)
 		if b.Created == 0 {
 			b = Blob{Size: x.Size, Created: time.Now().Unix()}
 		}
@@ -396,7 +439,7 @@ func (q *queue) receiveImported(w http.ResponseWriter, r *http.Request, key stri
 		} else {
 			f.Encrypted = false // an older agent: re-encrypted later
 		}
-		db.Blobs[x.Digest] = b
+		db.stageBlob(x.Digest, &b)
 		f.Chunks = append(f.Chunks, x.Digest)
 		f.Sizes = append(f.Sizes, x.Size)
 		f.Size += x.Size

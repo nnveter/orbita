@@ -71,15 +71,35 @@ jobs:
         run: node --check native/web/app.js && node --check native/web/art.js
 
   docker:
-    name: Docker image
+    name: PostgreSQL and Docker image
     runs-on: ubuntu-latest
     needs: go
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_PASSWORD: ephemeral-admin
+          ORBITA_PG_PASSWORD: ephemeral-app
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
+          --health-interval 3s --health-timeout 3s --health-retries 30
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
         with:
           go-version-file: native/go.mod
           cache-dependency-path: native/go.sum
+      - name: Test migration and PostgreSQL as the application role
+        working-directory: native
+        env:
+          ORBITA_TEST_DATABASE_URL: postgresql://orbita:ephemeral-app@127.0.0.1:${{ job.services.postgres.ports[5432] }}/orbita?sslmode=disable
+        run: |
+          bash -n install.sh
+          docker compose -p orbita-ci -f compose.yaml -f local.yaml config --no-env-resolution --quiet
+          docker exec -i ${{ job.services.postgres.id }} psql -U postgres -v ON_ERROR_STOP=1 < postgres-init.sql
+          go test -race -count=1 -run '(?i)postgres' .
       - name: Build image
         working-directory: native
         run: |

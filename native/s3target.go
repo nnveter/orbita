@@ -244,7 +244,7 @@ func (q *queue) copyToS3(name, digest string) error {
 	h := sha256.New()
 	ctx, cancel := context.WithTimeout(context.Background(), time.Hour)
 	defer cancel()
-	err = q.remote(t).put(ctx, digest, io.TeeReader(src, h), size)
+	err = q.remote(t).put(ctx, digest, io.TeeReader(q.limitRepair(src), h), size)
 	if err == nil && hex.EncodeToString(h.Sum(nil)) != digest {
 		err = errors.New("данные куска не совпали с контрольной суммой")
 		q.remote(t).del(ctx, digest)
@@ -253,8 +253,7 @@ func (q *queue) copyToS3(name, digest string) error {
 	if err != nil {
 		return err
 	}
-	q.addHolder(digest, name)
-	return nil
+	return q.addHolder(digest, name)
 }
 
 // openFromS3 reads part of a chunk from a bucket.
@@ -348,10 +347,8 @@ func (q *queue) s3TargetViews() []s3TargetView {
 	out := []s3TargetView{}
 	for _, t := range q.S3Targets {
 		n := 0
-		for _, b := range q.Blobs {
-			if slices.Contains(b.Holders, t.holder()) {
-				n++
-			}
+		if idx := q.catalog.holders[t.holder()]; idx != nil {
+			n = len(idx.pos)
 		}
 		out = append(out, s3TargetView{ID: t.ID, Name: t.Name, Endpoint: t.Endpoint, Region: t.Region, Bucket: t.Bucket, Prefix: t.Prefix, AccessKey: t.AccessKey,
 			PathStyle: t.PathStyle, Shared: t.Shared, Drain: t.Drain, Maintenance: q.resting(t.holder()), MaintenanceUntil: t.MaintenanceUntil,

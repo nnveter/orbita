@@ -1,7 +1,9 @@
 package main
 
 import (
+	"crypto/rand"
 	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -18,11 +20,11 @@ import (
 	"time"
 )
 
-const version = "1.4"
+const version = "1.5"
 
 // agentLevel grows with what agents can do (storage, encryption per chunk,
 // disk encryption reports…); the panel asks to update agents below it.
-const agentLevel = 8
+const agentLevel = 9
 const leaseTTL = 30 * time.Second
 
 // Main fails a leased task once its own timeout plus this grace has elapsed,
@@ -321,6 +323,9 @@ type database struct {
 	Security AdminSecurity   `json:",omitzero"`
 	Blobs    map[string]Blob `json:",omitempty"`
 	Files    []StoredFile    `json:",omitempty"`
+	// Pending writes are published only after the transaction succeeds.
+	blobWrites map[string]*Blob
+	newFile    *StoredFile
 }
 type counters struct {
 	Polls, Results, Failed, Retried, Timeouts, Submitted, Saves, Speculated uint64
@@ -345,13 +350,19 @@ type queue struct {
 	sync.Mutex
 	file string
 	database
-	leases  map[string]lease
-	nodes   map[string]presence
-	changed chan struct{}
-	stats   counters
-	started time.Time
-	auditMu sync.Mutex
-	denied  time.Time
+	pg          *postgresStore
+	catalog     *storageCatalog
+	repair      repairState
+	storageWake chan struct{}
+	bufferDirty atomic.Bool
+	checking    map[string]bool
+	leases      map[string]lease
+	nodes       map[string]presence
+	changed     chan struct{}
+	stats       counters
+	started     time.Time
+	auditMu     sync.Mutex
+	denied      time.Time
 	// Hosting state that is rebuilt from agents after a restart.
 	replicas   map[string]*replica
 	hosts      map[string]*hostInfo
@@ -386,38 +397,82 @@ type queue struct {
 
 func digest(b []byte) string { return fmt.Sprintf("%x", sha256.Sum256(b)) }
 func openQueue(file string) (*queue, error) {
-	q := &queue{file: file, database: database{Jobs: []Job{}, Keys: map[string]string{}, Paused: map[string]bool{}, Shared: map[string]bool{}},
+	return openQueueWithDatabase(file, "")
+}
+
+func openQueueWithDatabase(file, url string) (*queue, error) {
+	q := &queue{file: file, storageWake: make(chan struct{}, 1), database: database{Jobs: []Job{}, Keys: map[string]string{}, Paused: map[string]bool{}, Shared: map[string]bool{}},
 		leases: map[string]lease{}, nodes: map[string]presence{}, changed: make(chan struct{}), started: time.Now(),
 		replicas: map[string]*replica{}, hosts: map[string]*hostInfo{}, avoid: map[string]time.Time{}, traffic: map[string]*serviceTraffic{}, lastHit: map[string]time.Time{}, artifacts: map[string]artifactRef{},
 		gh: newGitHub("https://api.github.com"), seal: newSealer("")}
-	b, e := os.ReadFile(file)
-	if errors.Is(e, os.ErrNotExist) {
-		q.storageKey()
-		q.refreshAuth()
-		return q, q.save(q.database)
-	}
-	if e != nil {
-		return nil, e
-	}
-	if strings.HasPrefix(strings.TrimSpace(string(b)), "[") {
-		if e = json.Unmarshal(b, &q.Jobs); e != nil {
-			return nil, e
+	marker := file + ".postgres"
+	writeSeed := false
+	seed := func() (database, error) {
+		if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
+			return database{}, fmt.Errorf("refusing to import potentially stale JSON after PostgreSQL migration, check database and %s", marker)
 		}
-		for i := range q.Jobs {
-			j := &q.Jobs[i]
-			j.Kind = "pi"
-			j.Timeout = 300
-			j.Name = "π"
-			j.State = "pending"
-			if j.Pi != 0 {
-				j.State = "done"
+		db := q.database
+		b, e := os.ReadFile(file)
+		switch {
+		case errors.Is(e, os.ErrNotExist):
+			writeSeed = true
+		case e != nil:
+			return database{}, e
+		case strings.HasPrefix(strings.TrimSpace(string(b)), "["):
+			if e = json.Unmarshal(b, &db.Jobs); e != nil {
+				return database{}, e
+			}
+			for i := range db.Jobs {
+				j := &db.Jobs[i]
+				j.Kind = "pi"
+				j.Timeout = 300
+				j.Name = "π"
+				j.State = "pending"
+				if j.Pi != 0 {
+					j.State = "done"
+				}
+			}
+
+		default:
+			db = database{}
+			if e = json.Unmarshal(b, &db); e != nil {
+				return database{}, e
 			}
 		}
-	} else if e = json.Unmarshal(b, &q.database); e != nil {
-		return nil, e
+		if db.StorageKey == "" {
+			for _, b := range db.Blobs {
+				if b.IV != "" {
+					return database{}, errors.New("encrypted chunks without a storage key, restore a complete backup")
+				}
+			}
+			key := make([]byte, 32)
+			rand.Read(key)
+			db.StorageKey = hex.EncodeToString(key)
+			writeSeed = true
+		}
+		migrateQuotas(&db)
+		return db, validateState(db)
 	}
-	if q.Keys == nil || q.Paused == nil {
-		return nil, errors.New("invalid database")
+	var err error
+	if url != "" {
+		q.pg, q.database, err = openPostgres(url, seed)
+	} else {
+		q.database, err = seed()
+	}
+	if err != nil {
+		return nil, err
+	}
+	if err = validateState(q.database); err != nil {
+		if q.pg != nil {
+			q.pg.close()
+		}
+		return nil, err
+	}
+	if q.pg != nil {
+		if err = atomicWrite(marker, []byte("PostgreSQL is authoritative. The JSON file is not updated.\n")); err != nil {
+			q.pg.close()
+			return nil, err
+		}
 	}
 	if q.Shared == nil {
 		q.Shared = map[string]bool{}
@@ -425,8 +480,21 @@ func openQueue(file string) (*queue, error) {
 	migrateQuotas(&q.database)
 	q.storageKey()
 	q.refreshAuth()
+	q.initStorage()
+	if writeSeed && q.pg == nil {
+		return q, q.save(q.database)
+	}
 	return q, nil
 }
+
+func validateState(db database) error {
+	key, err := hex.DecodeString(db.StorageKey)
+	if db.Keys == nil || db.Paused == nil || err != nil || len(key) != 32 {
+		return errors.New("invalid queue state or storage key")
+	}
+	return nil
+}
+
 func atomicWrite(file string, data []byte) error {
 	f, e := os.CreateTemp(filepath.Dir(file), ".queue-*")
 	if e != nil {
@@ -451,24 +519,6 @@ func (q *queue) notify() {
 	close(q.changed)
 	q.changed = make(chan struct{})
 }
-func (q *queue) save(db database) error {
-	start := time.Now()
-	data, e := json.Marshal(db)
-	if e != nil {
-		return e
-	}
-	if e = atomicWrite(q.file, data); e == nil {
-		q.database = db
-		q.stats.Saves++
-		q.stats.SavedBytes = len(data)
-		q.stats.SaveSeconds += time.Since(start).Seconds()
-		if q.changed != nil {
-			q.notify()
-		}
-	}
-	return e
-}
-
 func (q *queue) outputPath(id string) string { return q.file + ".out." + id }
 
 // output returns the full text result, wherever it is stored.
@@ -509,7 +559,7 @@ func (q *queue) expire(now time.Time) {
 	}
 	for id, p := range q.nodes {
 		if !p.Seen.Add(leaseTTL).After(now) {
-			delete(q.nodes, id)
+			q.disconnectNodeLocked(id, now)
 			q.dropHost(id)
 			changed = true
 		}
@@ -598,10 +648,17 @@ func (q *queue) poll(p Poll, now time.Time, key string) ([]Job, error) {
 			return nil, bad("Имя устройства уже занято. После отключения устройства повторное подключение возможно через 30 секунд.")
 		}
 	}
-	if _, known := q.nodes[p.Session]; !known {
+	old, known := q.nodes[p.Session]
+	if !known {
 		defer q.notify()
 	}
 	q.nodes[p.Session] = presence{p.Node, now, key}
+	if !known || old.Storage != p.Storage || !slices.Equal(old.HWIDs, p.HWIDs) {
+		if old.Storage && !p.Storage {
+			q.dropStoreLocked(p.Session)
+		}
+		q.syncTopologyLocked(now)
+	}
 	q.stats.Polls++
 	var pos map[string]int
 	if len(p.Active)+len(p.Results) > 0 {

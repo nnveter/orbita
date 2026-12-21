@@ -98,11 +98,20 @@ func (q *queue) trashKeep() time.Duration {
 	return trashKeep
 }
 
+// The backend cannot change while Main is running.
+func (q *queue) backendName() string {
+	if q.pg != nil {
+		return "PostgreSQL"
+	}
+	return "JSON"
+}
+
 // settingsView adds what the panel shows next to the settings. Called with
 // q locked.
 func (q *queue) settingsView() map[string]any {
 	return map[string]any{
-		"Name": q.Settings.Name, "PublicURL": q.Settings.PublicURL, "Copies": q.defaultCopies(), "TrashDays": int(q.trashKeep().Hours() / 24),
+		"Database": q.backendName(),
+		"Name":     q.Settings.Name, "PublicURL": q.Settings.PublicURL, "Copies": q.defaultCopies(), "TrashDays": int(q.trashKeep().Hours() / 24),
 		"SetupDone": q.Settings.SetupDone || len(q.Jobs) > 0 || len(q.Files) > 0 || len(q.Projects) > 0, "Domain": q.domain, "State": q.file,
 		"Encrypted": q.StorageKey != "", "MaxCopies": maxCopies,
 		"DomainSetting": q.Settings.Domain, "EnvDomain": q.envDomain, "ChunkMiB": q.Settings.ChunkMiB, "Versions": q.maxVersions(),

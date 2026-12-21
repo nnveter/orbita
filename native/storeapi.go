@@ -157,6 +157,11 @@ func (q *queue) storageView(owner *string) map[string]any {
 		out["Devices"] = devices
 		out["OnMainMiB"] = stored[mainHolder]
 		out["Scrub"] = q.scrubState
+		r := &q.repair
+		out["Repair"] = map[string]int{
+			"WaitingForDevice": len(r.unplaced.pos), "Unavailable": len(r.unavailable),
+			"Queued": len(r.queued), "Grace": len(r.grace), "Checking": len(q.checking),
+		}
 		out["S3Targets"] = q.s3TargetViews()
 	}
 	return out

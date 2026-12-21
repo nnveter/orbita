@@ -152,7 +152,7 @@ ${section(
 )}
 <section class="setSection" id="set-system"><header><h2>О системе</h2></header><dl class="facts setFacts">
 <dt>Версия</dt><dd>${esc(data.Version || '')}</dd>
-<dt>Файл состояния</dt><dd><code>${esc(s.State || '')}</code></dd>
+<dt>Состояние Main</dt><dd>${s.Database === 'PostgreSQL' ? 'PostgreSQL' : `JSON · <code>${esc(s.State || '')}</code>`}</dd>
 ${md?.Total ? `<dt>Диск Main</dt><dd>свободно ${gib(md.Free)} из ${gib(md.Total)}</dd>` : ''}
 <dt>Запуск</dt><dd>${data.InDocker ? 'в контейнере Docker' : 'программа на сервере'}</dd>
 <dt>Домен проектов</dt><dd>${s.Domain ? `<code>${esc(s.Domain)}</code>` : 'не задан, проекты доступны по пути /s/имя/'}</dd>

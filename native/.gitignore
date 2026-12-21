@@ -1,6 +1,8 @@
 bin/
 *.env
 jobs.json
+jobs.json.postgres
+local-backups/
 .queue-*
 *.zip
 __pycache__/

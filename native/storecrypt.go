@@ -16,7 +16,6 @@ import (
 	"encoding/json"
 	"io"
 	"log"
-	"maps"
 	"net/http"
 	"slices"
 	"sync"
@@ -68,39 +67,6 @@ func (q *queue) relayPlain(digest string) bool {
 	return b.IV != "" && !b.PerChunk
 }
 
-// fileChunks lists chunks of files, versions, the trash and uploads in
-// progress with what they need; code and builds are not files. Called
-// with q locked.
-func (q *queue) fileChunks() map[string]blobNeed {
-	out := map[string]blobNeed{}
-	add := func(c string, replicas int, owner string) {
-		n := out[c]
-		n.replicas = max(n.replicas, replicas)
-		if owner != "" {
-			n.owner = owner
-		}
-		out[c] = n
-	}
-	for _, f := range q.Files {
-		for _, c := range f.Chunks {
-			add(c, f.Replicas, f.Owner)
-		}
-	}
-	for _, s := range q.Uploads {
-		for _, c := range s.Chunks {
-			add(c, s.Replicas, s.Owner)
-		}
-	}
-	for _, u := range q.S3Uploads {
-		for _, p := range u.Parts {
-			for _, c := range p.Chunks {
-				add(c, 1, u.Owner)
-			}
-		}
-	}
-	return out
-}
-
 // resealSome re-encrypts up to limit chunks of the older schemes with keys
 // of their own. It returns how many were done.
 func (q *queue) resealSome(limit int) int {
@@ -111,9 +77,31 @@ func (q *queue) resealSome(limit int) int {
 			busy[j.Blob] = true
 		}
 	}
-	need := q.fileChunks()
+	if len(q.catalog.legacy) == 0 {
+		q.Unlock()
+		return 0
+	}
+	need := map[string]blobNeed{}
+	for _, u := range q.Uploads {
+		for _, d := range u.Chunks {
+			need[d] = blobNeed{u.Replicas, u.Owner}
+		}
+	}
+	for _, u := range q.S3Uploads {
+		for _, p := range u.Parts {
+			for _, d := range p.Chunks {
+				need[d] = blobNeed{1, u.Owner}
+			}
+		}
+	}
 	var todo []string
-	for _, d := range slices.Sorted(maps.Keys(need)) {
+	for d := range q.catalog.legacy {
+		if n, file := q.catalog.needs[d]; file {
+			need[d] = n
+		}
+		if _, used := need[d]; !used {
+			continue
+		}
 		b, ok := q.Blobs[d]
 		if ok && !b.PerChunk && b.Size > 0 && !busy[d] && q.uploading[d] == 0 {
 			todo = append(todo, d)
@@ -211,10 +199,10 @@ func (q *queue) reseal(old string, need blobNeed) error {
 			q.partCipher(&db.Jobs[i].Task, nd)
 		}
 	}
-	db.Blobs = maps.Clone(q.Blobs)
+
 	if ob, ok := db.Blobs[old]; ok {
 		ob.Freed = true
-		db.Blobs[old] = ob
+		db.stageBlob(old, &ob)
 	}
 	return q.save(db)
 }

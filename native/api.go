@@ -179,7 +179,7 @@ func (q *queue) action(a request, now time.Time) (any, error) {
 			}
 			for session, p := range q.nodes {
 				if p.Name == a.Name {
-					delete(q.nodes, session)
+					q.disconnectNodeLocked(session, now)
 					for id, l := range q.leases {
 						if l.Owner == session {
 							delete(q.leases, id)
@@ -341,6 +341,13 @@ func (q *queue) api(admin, worker string) http.Handler {
 		}
 		if isS3(r) {
 			q.s3API(w, r)
+			return
+		}
+		// Installers must distinguish an upgraded Main from the old server
+		// even with TOTP enabled, without fetching a complete file listing.
+		if r.Method == http.MethodGet && r.URL.Path == "/healthz" {
+			w.Header().Set("Cache-Control", "no-store")
+			writeReply(w, map[string]string{"Version": version, "Database": q.backendName()}, nil)
 			return
 		}
 		if r.URL.Path == "/backup" {

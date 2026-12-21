@@ -43,6 +43,23 @@ func TestQRMatrix(t *testing.T) {
 	}
 }
 
+func TestInstallerHealthWithTwoStep(t *testing.T) {
+	q, _ := newQueue(t)
+	q.Security.TOTP = "configured"
+	q.refreshAuth()
+	for _, backend := range []string{"JSON", "PostgreSQL"} {
+		if backend == "PostgreSQL" {
+			q.pg = &postgresStore{}
+		}
+		w := httptest.NewRecorder()
+		q.api("admin", "worker").ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+		var data map[string]string
+		if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &data) != nil || len(data) != 2 || data["Version"] != version || data["Database"] != backend {
+			t.Fatal("invalid installer response", w.Code)
+		}
+	}
+}
+
 func TestAdminTwoStep(t *testing.T) {
 	q, _ := newQueue(t)
 	s := httptest.NewServer(q.api("admin-key", "worker-key-worker-key-worker-key"))

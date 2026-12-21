@@ -121,10 +121,10 @@ func (q *queue) resealModules(limit int) int {
 		}
 		q.Lock()
 		db := q.database
-		db.Blobs = maps.Clone(q.Blobs)
+
 		if b, ok := db.Blobs[d]; ok {
 			b.Freed = true
-			db.Blobs[d] = b
+			db.stageBlob(d, &b)
 		}
 		q.save(db)
 		q.Unlock()

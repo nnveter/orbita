@@ -12,7 +12,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"maps"
 	"mime"
 	"net/http"
 	"path"
@@ -99,6 +98,12 @@ func (q *queue) writable(fileOwner, p string, owner *string) bool {
 
 // liveFile finds the current file at a path of an owner. Called with q locked.
 func (q *queue) liveFile(files []StoredFile, owner, name string) int {
+	if q.catalog != nil && sameSlice(files, q.Files) {
+		if i, ok := q.catalog.live[filePath{owner, name}]; ok {
+			return i
+		}
+		return -1
+	}
 	return slices.IndexFunc(files, func(f StoredFile) bool { return f.live() && f.Owner == owner && f.Name == name })
 }
 
@@ -119,6 +124,10 @@ func (q *queue) folderReplicas(owner, p string) int {
 // commitFile adds a stored file; a live file with the same path becomes an
 // earlier version. Called with q locked.
 func (q *queue) commitFile(db *database, f StoredFile) {
+	if sameSlice(db.Files, q.Files) && q.liveFile(db.Files, f.Owner, f.Name) < 0 {
+		db.newFile = &f
+		return
+	}
 	db.Files = slices.Clone(db.Files)
 	now := time.Now().Unix()
 	if i := q.liveFile(db.Files, f.Owner, f.Name); i >= 0 {
@@ -164,11 +173,10 @@ func (q *queue) removeFiles(db *database, gone func(StoredFile) bool) int {
 			used[c] = true
 		}
 	}
-	db.Blobs = maps.Clone(db.Blobs)
 	for _, c := range chunks {
 		if b, ok := db.Blobs[c]; ok && !used[c] {
 			b.Freed = true
-			db.Blobs[c] = b
+			db.stageBlob(c, &b)
 		}
 	}
 	return n
@@ -180,7 +188,7 @@ func (q *queue) expireStorage(now time.Time) {
 	old := func(f StoredFile) bool { return f.Deleted > 0 && now.Sub(time.Unix(f.Deleted, 0)) > q.trashKeep() }
 	stale := func(s UploadSession) bool { return now.Sub(time.Unix(s.Created, 0)) > sessionKeep }
 	staleS3 := func(u S3Upload) bool { return now.Sub(time.Unix(u.Created, 0)) > s3UploadAge }
-	if !slices.ContainsFunc(q.Files, old) && !slices.ContainsFunc(q.Uploads, stale) && !slices.ContainsFunc(q.S3Uploads, staleS3) {
+	if (q.catalog.oldestTrash == 0 || now.Sub(time.Unix(q.catalog.oldestTrash, 0)) <= q.trashKeep()) && !slices.ContainsFunc(q.Uploads, stale) && !slices.ContainsFunc(q.S3Uploads, staleS3) {
 		return
 	}
 	db := q.database

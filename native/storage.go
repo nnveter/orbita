@@ -85,34 +85,14 @@ type StoredFile struct {
 }
 
 func (q *queue) storedFile(id string) *StoredFile {
-	for i := range q.Files {
-		if q.Files[i].ID == id {
-			return &q.Files[i]
-		}
+	if i, ok := q.catalog.files[id]; ok {
+		return &q.Files[i]
 	}
 	return nil
 }
 
-// storedBy sums the bytes each device keeps, in MiB. Called with q locked.
-func (q *queue) storedBy() map[string]int {
-	out := map[string]int{}
-	for _, b := range q.Blobs {
-		for _, h := range b.Holders {
-			out[h] += int((b.Size + 1<<20 - 1) >> 20)
-		}
-	}
-	return out
-}
-
-func (q *queue) storageUsage(owner string) int64 {
-	var n int64
-	for _, f := range q.Files {
-		if f.Owner == owner {
-			n += f.Size
-		}
-	}
-	return n
-}
+func (q *queue) storedBy() map[string]int        { return q.catalog.stored }
+func (q *queue) storageUsage(owner string) int64 { return q.catalog.usage[owner] }
 
 /* Main: connections to agents */
 
@@ -122,9 +102,16 @@ func (q *queue) storePool(session string) chan net.Conn {
 	}
 	p := q.stores[session]
 	if p == nil {
+		if !q.nodes[session].Storage {
+			return nil // the session expired while a caller waited for the lock
+		}
 		p = make(chan net.Conn, 16)
 		q.stores[session] = p
-		go q.reconcileHolder(session)
+		if q.checking == nil {
+			q.checking = map[string]bool{}
+		}
+		q.checking[session] = true
+		go q.reconcileHolder(inventorySession{session, q.nodes[session].Name, p})
 	}
 	return p
 }
@@ -165,6 +152,9 @@ func (q *queue) storeConn(session string, wait time.Duration) (net.Conn, error) 
 	q.Lock()
 	pool := q.storePool(session)
 	q.Unlock()
+	if pool == nil {
+		return nil, net.ErrClosed
+	}
 	timer := time.NewTimer(wait)
 	defer timer.Stop()
 	for {
@@ -222,12 +212,8 @@ type holder struct {
 // label, else the hardware ID the agent reports, else the device itself.
 // Called with q locked.
 func (q *queue) machineOf(name string) string {
-	if m, ok := q.machines()[name]; ok {
-		if q.lastMachine == nil {
-			q.lastMachine = map[string]string{}
-		}
-		q.lastMachine[name] = m
-		return m
+	if v := q.repair.devices[name]; v.online {
+		return v.machine
 	}
 	if m := q.lastMachine[name]; m != "" {
 		return m // offline now: remember where it was
@@ -418,6 +404,7 @@ func (q *queue) uploadWith(ctx context.Context, body io.Reader, f StoredFile, ch
 		for _, d := range mine {
 			if q.uploading[d]--; q.uploading[d] <= 0 {
 				delete(q.uploading, d)
+				q.markChunkLocked(d)
 			}
 		}
 		q.Unlock()
@@ -520,11 +507,8 @@ func (q *queue) uploadWith(ctx context.Context, body io.Reader, f StoredFile, ch
 		q.uploading[digest]++
 		mine = append(mine, digest)
 		db := q.database
-		db.Blobs = maps.Clone(q.Blobs)
-		if db.Blobs == nil {
-			db.Blobs = map[string]Blob{}
-		}
 		b := db.Blobs[digest]
+		b.Holders = slices.Clone(b.Holders)
 		if b.Created == 0 {
 			b = Blob{Size: size, Created: time.Now().Unix()}
 		}
@@ -537,8 +521,8 @@ func (q *queue) uploadWith(ctx context.Context, body io.Reader, f StoredFile, ch
 			}
 		}
 		b.Freed = false // in use again
-		db.Blobs[digest] = b
-		err := q.save(db)
+		db.stageBlob(digest, &b)
+		err := q.commit(db, true)
 		q.Unlock()
 		if err != nil {
 			return f, err
@@ -673,10 +657,14 @@ func (q *queue) copyBlob(digest string, owner string) error {
 	s := &sink{name: hs[0].name, conn: c}
 	io.WriteString(c, "PUT\n")
 	buf := make([]byte, 1<<20)
+	reader := q.limitRepair(src)
 	for {
-		n, err := src.Read(buf)
+		n, err := reader.Read(buf)
 		if n > 0 {
 			s.write(buf[:n])
+			if s.err != nil {
+				break
+			}
 		}
 		if err == io.EOF {
 			break
@@ -690,36 +678,21 @@ func (q *queue) copyBlob(digest string, owner string) error {
 	if s.err != nil {
 		return s.err
 	}
-	q.addHolder(digest, s.name)
-	return nil
+	return q.addHolder(digest, s.name)
 }
 
-func (q *queue) addHolder(digest, name string) {
+func (q *queue) addHolder(digest, name string) error {
 	q.Lock()
 	defer q.Unlock()
-	b, ok := q.Blobs[digest]
-	if !ok || slices.Contains(b.Holders, name) {
-		return
-	}
-	db := q.database
-	db.Blobs = maps.Clone(q.Blobs)
-	b.Holders = append(slices.Clone(b.Holders), name)
-	db.Blobs[digest] = b
-	q.save(db)
+	return q.applyInventoryLocked(name, []string{digest}, nil)
 }
-
 func (q *queue) dropHolder(digest, name string) {
 	q.Lock()
 	defer q.Unlock()
-	b, ok := q.Blobs[digest]
-	if !ok || !slices.Contains(b.Holders, name) {
-		return
+	if err := q.applyInventoryLocked(name, nil, []string{digest}); err != nil {
+		log.Printf("storage: removing copy from metadata: %v", err)
+		q.markChunkLocked(digest)
 	}
-	db := q.database
-	db.Blobs = maps.Clone(q.Blobs)
-	b.Holders = slices.DeleteFunc(slices.Clone(b.Holders), func(h string) bool { return h == name })
-	db.Blobs[digest] = b
-	q.save(db)
 }
 
 // deleteOn removes a chunk from a device.
@@ -759,25 +732,17 @@ func (q *queue) deleteOn(name, digest string) error {
 	return nil
 }
 
-// referenced maps chunks in use to their copies wanted and whether a user
-// owns them. Called with q locked.
-func (q *queue) referenced() map[string]blobNeed {
+// Everything outside the file catalogue, including live task artifacts.
+func (q *queue) otherReferences() map[string]blobNeed {
 	out := map[string]blobNeed{}
-	for _, f := range q.Files {
-		for _, c := range f.Chunks {
-			n := out[c]
-			n.replicas = max(n.replicas, f.Replicas)
-			if f.Owner != "" {
-				n.owner = f.Owner
-			}
-			out[c] = n
-		}
-	}
 	q.moduleRefs(out)
 	for _, s := range q.Uploads {
 		for _, c := range s.Chunks {
 			n := out[c]
 			n.replicas = max(n.replicas, s.Replicas)
+			if s.Owner != "" {
+				n.owner = s.Owner
+			}
 			out[c] = n
 		}
 	}
@@ -799,206 +764,6 @@ func (q *queue) referenced() map[string]blobNeed {
 type blobNeed struct {
 	replicas int
 	owner    string
-}
-
-var repairing sync.Mutex
-
-// repairStorage keeps the wanted number of copies on devices online, moves
-// chunks off Main once devices can take them and deletes unused chunks.
-func (q *queue) repairStorage(now time.Time) {
-	repairing.Lock() // one pass at a time; a later pass sees the newer state
-	defer repairing.Unlock()
-	type job struct {
-		digest, owner string
-		copy          bool
-		drop          []string
-		forget        bool
-	}
-	var jobs []job
-	q.Lock()
-	q.adoptBuffered()
-	q.expireStorage(now)
-	refs := q.referenced()
-	online := map[string]bool{mainHolder: true}
-	draining := map[string]bool{}
-	for _, p := range q.nodes {
-		if p.Storage {
-			online[p.Name] = true
-		}
-		if q.Agents[p.Name].Drain {
-			draining[p.Name] = true
-		}
-	}
-	for _, t := range q.S3Targets {
-		online[t.holder()] = true
-		if t.Drain {
-			draining[t.holder()] = true
-		}
-	}
-	for d, b := range q.Blobs {
-		need, used := refs[d]
-		if !used {
-			if q.uploading[d] == 0 && (b.Freed || now.Unix()-b.Created > 600) {
-				jobs = append(jobs, job{digest: d, drop: b.Holders, forget: true})
-			}
-			continue
-		}
-		var live, onMain, rest int
-		machines := map[string]bool{}
-		var twins []string   // a second copy on a computer that already has one
-		var drained []string // copies on devices being freed
-		for _, h := range b.Holders {
-			if h == mainHolder {
-				onMain = 1
-			} else if draining[h] {
-				drained = append(drained, h)
-			} else if online[h] {
-				if m := q.machineOf(h); machines[m] {
-					twins = append(twins, h)
-				} else {
-					machines[m] = true
-					live++
-				}
-			} else if q.resting(h) {
-				// Away for maintenance: the copy comes back with the device.
-				if m := q.machineOf(h); !machines[m] {
-					machines[m] = true
-					rest++
-				}
-			}
-		}
-		if len(twins) > 0 {
-			jobs = append(jobs, job{digest: d, drop: twins})
-		}
-		// Main never keeps a chunk that a device keeps.
-		if onMain == 1 && live > 0 {
-			jobs = append(jobs, job{digest: d, drop: []string{mainHolder}})
-		}
-		// A device being freed loses its copy once others hold enough.
-		if len(drained) > 0 && live >= need.replicas {
-			jobs = append(jobs, job{digest: d, drop: drained})
-		}
-		switch {
-		case live+rest < need.replicas && live+onMain+len(drained) > 0:
-			jobs = append(jobs, job{digest: d, owner: need.owner, copy: true})
-		case live > need.replicas:
-			// Fewer copies wanted, or a device came back: drop the extras.
-			var extra []string
-			kept := 0
-			for _, h := range b.Holders {
-				if h == mainHolder || !online[h] || slices.Contains(twins, h) {
-					continue
-				}
-				if kept < need.replicas {
-					kept++
-				} else {
-					extra = append(extra, h)
-				}
-			}
-			jobs = append(jobs, job{digest: d, drop: extra})
-		}
-	}
-	balanceFrom, balance := "", []string(nil)
-	if len(jobs) == 0 {
-		balanceFrom, balance = q.balanceJobs(refs)
-	}
-	q.Unlock()
-	for _, d := range balance {
-		q.Lock()
-		owner := refs[d].owner
-		q.Unlock()
-		if err := q.copyBlob(d, owner); err == nil {
-			q.deleteOn(balanceFrom, d)
-			q.dropHolder(d, balanceFrom)
-		}
-	}
-	copies := 0
-	for _, j := range jobs {
-		if j.copy {
-			if copies >= 8 {
-				continue // the rest on the next round
-			}
-			copies++
-			if err := q.copyBlob(j.digest, j.owner); err != nil {
-				log.Printf("storage: chunk %s…: %v", j.digest[:12], err)
-			}
-			continue
-		}
-		for _, h := range j.drop {
-			if q.deleteOn(h, j.digest) == nil || !j.forget {
-				q.dropHolder(j.digest, h)
-			}
-		}
-		if j.forget {
-			q.Lock()
-			if _, used := q.referenced()[j.digest]; !used && !fileExists(q.mainBlob(j.digest)) {
-				db := q.database
-				db.Blobs = maps.Clone(q.Blobs)
-				delete(db.Blobs, j.digest)
-				forgetSealed(&db, j.digest)
-				q.save(db)
-			}
-			q.Unlock()
-		}
-	}
-}
-
-// reconcileHolder compares a device's chunks with the metadata after it
-// connects: unknown chunks are deleted, missing ones are forgotten.
-func (q *queue) reconcileHolder(session string) {
-	time.Sleep(time.Second)
-	c, err := q.storeConn(session, 15*time.Second)
-	if err != nil {
-		return
-	}
-	c.SetDeadline(time.Now().Add(30 * time.Second))
-	io.WriteString(c, "HAS\n")
-	br := bufio.NewReader(c)
-	head, err := br.ReadString('\n')
-	n, err2 := strconv.Atoi(strings.TrimPrefix(strings.TrimSpace(head), "OK "))
-	if err != nil || err2 != nil || n < 0 || n > 1_000_000 {
-		c.Close()
-		return
-	}
-	has := map[string]bool{}
-	for range n {
-		line, err := br.ReadString('\n')
-		if err != nil {
-			c.Close()
-			return
-		}
-		if f := strings.Fields(line); len(f) == 2 && blobName.MatchString(f[0]) {
-			has[f[0]] = true
-		}
-	}
-	c.Close()
-	q.Lock()
-	name := q.nodes[session].Name
-	var unknown, gone, found []string
-	for d := range has {
-		b, ok := q.Blobs[d]
-		switch {
-		case !ok && q.uploading[d] == 0:
-			unknown = append(unknown, d)
-		case ok && !slices.Contains(b.Holders, name):
-			found = append(found, d)
-		}
-	}
-	for d, b := range q.Blobs {
-		if slices.Contains(b.Holders, name) && !has[d] {
-			gone = append(gone, d)
-		}
-	}
-	q.Unlock()
-	for _, d := range unknown {
-		q.deleteOn(name, d)
-	}
-	for _, d := range found {
-		q.addHolder(d, name)
-	}
-	for _, d := range gone {
-		q.dropHolder(d, name)
-	}
 }
 
 /* Main: HTTP API for files */
@@ -1187,14 +952,8 @@ func (s *storer) serve(line string, r *bufio.Reader, w io.Writer) bool {
 		}
 		io.WriteString(w, "OK\n")
 	case "HAS":
-		entries, _ := os.ReadDir(s.dir)
-		var lines []string
-		for _, e := range entries {
-			if info, err := e.Info(); err == nil && blobName.MatchString(e.Name()) {
-				lines = append(lines, fmt.Sprintf("%s %d\n", e.Name(), info.Size()))
-			}
-		}
-		fmt.Fprintf(w, "OK %d\n%s", len(lines), strings.Join(lines, ""))
+		// On an I/O error close the tunnel without a complete inventory.
+		_ = s.sendInventory(w, len(f) == 2 && f[1] == "STREAM")
 	}
 	return false
 }
@@ -1284,6 +1043,7 @@ func (q *queue) keepModule(data []byte) error {
 		return err
 	}
 	pendingSeal.Store(d, sealMeta{Of: name, IV: hex.EncodeToString(iv)})
+	q.bufferDirty.Store(true)
 	q.kickStorage()
 	return nil
 }
@@ -1389,11 +1149,8 @@ func (q *queue) putBlob(r io.Reader, owner string, limit int64) (string, int64, 
 	q.Lock()
 	defer q.Unlock()
 	db := q.database
-	db.Blobs = maps.Clone(q.Blobs)
-	if db.Blobs == nil {
-		db.Blobs = map[string]Blob{}
-	}
 	b := db.Blobs[d]
+	b.Holders = slices.Clone(b.Holders)
 	if b.Created == 0 {
 		b = Blob{Size: size, Created: time.Now().Unix()}
 	}
@@ -1404,7 +1161,7 @@ func (q *queue) putBlob(r io.Reader, owner string, limit int64) (string, int64, 
 	}
 	b.Freed = false
 	b.IV, b.PerChunk = hex.EncodeToString(iv), true
-	db.Blobs[d] = b
+	db.stageBlob(d, &b)
 	pd := hex.EncodeToString(plain.Sum(nil))
 	db.Sealed = maps.Clone(q.Sealed)
 	if db.Sealed == nil {
@@ -1450,10 +1207,6 @@ func (q *queue) adoptBuffered() {
 		}
 		if db == nil {
 			c := q.database
-			c.Blobs = maps.Clone(q.Blobs)
-			if c.Blobs == nil {
-				c.Blobs = map[string]Blob{}
-			}
 			db = &c
 		}
 		if !ok {
@@ -1461,7 +1214,7 @@ func (q *queue) adoptBuffered() {
 		}
 		b.Holders = append(slices.Clone(b.Holders), mainHolder)
 		q.adoptSealed(db, d, &b)
-		db.Blobs[d] = b
+		db.stageBlob(d, &b)
 	}
 	if db != nil {
 		q.save(*db)
@@ -1510,39 +1263,6 @@ func (c *countingReader) Read(b []byte) (int, error) {
 	n, err := c.r.Read(b)
 	c.n.Add(int64(n))
 	return n, err
-}
-
-// storageKick wakes the storage loop of Main; without the loop (in tests)
-// nothing happens.
-var storageKick = make(chan struct{}, 1)
-
-func (q *queue) kickStorage() {
-	select {
-	case storageKick <- struct{}{}:
-	default:
-	}
-}
-
-// storageLoop runs repair passes after changes and once a minute.
-func (q *queue) storageLoop() {
-	tick := time.NewTicker(time.Minute)
-	defer tick.Stop()
-	rounds := 0
-	for {
-		select {
-		case <-storageKick:
-		case <-tick.C:
-			q.Lock()
-			every, copies := q.scrubEvery(), q.scrubCopies()
-			q.Unlock()
-			if rounds++; every > 0 && rounds%every == 0 {
-				q.scrub(time.Now(), copies) // integrity of a share of the copies
-			}
-		}
-		q.repairStorage(time.Now())
-		q.resealSome(4)    // chunks of older schemes get keys of their own
-		q.resealModules(4) // and so does code kept plain by earlier versions
-	}
 }
 
 // looksBinary tells text from binary data for the preview.

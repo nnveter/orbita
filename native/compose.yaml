@@ -1,16 +1,37 @@
 services:
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    env_file: [postgres.env]
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./postgres-init.sql:/docker-entrypoint-initdb.d/orbita.sql:ro
+    networks: [database]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "orbita", "-d", "orbita"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
   main:
-    image: local/cluster-node:1.4
+    image: local/cluster-node:1.5
     container_name: orbita-main
     pull_policy: never
     restart: unless-stopped
     command: ["main", "-listen", ":8080"]
     ports:
       - "127.0.0.1:18080:8080"
-    env_file: [main.env]
+    env_file: [main.env, database.env]
+    networks: [default, database]
+    depends_on:
+      postgres:
+        condition: service_healthy
     volumes: [queue:/data]
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
 volumes:
   queue: {}
+  pgdata: {}
+networks:
+  database:
+    internal: true
 

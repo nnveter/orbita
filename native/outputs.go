@@ -222,7 +222,7 @@ func (q *queue) emptyFile(f StoredFile) (StoredFile, error) {
 	q.Lock()
 	defer q.Unlock()
 	db := q.database
-	db.Files = append(slices.Clone(q.Files), f)
+	q.commitFile(&db, f)
 	return f, q.save(db)
 }
 

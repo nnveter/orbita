@@ -1,0 +1,336 @@
+package main
+
+// PostgreSQL owns the durable state. The file catalogue and the chunk
+// catalogue change independently of the rest of the queue. In particular,
+// moving a chunk between machines only touches one row and its GIN index.
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"iter"
+	"maps"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+)
+
+// Keep the lock and all transactions on one session. We must never reconnect
+// and publish an old in-memory snapshot after another Main took over.
+type postgresStore struct {
+	mu   sync.Mutex
+	conn *pgx.Conn
+}
+
+const postgresSchema = `
+CREATE TABLE orbita_state (
+	singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
+	version integer NOT NULL,
+	payload bytea NOT NULL
+);
+CREATE TABLE orbita_files (
+	id text PRIMARY KEY,
+	position bigint GENERATED ALWAYS AS IDENTITY UNIQUE,
+	name text NOT NULL,
+	owner_id text NOT NULL,
+	size_bytes bigint NOT NULL CHECK (size_bytes >= 0),
+	chunks text[],
+	sizes bigint[],
+	replicas integer NOT NULL,
+	created bigint NOT NULL,
+	deleted bigint NOT NULL,
+	superseded bigint NOT NULL,
+	encrypted boolean NOT NULL,
+	raw boolean NOT NULL,
+	etag text NOT NULL
+);
+CREATE TABLE orbita_blobs (
+	digest text PRIMARY KEY,
+	size_bytes bigint NOT NULL CHECK (size_bytes >= 0),
+	holders text[],
+	created bigint NOT NULL,
+	iv text NOT NULL,
+	per_chunk boolean NOT NULL,
+	freed boolean NOT NULL
+)`
+
+const fileColumns = "id,name,owner_id,size_bytes,chunks,sizes,replicas,created,deleted,superseded,encrypted,raw,etag"
+const blobColumns = "digest,size_bytes,holders,created,iv,per_chunk,freed"
+
+func fileValues(f *StoredFile) []any {
+	return []any{f.ID, f.Name, f.Owner, f.Size, f.Chunks, f.Sizes, f.Replicas, f.Created, f.Deleted, f.Superseded, f.Encrypted, f.Raw, f.ETag}
+}
+
+func blobValues(d string, b *Blob) []any {
+	return []any{d, b.Size, b.Holders, b.Created, b.IV, b.PerChunk, b.Freed}
+}
+
+func openPostgres(url string, seed func() (database, error)) (*postgresStore, database, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	conn, err := pgx.Connect(ctx, url)
+	if err != nil {
+		// Driver parse errors can contain the connection string.
+		var pe *pgconn.PgError
+		if errors.As(err, &pe) {
+			return nil, database{}, fmt.Errorf("PostgreSQL connection failed (SQLSTATE %s)", pe.Code)
+		}
+		return nil, database{}, errors.New("PostgreSQL connection failed, check ORBITA_DATABASE_URL and database availability")
+	}
+	s := &postgresStore{conn: conn}
+	var locked bool
+	// Pin the first schema so a missing table can't silently resolve to a
+	// different Orbita installation later in search_path.
+	err = conn.QueryRow(ctx, `SELECT pg_try_advisory_lock(hashtext('orbita.main'), oid::int)
+		FROM pg_namespace WHERE nspname = current_schema()`).Scan(&locked)
+	if err == nil && !locked {
+		err = errors.New("another Main already owns this PostgreSQL schema")
+	}
+	if err == nil {
+		_, err = conn.Exec(ctx, "SELECT set_config('search_path', quote_ident(current_schema()), false)")
+	}
+	var db database
+	if err == nil {
+		// Initial COPY and reload may take much longer than connecting.
+		ctx := context.Background()
+		err = pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
+			var tables int
+			if err := tx.QueryRow(ctx, `SELECT count(*) FROM pg_class
+				WHERE relnamespace = to_regnamespace(quote_ident(current_schema()))
+				AND relname IN ('orbita_state','orbita_files','orbita_blobs')`).Scan(&tables); err != nil {
+				return err
+			}
+			switch tables {
+			case 0:
+				initial, err := seed()
+				if err != nil {
+					return err
+				}
+				db = initial
+				return importPostgres(ctx, tx, db)
+			case 3:
+				return readPostgres(ctx, tx, &db)
+			default:
+				return errors.New("incomplete PostgreSQL catalogue, refusing to import over existing data")
+			}
+		})
+	}
+	if err != nil {
+		s.close()
+		return nil, database{}, fmt.Errorf("opening Orbita on PostgreSQL: %w", err)
+	}
+	return s, db, nil
+}
+
+func importPostgres(ctx context.Context, tx pgx.Tx, db database) error {
+	if _, err := tx.Exec(ctx, postgresSchema); err != nil {
+		return err
+	}
+	files, blobs := db.Files, db.Blobs
+	db.Files, db.Blobs = nil, nil
+	// Bytea preserves all JSON strings used by jobs, including escaped NUL.
+	core, err := json.Marshal(db)
+	if err != nil {
+		return err
+	}
+	if _, err = tx.Exec(ctx, "INSERT INTO orbita_state (version,payload) VALUES (1,$1)", core); err != nil {
+		return err
+	}
+	_, err = tx.CopyFrom(ctx, pgx.Identifier{"orbita_files"}, strings.Split(fileColumns, ","),
+		pgx.CopyFromSlice(len(files), func(i int) ([]any, error) {
+			return fileValues(&files[i]), nil
+		}))
+	if err != nil {
+		return err
+	}
+	// Stream the map directly rather than allocating another catalogue-sized slice.
+	next, stop := iter.Pull2(maps.All(blobs))
+	defer stop()
+	_, err = tx.CopyFrom(ctx, pgx.Identifier{"orbita_blobs"}, strings.Split(blobColumns, ","),
+		pgx.CopyFromFunc(func() ([]any, error) {
+			d, b, ok := next()
+			if !ok {
+				return nil, nil
+			}
+			return blobValues(d, &b), nil
+		}))
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec(ctx, "CREATE INDEX orbita_blobs_holders ON orbita_blobs USING gin(holders)")
+	return err
+}
+
+func readPostgres(ctx context.Context, tx pgx.Tx, db *database) error {
+	var version, fileCount, blobCount int
+	var core []byte
+	err := tx.QueryRow(ctx, `SELECT version, payload, (SELECT count(*) FROM orbita_files),
+		(SELECT count(*) FROM orbita_blobs) FROM orbita_state WHERE singleton`).Scan(&version, &core, &fileCount, &blobCount)
+	if err != nil {
+		return err
+	}
+	if version != 1 {
+		return fmt.Errorf("unsupported Orbita PostgreSQL schema version %d", version)
+	}
+	if err := json.Unmarshal(core, db); err != nil {
+		return err
+	}
+	db.Files = make([]StoredFile, 0, fileCount)
+	db.Blobs = make(map[string]Blob, blobCount)
+	rows, err := tx.Query(ctx, "SELECT "+fileColumns+" FROM orbita_files ORDER BY position")
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var f StoredFile
+		if err := rows.Scan(&f.ID, &f.Name, &f.Owner, &f.Size, &f.Chunks, &f.Sizes, &f.Replicas, &f.Created,
+			&f.Deleted, &f.Superseded, &f.Encrypted, &f.Raw, &f.ETag); err != nil {
+			return err
+		}
+		db.Files = append(db.Files, f)
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	rows, err = tx.Query(ctx, "SELECT "+blobColumns+" FROM orbita_blobs")
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var d string
+		var b Blob
+		if err := rows.Scan(&d, &b.Size, &b.Holders, &b.Created, &b.IV, &b.PerChunk, &b.Freed); err != nil {
+			return err
+		}
+		db.Blobs[d] = b
+	}
+	return rows.Err()
+}
+
+// Only static table and column names are used here. Position is omitted so
+// updates to existing files retain their original ordering.
+func postgresUpsert(table, columns string) string {
+	names := strings.Split(columns, ",")
+	var params, updates []string
+	for i, name := range names {
+		params = append(params, fmt.Sprintf("$%d", i+1))
+		if i != 0 {
+			updates = append(updates, name+"=excluded."+name)
+		}
+	}
+	return "INSERT INTO " + table + " (" + columns + ") VALUES (" + strings.Join(params, ",") +
+		") ON CONFLICT (" + names[0] + ") DO UPDATE SET " + strings.Join(updates, ",")
+}
+
+var upsertFile = postgresUpsert("orbita_files", fileColumns)
+var upsertBlob = postgresUpsert("orbita_blobs", blobColumns)
+
+// A nil core leaves the queue untouched. A nil map value deletes that row.
+// Order contains IDs of newly appended files in catalogue order.
+func (s *postgresStore) save(core []byte, files map[string]*StoredFile, blobs map[string]*Blob, order ...string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	const batchSize = 256
+	timeout := 30*time.Second + time.Duration((len(files)+len(blobs))/batchSize)*time.Second
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	return pgx.BeginFunc(ctx, s.conn, func(tx pgx.Tx) error {
+		var batch pgx.Batch
+		flush := func() error {
+			if batch.Len() == 0 {
+				return nil
+			}
+			err := tx.SendBatch(ctx, &batch).Close()
+			batch = pgx.Batch{}
+			return err
+		}
+		queue := func(sql string, args ...any) error {
+			batch.Queue(sql, args...)
+			if batch.Len() >= batchSize {
+				return flush()
+			}
+			return nil
+		}
+		if core != nil {
+			batch.Queue("UPDATE orbita_state SET payload=$1 WHERE singleton", core).Exec(func(tag pgconn.CommandTag) error {
+				if tag.RowsAffected() != 1 {
+					return errors.New("missing Orbita state row")
+				}
+				return nil
+			})
+		}
+		writeFile := func(id string, f *StoredFile) error {
+			if f == nil {
+				return queue("DELETE FROM orbita_files WHERE id=$1", id)
+			}
+			if f.ID != id {
+				return errors.New("inconsistent file ID in PostgreSQL update")
+			}
+			return queue(upsertFile, fileValues(f)...)
+		}
+		ordered := make(map[string]bool, len(order))
+		for _, id := range order {
+			if f, ok := files[id]; ok && !ordered[id] {
+				if err := writeFile(id, f); err != nil {
+					return err
+				}
+				ordered[id] = true
+			}
+		}
+		for id, f := range files {
+			if !ordered[id] {
+				if err := writeFile(id, f); err != nil {
+					return err
+				}
+			}
+		}
+		for d, b := range blobs {
+			var err error
+			if b == nil {
+				err = queue("DELETE FROM orbita_blobs WHERE digest=$1", d)
+			} else {
+				err = queue(upsertBlob, blobValues(d, b)...)
+			}
+			if err != nil {
+				return err
+			}
+		}
+		return flush()
+	})
+}
+
+// Stop Main if its session (and therefore the exclusive lock) is lost.
+func (s *postgresStore) watch(ctx context.Context) error {
+	tick := time.NewTicker(5 * time.Second)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-tick.C:
+			s.mu.Lock()
+			check, cancel := context.WithTimeout(ctx, 5*time.Second)
+			err := s.conn.Ping(check)
+			cancel()
+			s.mu.Unlock()
+			if err != nil {
+				return errors.New("PostgreSQL session lost, restart Main to reload state")
+			}
+		}
+	}
+}
+
+func (s *postgresStore) close() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	_, _ = s.conn.Exec(ctx, "SELECT pg_advisory_unlock_all()")
+	_ = s.conn.Close(ctx)
+}

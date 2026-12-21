@@ -235,6 +235,7 @@ function devicesSection() {
   const devices = st.Devices || [];
   const targets = st.S3Targets || [];
   const sc = st.Scrub || {};
+  const repair = st.Repair || {};
   const rows = devices
     .map((d) => {
       const node = data.Nodes.find((n) => n.Name === d.Name);
@@ -255,6 +256,10 @@ function devicesSection() {
     .join('');
   return `<div class="block"><div class="head"><h2>Устройства</h2><button class="ghost" data-fscrub ${sc.Running ? 'disabled' : ''}>${icon('check', 16)}${sc.Running ? 'Идёт проверка' : 'Проверить целостность'}</button></div>
 ${scrubState(sc)}
+${repair.Unavailable ? `<p class="fit wait">Нет доступных копий для ${repair.Unavailable} частей. Подключите устройство, где они хранятся.</p>` : ''}
+${repair.WaitingForDevice ? `<p class="fit wait">Для ${repair.WaitingForDevice} частей не хватает независимых мест хранения. Подключите ещё один компьютер или бакет S3.</p>` : ''}
+${repair.Grace ? `<p class="quiet">Ждём возврата устройств до 5 минут. Отключено устройств — ${repair.Grace}.</p>` : ''}
+${repair.Checking || repair.Queued ? `<p class="quiet">Устройств на сверке — ${repair.Checking}. Частей в очереди на восстановление и очистку — ${repair.Queued}.</p>` : ''}
 ${devices.length ? `<div class="hostlist">${rows}</div>` : '<p class="fit wait">Устройства хранения не подключены. Пока их нет, загружаемые данные временно хранит Main.</p>'}
 </div>
 <div class="block"><div class="head"><h2>Внешние хранилища S3</h2><button class="ghost" data-fs3edit="">${icon('plus', 16)}Подключить</button></div>

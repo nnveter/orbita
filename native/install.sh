@@ -23,11 +23,12 @@ DATA=/var/lib/orbita
 OPT=/opt/orbita
 STATE=$ETC/install.state
 LOG=/var/log/orbita-install.log
-IMAGE=local/cluster-node:1.4
+IMAGE=local/cluster-node:1.5
 
 ARGS=("$@")
 DRY=0 YES=0 UNINSTALL=0 PURGE=0
 MODE="" DOMAIN="" APPS="" PORT="" PROXY="" EMAIL="" CLUSTER_NAME=""
+DATABASE_ENV=""
 
 usage() {
 	cat <<'EOF'
@@ -36,6 +37,7 @@ usage() {
   --dry-run            показать план и команды, ничего не меняя
   --yes                не спрашивать о безопасных шагах (рискованные всё равно спрашиваются)
   --mode docker|native способ установки Main (по умолчанию выбирается по системе)
+  --database-env FILE  файл с ORBITA_DATABASE_URL для внешней БД PostgreSQL
   --domain NAME        адрес панели, например cluster.example.com (HTTPS)
   --apps NAME          домен для проектов, например apps.example.com
   --port N             локальный порт Main (по умолчанию первый свободный от 18080)
@@ -52,6 +54,7 @@ while [ $# -gt 0 ]; do
 	--dry-run) DRY=1 ;;
 	--yes | -y) YES=1 ;;
 	--mode) MODE=${2:-}; shift ;;
+	--database-env) DATABASE_ENV=${2:-}; shift ;;
 	--domain) DOMAIN=${2:-}; shift ;;
 	--apps) APPS=${2:-}; shift ;;
 	--port) PORT=${2:-}; shift ;;
@@ -158,6 +161,19 @@ risky() {
 	[кКcC]*) SKIPPED+=("$label: $(showcmd "$@")"); info "Команда сохранена в итоговом списке"; return 1 ;;
 	*) SKIPPED+=("$label: $(showcmd "$@")"); info "Пропущено"; return 1 ;;
 	esac
+}
+
+# A skipped or failed restart leaves the old HTTP server reachable.
+# Stop the upgrade here instead of changing its settings or its agent.
+restart_main() {
+	local label="Перезапустить Main с новой версией"
+	if [ "$MODE" = docker ] && [ "$AGENT" = yes ]; then
+		label+=" и переподключить локальный агент с прежним томом"
+	fi
+	if ! risky "$label (короткий перерыв в работе)" "$@"; then
+		printf '  %s\n' "${SKIPPED[@]}"
+		fail "обновление не завершено. Проверьте журнал и повторите установку в терминале с подтверждением перезапуска"
+	fi
 }
 
 # remember KEY VALUE: the installation state, for updates and removal.
@@ -313,7 +329,7 @@ if [ -z "$EXISTING" ] && [ -f /etc/systemd/system/orbita-main.service ]; then EX
 title "2. Параметры установки"
 
 if [ -z "$MODE" ]; then
-	MODE=$(recall MODE)
+	MODE=$EXISTING
 	if [ -z "$MODE" ]; then
 		if [ "$DOCKER_OK" = 1 ] && [ "$HAS_COMPOSE" = 1 ]; then def=docker; else def=native; fi
 		opts=("native|Служба systemd (программа на сервере)")
@@ -321,12 +337,62 @@ if [ -z "$MODE" ]; then
 		MODE=$(choose "Как запускать Main?" "$def" "${opts[@]}")
 	fi
 fi
+if [ -n "$EXISTING" ] && [ "$MODE" != "$EXISTING" ]; then
+	fail "установлен режим $EXISTING. Смена режима требует отдельного переноса данных"
+fi
 case "$MODE" in
 docker) [ "$DOCKER_OK" = 1 ] && [ "$HAS_COMPOSE" = 1 ] || fail "для установки в Docker нужен работающий Docker с compose" ;;
 native) [ "$HAS_SYSTEMD" = 1 ] || fail "для установки службой нужен systemd; выберите --mode docker" ;;
 *) fail "--mode: docker или native" ;;
 esac
 good "Способ: $MODE"
+if [ ! -s "$ETC/main.env" ]; then
+	if [ -n "$EXISTING" ] || [ -f "$DATA/jobs.json" ] || [ -f "$DATA/jobs.json.postgres" ] ||
+		{ [ "$MODE" = docker ] && docker volume inspect orbita_queue >/dev/null 2>&1; }; then
+		fail "восстановите $ETC/main.env от прежней установки. Нельзя менять ключ администратора при обновлении"
+	fi
+elif ! grep -Eq '^CLUSTER_ADMIN_TOKEN=.{32,}$' "$ETC/main.env"; then
+	fail "проверьте CLUSTER_ADMIN_TOKEN в $ETC/main.env"
+fi
+
+# Keep credentials out of argv, logs and the installation state. Never
+# replace the password of an existing volume, even after an uninstall.
+DATABASE=json
+if [ -f "$ETC/postgres.env" ]; then
+	[ "$MODE" = docker ] && [ -z "$DATABASE_ENV" ] || fail "уже настроен PostgreSQL в Docker. Перенос базы выполняется отдельно"
+	DATABASE=managed
+elif [ "$(recall DATABASE)" = managed ] || {
+	[ -f "$ETC/database.env" ] &&
+		grep -q '^ORBITA_DATABASE_URL=postgresql://orbita:[A-Za-z0-9]*@postgres:5432/orbita?sslmode=disable$' "$ETC/database.env"
+}; then
+	fail "восстановите $ETC/postgres.env из резервной копии"
+elif [ -n "$DATABASE_ENV" ]; then
+	[ -f "$DATABASE_ENV" ] && [ "$(grep -c . "$DATABASE_ENV")" = 1 ] && grep -q '^ORBITA_DATABASE_URL=postgres\(ql\)\?://.' "$DATABASE_ENV" ||
+		fail "укажите файл с одной строкой ORBITA_DATABASE_URL=postgresql://…"
+	if [ -f "$ETC/database.env" ]; then
+		cmp -s "$DATABASE_ENV" "$ETC/database.env" || fail "файл $ETC/database.env уже есть и отличается. Для обновления программы уберите --database-env"
+		DATABASE_ENV=""
+	fi
+	DATABASE=external
+elif [ -f "$ETC/database.env" ]; then
+	grep -q '^ORBITA_DATABASE_URL=.' "$ETC/database.env" || fail "проверьте $ETC/database.env"
+	DATABASE=external
+elif [ -f "$ETC/main.env" ] && grep -q '^ORBITA_DATABASE_URL=.' "$ETC/main.env"; then
+	DATABASE=main-env
+elif [ "$(recall DATABASE)" = external ] || [ "$(recall DATABASE)" = main-env ]; then
+	fail "отсутствуют настройки прежней базы PostgreSQL. Восстановите файлы в $ETC"
+elif [ "$MODE" = docker ]; then
+	DATABASE=managed
+fi
+if [ "$DATABASE" = managed ]; then
+	[ -f "$BUNDLE/postgres-init.sql" ] && [ -f "$BUNDLE/compose.yaml" ] || fail "проверьте наличие postgres-init.sql и compose.yaml в комплекте"
+	if [ ! -f "$ETC/postgres.env" ]; then
+		volumes=$(docker volume ls --format '{{.Name}}') || fail "не удалось проверить тома PostgreSQL"
+		if grep -Fxq orbita_pgdata <<<"$volumes"; then
+			fail "найден том orbita_pgdata. Восстановите $ETC/postgres.env от этой установки"
+		fi
+	fi
+fi
 
 # The local port of Main: the previous one or the first free from 18080.
 if [ -z "$PORT" ]; then
@@ -336,6 +402,7 @@ if [ -z "$PORT" ]; then
 		while [ "$(port_owner "$PORT")" != "-" ]; do PORT=$((PORT + 1)); done
 	fi
 fi
+[[ "$PORT" =~ ^[1-9][0-9]{0,4}$ ]] && [ "$PORT" -le 65535 ] || fail "--port: укажите порт от 1 до 65535"
 good "Main будет слушать 127.0.0.1:$PORT (снаружи недоступен напрямую)"
 
 [ -n "$DOMAIN" ] || DOMAIN=$(recall DOMAIN)
@@ -380,15 +447,40 @@ fi
 good "HTTPS: $(case "$PROXY" in caddy) echo "Caddy (новый)" ;; caddy-existing) echo "существующий Caddy" ;; nginx) echo "nginx" ;; *) echo "не настраивается" ;; esac)"
 
 AGENT=$(recall AGENT)
+if [ -z "$AGENT" ] && [ -f "$ETC/agent.env" ]; then AGENT=yes; fi
 if [ -z "$AGENT" ]; then
 	if ask "Запустить на этом сервере ещё и агент (сервер будет выполнять задачи и хранить данные)?" n; then AGENT=yes; else AGENT=no; fi
 fi
+
+# Only manage a container created by this wizard. Keep the original
+# device name if the host was renamed since installation.
+agent_name=$(recall AGENT_NAME)
+old_agent=""
+if [ "$MODE" = docker ] && [ "$AGENT" = yes ]; then
+	old_agent=$(docker ps -aq --no-trunc --filter 'name=^/orbita-agent$')
+	if [ -n "$old_agent" ]; then
+		grep -q '^CLUSTER_WORKER_TOKEN=.' "$ETC/agent.env" 2>/dev/null || fail "восстановите ключ устройства в $ETC/agent.env"
+		volume=$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/data"}}{{.Name}}{{end}}{{end}}' "$old_agent")
+		[ "$volume" = orbita-agent-data ] || fail "у orbita-agent нестандартный том. Обновите этот агент вручную"
+		agent_name=$(docker inspect -f '{{range .Config.Cmd}}{{println .}}{{end}}' "$old_agent" | awk 'prev == "-name" {print; exit} {prev=$0}')
+		[ -n "$agent_name" ] || fail "не удалось определить имя существующего агента"
+	fi
+fi
+if [ -z "$agent_name" ]; then agent_name=$(hostname -s 2>/dev/null || echo server); fi
 
 # ---- 3. The plan ----
 title "3. План"
 info "Будет сделано:"
 info "  • каталоги $ETC (ключи, доступ только root), $DATA (данные), $OPT (агенты для подключения устройств)"
 [ -f "$ETC/main.env" ] && info "  • ключ администратора уже есть и не меняется" || info "  • создан ключ администратора в $ETC/main.env"
+case "$DATABASE" in
+managed) info "  • PostgreSQL 17 в Docker, том orbita_pgdata, порт БД не публикуется" ;;
+external|main-env) info "  • подключение к указанной базе PostgreSQL" ;;
+json) warn "Для systemd без --database-env сохраняется режим jobs.json" ;;
+esac
+if [ "$DATABASE" != json ]; then
+	info "  • при первом запуске с пустой базой Main перенесёт существующее состояние из jobs.json, оставив файл на месте"
+fi
 if [ "$MODE" = docker ]; then
 	info "  • загружен образ $IMAGE; проект compose «orbita» с контейнером orbita-main (127.0.0.1:$PORT)"
 else
@@ -436,6 +528,35 @@ if [ "$DRY" = 0 ]; then
 	chmod 600 "$ETC/main.env"
 fi
 
+database_file=""
+case "$DATABASE" in
+managed)
+	run install -m 644 "$BUNDLE/postgres-init.sql" "$OPT/postgres-init.sql"
+	if [ "$DRY" = 0 ]; then
+		if [ ! -f "$ETC/postgres.env" ]; then
+			admin_password=$("$BUNDLE/bin/cluster" key)
+			app_password=$("$BUNDLE/bin/cluster" key)
+			[ "${#admin_password}" -ge 32 ] && [ "${#app_password}" -ge 32 ] || fail "не удалось создать пароли PostgreSQL"
+			printf 'POSTGRES_PASSWORD=%s\nORBITA_PG_PASSWORD=%s\n' "$admin_password" "$app_password" >"$ETC/postgres.env"
+		fi
+		app_password=$(sed -n 's/^ORBITA_PG_PASSWORD=//p' "$ETC/postgres.env")
+		[[ $app_password =~ ^[A-Za-z0-9]{32,}$ ]] || fail "проверьте $ETC/postgres.env"
+		dsn="ORBITA_DATABASE_URL=postgresql://orbita:$app_password@postgres:5432/orbita?sslmode=disable"
+		if [ ! -f "$ETC/database.env" ]; then
+			printf '%s\n' "$dsn" >"$ETC/database.env"
+		elif [ "$(cat "$ETC/database.env")" != "$dsn" ]; then
+			fail "файлы postgres.env и database.env должны относиться к одной установке"
+		fi
+		chmod 600 "$ETC/postgres.env" "$ETC/database.env"
+	fi
+	;;
+external)
+	[ -z "$DATABASE_ENV" ] || run install -m 600 "$DATABASE_ENV" "$ETC/database.env"
+	database_file=$ETC/database.env
+	;;
+esac
+remember DATABASE "$DATABASE"
+
 if [ "$MODE" = docker ]; then
 	run docker load -i "$BUNDLE/bin/cluster-amd64.tar"
 	compose=$OPT/compose.yaml
@@ -458,9 +579,21 @@ EOF
 	if [ "$DRY" = 1 ]; then
 		printf '    %s$ (записать %s)%s\n' "$D" "$compose" "$N"
 	else
-		cat >"$compose" <<EOF
+		{
+			cat <<EOF
 # Written by install.sh; the project "orbita" holds only Orbita's containers.
 services:
+$caddy_service
+EOF
+			if [ "$DATABASE" = managed ]; then
+				# Share the database service, health check, mounts and networks
+				# with the local launch. Keep the existing "orbita_queue" volume.
+				sed -e '/^services:$/d' -e '/^volumes:$/,$d' \
+					-e "s|127.0.0.1:18080:|127.0.0.1:$PORT:|" \
+					-e "s|\[postgres.env\]|[$ETC/postgres.env]|" \
+					-e "s|\[main.env, database.env\]|[$ETC/main.env, $ETC/database.env]|" "$BUNDLE/compose.yaml"
+			else
+				cat <<EOF
   main:
     image: $IMAGE
     container_name: orbita-main
@@ -469,19 +602,25 @@ services:
     command: ["main", "-listen", ":8080"]
     ports:
       - "127.0.0.1:$PORT:8080"
-    env_file: [$ETC/main.env]
+    env_file: [$ETC/main.env${database_file:+, $database_file}]
     volumes: [queue:/data]
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
-$caddy_service
-volumes:
-  queue: {}
-$([ -n "$caddy_service" ] && printf '  caddy_data: {}\n  caddy_config: {}\n')
 EOF
+			fi
+			echo "volumes:"
+			if [ -n "$caddy_service" ]; then printf '  caddy_data: {}\n  caddy_config: {}\n'; fi
+			if [ "$DATABASE" = managed ]; then
+				sed '1,/^volumes:$/d' "$BUNDLE/compose.yaml"
+			else
+				echo "  queue: {}"
+			fi
+		} >"$compose"
+		docker compose -p orbita -f "$compose" config --quiet || fail "проверьте конфигурацию Compose"
 		created "$compose"
 	fi
-	if docker ps --format '{{.Names}}' 2>/dev/null | grep -qx orbita-main; then
-		risky "Перезапустить Main с новой версией (перерыв в работе панели на несколько секунд)" docker compose -p orbita -f "$compose" up -d main || true
+	if docker ps --format '{{.Names}}' 2>/dev/null | grep -qx orbita-main || [ -n "$old_agent" ]; then
+		restart_main docker compose -p orbita -f "$compose" up -d main
 	else
 		run docker compose -p orbita -f "$compose" up -d main
 	fi
@@ -490,6 +629,10 @@ else
 		run useradd --system --home-dir "$DATA" --shell /usr/sbin/nologin orbita
 	fi
 	run chown orbita:orbita "$DATA"
+	# Directories created under umask 077 otherwise hide the agent
+	# downloads from the unprivileged Main, including on 1.4 upgrades.
+	run chgrp orbita "$OPT"
+	run chmod 750 "$OPT"
 	unit=/etc/systemd/system/orbita-main.service
 	if [ "$DRY" = 1 ]; then
 		printf '    %s$ (записать %s)%s\n' "$D" "$unit" "$N"
@@ -503,6 +646,7 @@ Wants=network-online.target
 [Service]
 User=orbita
 EnvironmentFile=$ETC/main.env
+${database_file:+EnvironmentFile=$database_file}
 Environment=ORBITA_AGENT_DIR=$OPT
 WorkingDirectory=$DATA
 ExecStart=/usr/local/bin/orbita main -listen 127.0.0.1:$PORT -state $DATA/jobs.json
@@ -524,7 +668,7 @@ EOF
 		run install -m 755 "$BUNDLE/bin/cluster" /usr/local/bin/orbita.new
 		[ "$DRY" = 1 ] || mv "$unit.new" "$unit"
 		run systemctl daemon-reload
-		if risky "Перезапустить Main с новой версией (перерыв в работе панели на несколько секунд)" sh -c 'mv /usr/local/bin/orbita.new /usr/local/bin/orbita && systemctl restart orbita-main'; then :; fi
+		restart_main sh -c 'mv /usr/local/bin/orbita.new /usr/local/bin/orbita && systemctl restart orbita-main'
 	else
 		run install -m 755 "$BUNDLE/bin/cluster" /usr/local/bin/orbita
 		[ "$DRY" = 1 ] || { mv "$unit.new" "$unit"; created "$unit"; }
@@ -536,12 +680,16 @@ fi
 # Main answers on its port.
 if [ "$DRY" = 0 ]; then
 	tries=0
-	until curl -fsS -o /dev/null "http://127.0.0.1:$PORT/" 2>/dev/null; do
+	until health=$(curl --max-time 3 -fsS "http://127.0.0.1:$PORT/healthz" 2>/dev/null); do
 		tries=$((tries + 1))
-		[ "$tries" -lt 30 ] || fail "Main не отвечает на 127.0.0.1:$PORT; журнал: $([ "$MODE" = docker ] && echo "docker logs orbita-main" || echo "journalctl -u orbita-main")"
+		[ "$tries" -lt 300 ] || fail "Main не отвечает на 127.0.0.1:$PORT. Проверьте ход миграции: $([ "$MODE" = docker ] && echo "docker logs orbita-main" || echo "journalctl -u orbita-main")"
 		sleep 1
 	done
-	good "Main работает на 127.0.0.1:$PORT"
+	backend=PostgreSQL
+	[ "$DATABASE" = json ] && backend=JSON
+	[[ "$health" == *"\"Version\":\"${IMAGE##*:}\""* && "$health" == *"\"Database\":\"$backend\""* ]] ||
+		fail "на порту $PORT запущена другая версия Main или выбран другой тип базы данных"
+	good "Main ${IMAGE##*:} работает на 127.0.0.1:$PORT ($backend)"
 fi
 
 # ---- 5. HTTPS ----
@@ -751,20 +899,41 @@ fi
 if [ "$AGENT" = yes ]; then
 	title "7. Агент на этом сервере"
 	adm=$(sed -n 's/^CLUSTER_ADMIN_TOKEN=//p' "$ETC/main.env" 2>/dev/null || true)
-	name=$(hostname -s 2>/dev/null || echo server)
+	name=$agent_name
 	if [ "$DRY" = 1 ]; then
-		printf '    %s$ (выпустить ключ устройства %s и запустить агент)%s\n' "$D" "$name" "$N"
-	elif [ -f "$ETC/agent.env" ]; then
+		if [ -f "$ETC/agent.env" ]; then
+			info "Сохранить прежний ключ и данные агента $name"
+		else
+			info "Выпустить ключ устройства $name и запустить агент"
+		fi
+	elif [ -f "$ETC/agent.env" ] && [ "$MODE" = native ]; then
 		good "Агент уже настроен"
+	elif [ -n "$old_agent" ] &&
+		[ "$(docker inspect -f '{{.State.Running}} {{.Image}} {{.HostConfig.NetworkMode}}' "$old_agent")" = \
+		  "$(docker inspect -f 'true {{.Image}} container:{{.Id}}' orbita-main)" ]; then
+		# Restarting an unchanged agent would interrupt active jobs and
+		# leave its name reserved on the running Main until lease expiry.
+		good "Агент $name уже запущен с текущим Main"
 	else
-		tok=$(curl -fsS -X POST -H "Authorization: Bearer $adm" -d "{\"Action\":\"issue\",\"Name\":\"$name\"}" "http://127.0.0.1:$PORT/action" | sed -n 's/.*"Token":"\([^"]*\)".*/\1/p')
-		[ -n "$tok" ] || fail "Main не выпустил ключ устройства (возможно, устройство $name уже есть)"
-		printf 'CLUSTER_WORKER_TOKEN=%s\n' "$tok" >"$ETC/agent.env"
-		chmod 600 "$ETC/agent.env"
+		if [ ! -f "$ETC/agent.env" ]; then
+			tok=$(curl -fsS -X POST -H "Authorization: Bearer $adm" -d "{\"Action\":\"issue\",\"Name\":\"$name\"}" "http://127.0.0.1:$PORT/action" | sed -n 's/.*"Token":"\([^"]*\)".*/\1/p')
+			[ -n "$tok" ] || fail "Main не выпустил ключ устройства (возможно, устройство $name уже есть)"
+			printf 'CLUSTER_WORKER_TOKEN=%s\n' "$tok" >"$ETC/agent.env"
+			chmod 600 "$ETC/agent.env"
+		fi
+		remember AGENT_NAME "$name"
 		if [ "$MODE" = docker ]; then
+			# The old agent shares the previous Main's network namespace.
+			# Rejoin the current Main with the original identity and volume.
+			if [ -n "$old_agent" ]; then
+				run docker stop "$old_agent"
+				run docker rename "$old_agent" "orbita-agent-before-${old_agent:0:12}"
+			fi
 			run docker run -d --name "orbita-agent" --restart unless-stopped --network container:orbita-main \
 				--read-only --tmpfs /tmp:exec,size=2g -v orbita-agent-data:/data --cap-drop=ALL --security-opt=no-new-privileges \
 				--env-file "$ETC/agent.env" "$IMAGE" worker -server http://127.0.0.1:8080 -name "$name" -cpu max -memory-mib max -profiles /opt/orbita/docker.json
+			[ "$(docker inspect -f '{{.State.Running}}' orbita-agent)" = true ] || fail "агент не запущен. Проверьте docker logs orbita-agent"
+			if [ -n "$old_agent" ]; then run docker rm "$old_agent"; fi
 		else
 			cat >/etc/systemd/system/orbita-agent.service <<EOF
 [Unit]
@@ -791,7 +960,7 @@ EOF
 			run systemctl daemon-reload
 			run systemctl enable --now orbita-agent
 		fi
-		good "Агент $name подключён: он появится на вкладке «Устройства»"
+		good "Агент $name запущен. Проверьте подключение на вкладке «Устройства»"
 	fi
 fi
 
@@ -807,10 +976,14 @@ else
 	info "Панель доступна только с сервера. С вашего компьютера откройте туннель:"
 	info "  ssh -L $PORT:127.0.0.1:$PORT $(whoami)@<адрес сервера>    и затем http://127.0.0.1:$PORT"
 fi
-info "Ключ администратора: sudo cat $ETC/main.env  (значение после «=»)"
+info "Ключ администратора: sudo grep '^CLUSTER_ADMIN_TOKEN=' $ETC/main.env  (значение после «=»)"
 info "Журнал Main: $([ "$MODE" = docker ] && echo "docker logs -f orbita-main" || echo "journalctl -u orbita-main -f")"
 info "Журнал установки: $LOG; удаление: sudo ./install.sh --uninstall"
-info "После входа откроется мастер первоначальной настройки; не забудьте скачать резервную копию в «Настройках»."
+if [ -n "$EXISTING" ]; then
+	info "Проверьте устройства, задания и скачивание файлов в панели. Сохраните новую резервную копию в «Настройках»."
+else
+	info "После входа откроется мастер первоначальной настройки. Скачайте резервную копию в «Настройках»."
+fi
 if [ ${#SKIPPED[@]} -gt 0 ]; then
 	title "Пропущенные шаги: выполните их, когда будет удобно"
 	printf '  %s\n' "${SKIPPED[@]}"
