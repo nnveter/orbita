@@ -25,8 +25,9 @@ type bad string
 func (e bad) Error() string { return string(e) }
 
 type request struct {
-	Agent *AgentSettings `json:",omitempty"`
-	Cron  string         `json:",omitempty"`
+	Agent    *AgentSettings `json:",omitempty"`
+	Settings *Settings      `json:",omitempty"`
+	Cron     string         `json:",omitempty"`
 	Plan
 	Task
 	ID, Action string
@@ -116,6 +117,8 @@ func (q *queue) action(a request, now time.Time) (any, error) {
 		return q.scheduleAction(a, nil, now)
 	case "purge":
 		return q.purge()
+	case "cluster-settings":
+		return q.clusterSettings(a.Settings)
 	case "configure", "configure-reset", "reload-profiles":
 		if !safeName.MatchString(a.Name) {
 			return nil, bad("Некорректное имя устройства")
@@ -125,7 +128,7 @@ func (q *queue) action(a request, now time.Time) (any, error) {
 			db.Agents = map[string]AgentSettings{}
 		}
 		old := db.Agents[a.Name]
-		next := AgentSettings{Rev: old.Rev + 1, Updated: now.Unix(), Profiles: old.Profiles, Machine: old.Machine, Labels: old.Labels, Drain: old.Drain}
+		next := AgentSettings{Rev: old.Rev + 1, Updated: now.Unix(), Profiles: old.Profiles, Machine: old.Machine, Labels: old.Labels, Drain: old.Drain, Maintenance: old.Maintenance, MaintenanceUntil: old.MaintenanceUntil}
 		switch a.Action {
 		case "configure":
 			s := a.Agent
@@ -315,7 +318,7 @@ func (q *queue) find(id string) (Job, bool) {
 	return Job{}, false
 }
 
-var mimes = map[string]string{"/": "text/html; charset=utf-8", "/app.js": "text/javascript; charset=utf-8", "/style.css": "text/css; charset=utf-8", "/latin.woff2": "font/woff2", "/cyrillic.woff2": "font/woff2", "/art.js": "text/javascript; charset=utf-8", "/favicon.svg": "image/svg+xml", "/theme.js": "text/javascript; charset=utf-8", "/hosting.js": "text/javascript; charset=utf-8", "/users.js": "text/javascript; charset=utf-8", "/storage.js": "text/javascript; charset=utf-8", "/newtask.js": "text/javascript; charset=utf-8"}
+var mimes = map[string]string{"/": "text/html; charset=utf-8", "/app.js": "text/javascript; charset=utf-8", "/style.css": "text/css; charset=utf-8", "/latin.woff2": "font/woff2", "/cyrillic.woff2": "font/woff2", "/art.js": "text/javascript; charset=utf-8", "/favicon.svg": "image/svg+xml", "/theme.js": "text/javascript; charset=utf-8", "/hosting.js": "text/javascript; charset=utf-8", "/users.js": "text/javascript; charset=utf-8", "/storage.js": "text/javascript; charset=utf-8", "/newtask.js": "text/javascript; charset=utf-8", "/settings.js": "text/javascript; charset=utf-8"}
 
 func (q *queue) api(admin, worker string) http.Handler {
 	isAdmin := func(r *http.Request) bool {
@@ -338,6 +341,17 @@ func (q *queue) api(admin, worker string) http.Handler {
 		}
 		if isS3(r) {
 			q.s3API(w, r)
+			return
+		}
+		if r.URL.Path == "/backup" {
+			w.Header().Set("Cache-Control", "no-store")
+			if r.Method != "GET" || !isAdmin(r) {
+				q.deny(r)
+				http.Error(w, "Только для администратора", http.StatusUnauthorized)
+				return
+			}
+			q.record(r, "backup", "", "", "")
+			q.serveBackup(w)
 			return
 		}
 		if r.URL.Path == davPrefix || strings.HasPrefix(r.URL.Path, davPrefix+"/") {

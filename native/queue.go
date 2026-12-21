@@ -1004,7 +1004,8 @@ func (q *queue) status() any {
 	}
 	sort.Strings(keys)
 	return map[string]any{"Nodes": list, "Jobs": jobs, "Keys": keys, "Version": version, "Now": time.Now().UnixMilli(), "Since": q.started.Unix(), "History": q.history, "Hosting": q.hostingView(nil),
-		"Agents": q.Agents, "MainDisk": mainDisk(q.file), "InDocker": inDocker, "Storage": q.storageView(nil), "Schedules": q.Schedules, "RequireDiskCrypt": q.RequireDiskCrypt}
+		"Agents": q.Agents, "MainDisk": mainDisk(q.file), "InDocker": inDocker, "Storage": q.storageView(nil), "Schedules": q.Schedules, "RequireDiskCrypt": q.RequireDiskCrypt,
+		"Settings": q.settingsView()}
 }
 
 // inDocker tells the panel whether Main itself runs in a container, which

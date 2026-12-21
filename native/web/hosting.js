@@ -103,7 +103,6 @@ function renderHosting() {
       : [
           ['projects', 'Проекты'],
           ['devices', 'Устройства'],
-          ['settings', 'Настройки'],
         ];
   put(
     $('hostTabs'),
@@ -112,7 +111,7 @@ function renderHosting() {
       : '',
   );
   $('navHosting').textContent = (h.Projects || []).filter((p) => p.State === 'building' || p.State === 'queued').length || '';
-  const body = { projects: projectsTab, devices: devicesTab, settings: settingsTab }[hostTab] || projectsTab;
+  const body = { projects: projectsTab, devices: devicesTab }[hostTab] || projectsTab;
   put($('hostBody'), body(h));
 }
 
@@ -197,8 +196,8 @@ function devicesTab(h) {
 <p class="legend">Проекты пользователей размещаются только на устройствах с отметкой «Для пользователей». Копии одного проекта всегда располагаются на разных устройствах; при отключении устройства его копии переносятся на другие.</p>`;
 }
 
-function settingsTab(h) {
-  const s = h.Settings || {};
+// projectAddresses explains how projects are reached; the settings show it.
+function projectAddresses(h) {
   const caddy = h.Domain
     ? `{
   on_demand_tls {
@@ -213,18 +212,12 @@ https:// {
   reverse_proxy 127.0.0.1:18080
 }`
     : '';
-  return `<form id="hostSettings" class="grid narrow">
-<label>Публичный адрес Main<input id="publicURL" placeholder="https://cluster.example.com" value="${esc(s.PublicURL || '')}"></label>
-<p class="hint">Используется для webhook GitHub, ссылок в статусах коммитов и проверки DNS собственных доменов. При отсутствии HTTPS-адреса Main проверяет наличие новых коммитов один раз в минуту.${!s.PublicURL && location.protocol === 'https:' ? ` <button type="button" class="link" data-fill-url>Подставить ${esc(location.origin)}</button>` : ''}</p>
-<div class="actions"><button class="primary">Сохранить</button></div>
-</form>
-<div class="block"><div class="head"><h2>Адреса проектов</h2></div>
-${
+  return `${
   h.Domain
     ? `<p>Проекты доступны по адресам <code>имя.${esc(h.Domain)}</code>, предварительные версии — <code>имя-xxxxxx.${esc(h.Domain)}</code>. Собственные домены подключаются в параметрах проекта.</p>
 <h3>Caddy</h3><p class="hint">Создайте DNS-записи <code>*.${esc(h.Domain)}</code> и собственных доменов, указывающие на сервер. Приведённый блок Caddyfile обеспечивает выпуск сертификатов для всех проектов и доменов, зарегистрированных в Main.</p><pre id="caddyCfg">${esc(caddy)}</pre><div class="row"><button data-copy="caddyCfg">${icon('copy', 16)}Скопировать</button></div>`
     : `<p class="prose">Проекты доступны по адресам вида <code>${esc(location.origin)}/s/имя/</code>. Для назначения проектам отдельных поддоменов и подключения собственных доменов с HTTPS задайте на Main переменную <code>ORBITA_HOSTING_DOMAIN=apps.example.com</code> и перезапустите его.</p>`
-}</div>`;
+}`;
 }
 
 /* Project sheet */

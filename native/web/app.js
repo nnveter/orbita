@@ -370,19 +370,21 @@ $('logout').onclick = logout;
 document.querySelectorAll('.host').forEach((n) => (n.textContent = location.host));
 
 /* Navigation */
-const titles = { home: 'Обзор', jobs: 'Задачи', hosting: 'Хостинг', storage: 'Хранилище', nodes: 'Устройства', users: 'Пользователи', log: 'Журнал', account: 'Лимиты' };
+let settingsDirty = false;
+const titles = { home: 'Обзор', jobs: 'Задачи', hosting: 'Хостинг', storage: 'Хранилище', nodes: 'Устройства', users: 'Пользователи', log: 'Журнал', account: 'Лимиты', settings: 'Настройки' };
 // views returns the sections the current role may open.
 const views = () =>
   role === 'tenant'
     ? [...(can('compute') ? ['jobs'] : []), ...(can('hosting') ? ['hosting'] : []), ...(can('compute') ? ['storage'] : []), 'account']
-    : ['home', 'jobs', 'hosting', 'storage', 'nodes', 'users', 'log'];
+    : ['home', 'jobs', 'hosting', 'storage', 'nodes', 'users', 'log', 'settings'];
 function route() {
   const allowed = views();
   view = location.hash.slice(1);
   if (!allowed.includes(view)) view = allowed[0];
   $('new').hidden = !(view === 'home' || view === 'jobs' || view === 'nodes') || (role === 'tenant' && !can('compute'));
   $('newProject').hidden = view !== 'hosting';
-  $('add').hidden = role === 'tenant' || view === 'users';
+  $('add').hidden = role === 'tenant' || view === 'users' || view === 'settings';
+  settingsDirty = false;
   page = 0;
   for (const a of document.querySelectorAll('.rail nav a'))
     a.hash === '#' + view ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current');
@@ -439,13 +441,14 @@ function lede() {
   if (view === 'nodes') {
     if (!n) return 'Подключённые устройства отсутствуют. Для запуска задач необходимо подключить хотя бы одно устройство.';
     const plain = data.Nodes.filter((x) => x.DiskCrypt !== 'on').length;
-    return `${count(n, 'устройство', 'устройства', 'устройств')} в сети: <b>${nf(t.cpu, 0)} CPU</b> и <b>${mib(t.mem)}</b>. Сейчас нагрузка ${nf(t.usedCPU)} CPU, свободно для новых задач ${nf(t.freeCPU, 0)} CPU.
-<label class="check cryptRule" title="Файлы и код в хранилище зашифрованы всегда. Чтобы запустить код, устройство держит его на своём диске в открытом виде, как при BitLocker: защиту на диске даёт шифрование диска операционной системой."><input type="checkbox" data-diskcrypt ${data.RequireDiskCrypt ? 'checked' : ''}><span>Запускать код только на устройствах с зашифрованным диском (BitLocker, FileVault, LUKS)${plain ? `. <span class="${data.RequireDiskCrypt ? 'warnText' : 'muted'}">Без шифрования диска: ${plain} из ${n}.</span>` : ''}</span></label>`;
+    const rule = data.RequireDiskCrypt && plain ? ` <b class="warnText">Код выполняется только на зашифрованных дисках; без шифрования: ${plain} из ${n}.</b>` : '';
+    return `${count(n, 'устройство', 'устройства', 'устройств')} в сети: <b>${nf(t.cpu, 0)} CPU</b> и <b>${mib(t.mem)}</b>. Сейчас нагрузка ${nf(t.usedCPU)} CPU, свободно для новых задач ${nf(t.freeCPU, 0)} CPU.${rule}`;
   }
   if (view === 'hosting') return hostingLede();
   if (view === 'users') return usersLede();
   if (view === 'storage') return storageLede();
   if (view === 'account') return accountLede();
+  if (view === 'settings') return settingsLede();
   if (view === 'jobs') {
     const base = `${count(data.Jobs.length, 'задача', 'задачи', 'задач')} в истории, ${c.running} выполняется, ${c.pending} в очереди.`;
     if (role !== 'tenant' || !data.Account) return base;
@@ -478,8 +481,10 @@ function render() {
   if (view === 'hosting') renderHosting();
   if (view === 'users') renderUsers();
   if (view === 'storage') renderStorage();
+  if (view === 'settings') renderSettings();
   $('navUsers').textContent = data.Hosting?.Tenants?.length || '';
   markSelected();
+  maybeWizard();
 }
 const rank = (j) => ({ running: 0, pending: 1 })[j.State] ?? 2;
 // ownerName0 names a user by ID, or returns '' when the ID is no user's.
@@ -1136,39 +1141,33 @@ async function base64(file) {
   return btoa(bin);
 }
 /* Pairing a device: issue a key and hand out ready-to-run commands */
+// pairSteps marks the step of the pairing dialog.
+const pairSteps = (n) =>
+  `<ol class="steps">${['Параметры устройства', 'Запуск агента'].map((t, i) => `<li class="${i + 1 < n ? 'done' : i + 1 === n ? 'now' : ''}"><span>${i + 1 < n ? icon('check', 14) : i + 1}</span>${t}</li>`).join('')}</ol>`;
+
 function pair() {
   modal(
     'Подключить устройство',
-    `<form id="pairForm" class="grid">
-<label>Имя устройства<input id="pName" maxlength="64" placeholder="Home-PC" required pattern="[\\p{L}0-9._\\-]{1,64}" autocomplete="off"></label>
-<div class="lbl">Где будет работать агент
-<div class="segmented" role="radiogroup" aria-label="Платформа">
-  <label><input type="radio" name="platform" value="windows" checked>${icon('windows', 16)}Windows</label>
-  <label><input type="radio" name="platform" value="linux">${icon('linux', 16)}Linux</label>
-  <label><input type="radio" name="platform" value="docker">${icon('docker', 16)}Docker</label>
-</div></div>
-<label class="check"><input type="checkbox" id="pMax" checked>Отдать кластеру все ресурсы устройства</label>
+    `${pairSteps(1)}<form id="pairForm" class="grid">
+<label>Имя устройства<input id="pName" maxlength="64" placeholder="Например: Home-PC" required pattern="[\\p{L}0-9._\\-]{1,64}" autocomplete="off"></label>
+<section class="pairGroup"><h4>Ресурсы</h4>
+<label class="check"><input type="checkbox" id="pMax" checked>Все ресурсы устройства, кроме резерва до 2 ГиБ памяти для системы</label>
 <div class="cols" id="pLimits" hidden><label>CPU<input id="pCPU" type="number" value="2" min="1" max="4096"></label><label>Память, МиБ<input id="pMem" type="number" value="2048" min="128"></label></div>
-<p class="hint" id="pMaxHint">Все процессоры и вся память, за вычетом до 2 ГиБ для операционной системы.</p>
-<label>Папка для данных и кэша<input id="pWork" placeholder="Необязательно, например D:\\orbita или /data/orbita" autocomplete="off" spellcheck="false"></label>
-<p class="hint">Временные файлы задач, результаты сборок и кэш кода. Свободное место этого диска предоставляется кластеру.</p>
-<label class="check"><input type="checkbox" id="pGPU">Есть видеокарта NVIDIA, разрешить задачи с GPU</label>
-<label class="check"><input type="checkbox" id="pCode">Разрешить загружаемый код (exe, скрипты, проекты)</label>
-<label class="check"><input type="checkbox" id="pHost">Разрешить хостинг сайтов и приложений</label>
-<label class="check" id="pDockerRow"><input type="checkbox" id="pDocker">Разрешить контейнерные проекты (требуется установленный Docker)</label>
-<div class="cols" id="pHostRow" hidden><label>Порт для прямого доступа с Main<input id="pPort" type="number" min="1" max="65535" placeholder="Необязательно, например 8790"></label></div>
-<p class="hint" id="pHostHint" hidden>Без открытого порта трафик передаётся через исходящий туннель, публичный IP-адрес не требуется. При открытом порте Main проверяет прямую доступность устройства и подключается к нему напрямую, что сокращает задержку.</p>
-<p class="hint" id="pCodeHint" hidden>Агент будет выполнять загружаемые через панель программы с правами своей учётной записи. Параметр рекомендуется включать только на доверенных устройствах; наиболее надёжным является запуск агента в контейнере Docker.</p>
-<div class="actions"><button class="primary">Выпустить ключ и получить команды</button></div></form>`,
+<label>Папка для данных<input id="pWork" placeholder="Необязательно, например D:\\orbita или /data/orbita" autocomplete="off" spellcheck="false"></label></section>
+<section class="pairGroup"><h4>Разрешения</h4>
+<label class="check"><input type="checkbox" id="pCode">Загружаемый код: программы, скрипты, сборки проектов</label>
+<p class="hint" id="pCodeHint" hidden>Код выполняется с правами учётной записи агента. Включайте только на доверенных устройствах; надёжнее всего запуск агента в Docker.</p>
+<label class="check"><input type="checkbox" id="pHost">Хостинг сайтов и приложений</label>
+<div class="pairSub" id="pHostRow" hidden><label class="check"><input type="checkbox" id="pDocker">Контейнерные проекты (на устройстве установлен Docker)</label>
+<label>Порт для прямого доступа<input id="pPort" type="number" min="1" max="65535" placeholder="Необязательно; без порта трафик идёт через туннель"></label></div>
+<label class="check"><input type="checkbox" id="pGPU">Видеокарта NVIDIA для задач с GPU</label></section>
+<div class="actions"><button class="primary">Выпустить ключ</button></div></form>`,
   );
   const f = $('pairForm');
   const sync = () => {
     $('pLimits').hidden = $('pMax').checked;
-    $('pMaxHint').hidden = !$('pMax').checked;
     $('pCodeHint').hidden = !$('pCode').checked;
-    $('pHostRow').hidden = $('pHostHint').hidden = !$('pHost').checked;
-    // An agent inside a container has no Docker of its own.
-    $('pDockerRow').hidden = !$('pHost').checked || f.platform.value === 'docker';
+    $('pHostRow').hidden = !$('pHost').checked;
   };
   f.oninput = sync;
   sync();
@@ -1180,7 +1179,6 @@ function pair() {
     try {
       const o = {
         name: $('pName').value.trim(),
-        platform: f.platform.value,
         max: $('pMax').checked,
         cpu: +$('pCPU').value,
         mem: +$('pMem').value,
@@ -1188,7 +1186,7 @@ function pair() {
         code: $('pCode').checked,
         host: $('pHost').checked,
         work: $('pWork').value.trim(),
-        docker: $('pHost').checked && f.platform.value !== 'docker' && $('pDocker').checked,
+        dockerProjects: $('pHost').checked && $('pDocker').checked,
         port: $('pHost').checked ? +$('pPort').value || 0 : 0,
       };
       const res = await act('issue', { Name: o.name });
@@ -1245,30 +1243,54 @@ function pairingCommands(o, key) {
 }
 
 function showPairing(o, key) {
-  const c = pairingCommands(o, key);
+  const guess = /Windows/.test(navigator.userAgent) ? 'windows' : 'linux';
   const block = (id, title, text, note = '') =>
-    `<h3>${title}</h3>${note ? `<p class="hint" style="margin:0 0 10px">${note}</p>` : ''}<pre id="${id}" class="cmd">${esc(text)}</pre><div class="row"><button type="button" data-copy="${id}">${icon('copy', 16)}Скопировать</button></div>`;
-  let html = `<p class="hint" style="margin:0 0 12px">Ключ отображается однократно и уже включён в приведённые ниже команды.</p>
-<div class="keyline"><pre id="secret" class="secret">${esc(key)}</pre><button type="button" data-copy="secret" title="Скопировать ключ">${icon('copy', 16)}</button></div>`;
-  if (c.local)
-    html += `<p class="fit wait">Main открыт по локальному адресу, поэтому команды применимы только на этом компьютере. Для подключения других устройств откройте панель по HTTPS-адресу сервера.</p>`;
-  if (o.platform === 'windows')
-    html += `<h3>Рекомендуемый способ</h3><p class="hint" style="margin:0 0 10px">Скачайте установщик на устройство и запустите его двойным щелчком. Установщик самостоятельно загрузит агент с Main и подключит устройство.</p>
-<div class="row"><button type="button" class="primary" data-file="win">${icon('download', 16)}Скачать установщик orbita-${esc(o.name)}.cmd</button><button type="button" data-agent="windows-amd64">${icon('download', 16)}cluster.exe</button></div>
+    `<h4>${title}</h4>${note ? `<p class="hint">${note}</p>` : ''}<div class="cmdbox"><pre id="${id}" class="cmd">${esc(text)}</pre><button type="button" class="ghost icon" data-copy="${id}" title="Скопировать" aria-label="Скопировать">${icon('copy', 16)}</button></div>`;
+  // Commands for one platform: an agent in a container runs no containers.
+  const panel = (platform) => {
+    const c = pairingCommands({ ...o, platform, docker: o.dockerProjects && platform !== 'docker' }, key);
+    if (platform === 'windows')
+      return `<div class="row"><button type="button" class="primary" data-file="win">${icon('download', 16)}Скачать установщик</button><button type="button" data-agent="windows-amd64">${icon('download', 16)}cluster.exe</button></div>
+<p class="hint">Установщик запускается двойным щелчком: он загрузит агент с Main и подключит устройство.</p>
 ${block('winCmd', 'Или одной командой в PowerShell', c.win.oneLiner)}`;
-  if (o.platform === 'linux')
-    html += `<div class="row"><button type="button" class="primary" data-file="sh">${icon('download', 16)}Скачать скрипт orbita-${esc(o.name)}.sh</button><button type="button" data-agent="linux-amd64">${icon('download', 16)}Агент для Linux</button></div>
-${block('linuxCmd', 'Команды для терминала', c.linux, 'Агент работает, пока открыт терминал. Для постоянной работы рекомендуется оформить его как службу systemd или использовать Docker.')}`;
-  if (o.platform === 'docker')
-    html += block(
-      'dockerCmd',
-      'Команда Docker',
-      c.docker,
-      'Предварительно загрузите образ из комплекта командой docker load -i bin/cluster-amd64.tar. Контейнер перезапускается автоматически вместе с Docker.' +
-        (o.max ? ' Лимиты не заданы, поэтому контейнеру доступны все ресурсы, выделенные Docker.' : ''),
-    );
-  html += `<p class="hint" style="margin-top:20px">Устройство появится на вкладке «Устройства» в течение нескольких секунд после запуска агента.</p>`;
-  modal('Подключение ' + o.name, html);
+    if (platform === 'linux')
+      return `<div class="row"><button type="button" class="primary" data-file="sh">${icon('download', 16)}Скачать скрипт</button><button type="button" data-agent="linux-amd64">${icon('download', 16)}Агент для Linux</button></div>
+${block('linuxCmd', 'Команды для терминала', c.linux, 'Агент работает, пока открыт терминал; для постоянной работы оформите его службой systemd или используйте Docker.')}`;
+    return block('dockerCmd', 'Команда Docker', c.docker, 'Образ загружается из комплекта: docker load -i bin/cluster-amd64.tar. Контейнер перезапускается вместе с Docker.');
+  };
+  const local = location.protocol === 'http:';
+  const html = `${pairSteps(2)}
+<div class="keyline"><span class="muted">Ключ устройства ${esc(o.name)}</span><pre id="secret" class="secret">${esc(key)}</pre><button type="button" class="ghost icon" data-copy="secret" title="Скопировать ключ" aria-label="Скопировать ключ">${icon('copy', 16)}</button></div>
+<p class="hint">Ключ показывается один раз и уже включён в команды ниже.</p>
+${local ? '<p class="fit wait">Панель открыта по локальному адресу: команды подходят только для этого компьютера. Для других устройств откройте панель по публичному адресу Main.</p>' : ''}
+<div class="segmented" role="radiogroup" aria-label="Платформа">${[
+    ['windows', 'Windows'],
+    ['linux', 'Linux'],
+    ['docker', 'Docker'],
+  ]
+    .map(([v, t]) => `<label><input type="radio" name="pairOs" value="${v}" ${v === guess ? 'checked' : ''}>${icon(v, 16)}${t}</label>`)
+    .join('')}</div>
+<div id="pairPanel" class="pairPanel">${panel(guess)}</div>
+<div class="pairWait" id="pairWait"><span class="spinner" aria-hidden="true"></span>Ожидание подключения ${esc(o.name)}…</div>
+<div class="actions"><button type="button" class="primary" data-close-modal>Готово</button></div>`;
+  let platform = guess;
+  modal('Подключить устройство', html);
+  $('modalBody').querySelectorAll('input[name=pairOs]').forEach((r) =>
+    r.addEventListener('change', () => {
+      platform = r.value;
+      $('pairPanel').innerHTML = panel(platform);
+    }),
+  );
+  // The dialog notices when the agent connects.
+  const watch = setInterval(() => {
+    const w = $('pairWait');
+    if (!w || !$('modal').open) return clearInterval(watch);
+    if (data.Nodes.some((n) => n.Name === o.name)) {
+      w.classList.add('ok');
+      w.innerHTML = `${icon('check', 16)}Устройство ${esc(o.name)} подключено`;
+      clearInterval(watch);
+    }
+  }, 1000);
   const save = (name, text, type) => {
     const a = document.createElement('a');
     a.href = URL.createObjectURL(new Blob([text], { type }));
@@ -1279,6 +1301,8 @@ ${block('linuxCmd', 'Команды для терминала', c.linux, 'Аге
   $('modalBody').onclick = async (e) => {
     const b = e.target.closest('button');
     if (!b) return;
+    if (b.matches('[data-close-modal]')) return closeLayer($('modal'));
+    const c = pairingCommands({ ...o, platform, docker: o.dockerProjects && platform !== 'docker' }, key);
     if (b.dataset.file === 'win') save(`orbita-${o.name}.cmd`, c.win.script, 'application/octet-stream');
     if (b.dataset.file === 'sh') save(`orbita-${o.name}.sh`, '#!/bin/sh\nset -e\n' + c.linux + '\n', 'text/x-sh');
     if (b.dataset.agent) {

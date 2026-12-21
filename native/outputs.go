@@ -186,7 +186,10 @@ func (q *queue) receiveOutput(w http.ResponseWriter, r *http.Request, key string
 		stored = fmt.Sprintf("%s/part-%04d/%s", folder, j.Index, name)
 	}
 	http.NewResponseController(w).SetReadDeadline(time.Time{})
-	f := StoredFile{ID: randomID(), Name: clip(stored, 200), Owner: j.Owner, Replicas: defaultReplicas, Created: time.Now().Unix()}
+	q.Lock()
+	copies := q.folderReplicas(j.Owner, clip(stored, 200))
+	q.Unlock()
+	f := StoredFile{ID: randomID(), Name: clip(stored, 200), Owner: j.Owner, Replicas: copies, Created: time.Now().Unix()}
 	out, err := q.upload(r.Context(), r.Body, f, chunkSize(r.ContentLength, 0), limit)
 	if err != nil {
 		if _, isBad := err.(bad); isBad && err.Error() == "Файл пуст" {

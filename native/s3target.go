@@ -34,6 +34,8 @@ type S3Target struct {
 	PathStyle                bool   `json:",omitempty"`
 	Shared                   bool   `json:",omitempty"` // may keep users' chunks
 	Drain                    bool   `json:",omitempty"`
+	Maintenance              bool   `json:",omitempty"`
+	MaintenanceUntil         int64  `json:",omitempty"`
 	DiskMiB                  int    `json:",omitempty"` // 0: no limit
 	Created                  int64
 	LastError                string `json:",omitempty"`
@@ -212,7 +214,7 @@ func (q *queue) s3Holders(owner string, needMiB int, exclude []string, used map[
 	var out []holder
 	for _, t := range q.S3Targets {
 		name := t.holder()
-		if t.Drain || slices.Contains(exclude, name) || owner != "" && !t.Shared || used[q.machineOf(name)] {
+		if t.Drain || q.resting(name) || slices.Contains(exclude, name) || owner != "" && !t.Shared || used[q.machineOf(name)] {
 			continue
 		}
 		free := 1 << 30
@@ -333,7 +335,8 @@ func (q *queue) noteS3(id string, err error) {
 
 type s3TargetView struct {
 	ID, Name, Endpoint, Region, Bucket, Prefix, AccessKey string
-	PathStyle, Shared, Drain                              bool
+	PathStyle, Shared, Drain, Maintenance                 bool
+	MaintenanceUntil                                      int64
 	DiskMiB, StoredMiB, Chunks                            int
 	LastError                                             string
 	LastErrorAt, LastOK                                   int64
@@ -350,8 +353,9 @@ func (q *queue) s3TargetViews() []s3TargetView {
 				n++
 			}
 		}
-		out = append(out, s3TargetView{t.ID, t.Name, t.Endpoint, t.Region, t.Bucket, t.Prefix, t.AccessKey, t.PathStyle, t.Shared, t.Drain,
-			t.DiskMiB, stored[t.holder()], n, t.LastError, t.LastErrorAt, t.LastOK})
+		out = append(out, s3TargetView{ID: t.ID, Name: t.Name, Endpoint: t.Endpoint, Region: t.Region, Bucket: t.Bucket, Prefix: t.Prefix, AccessKey: t.AccessKey,
+			PathStyle: t.PathStyle, Shared: t.Shared, Drain: t.Drain, Maintenance: q.resting(t.holder()), MaintenanceUntil: t.MaintenanceUntil,
+			DiskMiB: t.DiskMiB, StoredMiB: stored[t.holder()], Chunks: n, LastError: t.LastError, LastErrorAt: t.LastErrorAt, LastOK: t.LastOK})
 	}
 	return out
 }
@@ -407,7 +411,7 @@ func (q *queue) saveS3Target(in S3Target) (any, error) {
 		in.ID, in.Created = rand.Text(), time.Now().Unix()
 		db.S3Targets = append(db.S3Targets, in)
 	} else {
-		in.Created, in.Drain = old.Created, old.Drain
+		in.Created, in.Drain, in.Maintenance, in.MaintenanceUntil = old.Created, old.Drain, old.Maintenance, old.MaintenanceUntil
 		for i := range db.S3Targets {
 			if db.S3Targets[i].ID == in.ID {
 				db.S3Targets[i] = in

@@ -111,7 +111,7 @@ func (q *queue) folderReplicas(owner, p string) int {
 			}
 		}
 		if dir == "" {
-			return defaultReplicas
+			return q.defaultCopies()
 		}
 	}
 }
@@ -177,7 +177,7 @@ func (q *queue) removeFiles(db *database, gone func(StoredFile) bool) int {
 // expireStorage empties the trash after a week and drops stale upload
 // sessions. Called with q locked.
 func (q *queue) expireStorage(now time.Time) {
-	old := func(f StoredFile) bool { return f.Deleted > 0 && now.Sub(time.Unix(f.Deleted, 0)) > trashKeep }
+	old := func(f StoredFile) bool { return f.Deleted > 0 && now.Sub(time.Unix(f.Deleted, 0)) > q.trashKeep() }
 	stale := func(s UploadSession) bool { return now.Sub(time.Unix(s.Created, 0)) > sessionKeep }
 	staleS3 := func(u S3Upload) bool { return now.Sub(time.Unix(u.Created, 0)) > s3UploadAge }
 	if !slices.ContainsFunc(q.Files, old) && !slices.ContainsFunc(q.Uploads, stale) && !slices.ContainsFunc(q.S3Uploads, staleS3) {

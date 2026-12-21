@@ -130,7 +130,7 @@ func (q *queue) storageView(owner *string) map[string]any {
 	if owner != nil {
 		me = *owner
 	}
-	out := map[string]any{"Files": files, "Folders": folders, "Grants": grants, "Shares": shares, "MaxCopies": maxCopies, "TrashDays": int(trashKeep.Hours() / 24), "S3Keys": q.s3Keys(me)}
+	out := map[string]any{"Files": files, "Folders": folders, "Grants": grants, "Shares": shares, "MaxCopies": maxCopies, "TrashDays": int(q.trashKeep().Hours() / 24), "S3Keys": q.s3Keys(me)}
 	if owner == nil {
 		stored := q.storedBy()
 		perDevice := map[string]int{}
@@ -149,7 +149,8 @@ func (q *queue) storageView(owner *string) map[string]any {
 		for _, p := range q.nodes {
 			if p.Storage {
 				devices = append(devices, map[string]any{"Name": p.Name, "StoredMiB": stored[p.Name], "DiskMiB": p.DiskMiB, "Shared": q.Shared[p.Name],
-					"Files": perDevice[p.Name], "Machine": q.machineOf(p.Name), "Draining": q.Agents[p.Name].Drain})
+					"Files": perDevice[p.Name], "Machine": q.machineOf(p.Name), "Draining": q.Agents[p.Name].Drain,
+					"Maintenance": q.resting(p.Name), "MaintenanceUntil": q.Agents[p.Name].MaintenanceUntil})
 			}
 		}
 		sort.Slice(devices, func(i, j int) bool { return devices[i]["Name"].(string) < devices[j]["Name"].(string) })
@@ -433,6 +434,14 @@ func (q *queue) storageAPI(w http.ResponseWriter, r *http.Request, admin string)
 			break
 		}
 		out, err = q.setDrain(a.Name, a.Replicas != 0)
+	case "maintenance":
+		// Name: a device or "s3:bucket"; Replicas: hours, 0 without an end;
+		// Action "off" ends it.
+		if owner != nil {
+			err = bad("Только для администратора")
+			break
+		}
+		out, err = q.setMaintenance(a.Name, a.Action != "off", a.Replicas)
 	case "s3-target-drain", "s3-target-undrain", "s3-target-delete":
 		if owner != nil {
 			err = bad("Только для администратора")

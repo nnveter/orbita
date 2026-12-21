@@ -25,6 +25,10 @@ type AgentSettings struct {
 	Labels []string `json:",omitempty"`
 	// Drain: chunks of the storage leave this device before it goes away.
 	Drain bool `json:",omitempty"`
+	// Maintenance: the device takes no new chunks, and while it is away its
+	// copies are not replaced, until MaintenanceUntil (0: until turned off).
+	Maintenance      bool  `json:",omitempty"`
+	MaintenanceUntil int64 `json:",omitempty"`
 }
 
 // applyLimits is off in tests, which must not limit their own process.

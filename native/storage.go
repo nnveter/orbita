@@ -252,7 +252,7 @@ func (q *queue) storageHolders(owner string, needMiB int, exclude []string) []ho
 	}
 	var out []holder
 	for session, p := range q.nodes {
-		if !p.Storage || q.Paused[p.Name] || q.Agents[p.Name].Drain || slices.Contains(exclude, p.Name) || owner != "" && !q.Shared[p.Name] {
+		if !p.Storage || q.Paused[p.Name] || q.Agents[p.Name].Drain || q.resting(p.Name) || slices.Contains(exclude, p.Name) || owner != "" && !q.Shared[p.Name] {
 			continue
 		}
 		free := min(p.DiskMiB-q.reservedDisk(session), p.FreeDiskMiB-1024)
@@ -842,7 +842,7 @@ func (q *queue) repairStorage(now time.Time) {
 			}
 			continue
 		}
-		var live, onMain int
+		var live, onMain, rest int
 		machines := map[string]bool{}
 		var twins []string   // a second copy on a computer that already has one
 		var drained []string // copies on devices being freed
@@ -858,6 +858,12 @@ func (q *queue) repairStorage(now time.Time) {
 					machines[m] = true
 					live++
 				}
+			} else if q.resting(h) {
+				// Away for maintenance: the copy comes back with the device.
+				if m := q.machineOf(h); !machines[m] {
+					machines[m] = true
+					rest++
+				}
 			}
 		}
 		if len(twins) > 0 {
@@ -872,7 +878,7 @@ func (q *queue) repairStorage(now time.Time) {
 			jobs = append(jobs, job{digest: d, drop: drained})
 		}
 		switch {
-		case live < need.replicas && live+onMain+len(drained) > 0:
+		case live+rest < need.replicas && live+onMain+len(drained) > 0:
 			jobs = append(jobs, job{digest: d, owner: need.owner, copy: true})
 		case live > need.replicas:
 			// Fewer copies wanted, or a device came back: drop the extras.
@@ -1322,7 +1328,10 @@ func (q *queue) openModule(d string) (io.ReadCloser, int64, error) {
 
 // putBlob streams one chunk, such as a build result, to devices.
 func (q *queue) putBlob(r io.Reader, owner string, limit int64) (string, int64, error) {
-	sinks := q.openSinks(owner, defaultReplicas, int(min(limit, 512<<20)>>20))
+	q.Lock()
+	copies := q.defaultCopies()
+	q.Unlock()
+	sinks := q.openSinks(owner, copies, int(min(limit, 512<<20)>>20))
 	if len(sinks) == 0 {
 		return "", 0, errors.New("нет места для хранения")
 	}
@@ -1470,7 +1479,7 @@ func (q *queue) moduleRefs(out map[string]blobNeed) {
 			d = v.(sealMeta).Of
 		}
 		n := out[d]
-		n.replicas = max(n.replicas, defaultReplicas)
+		n.replicas = max(n.replicas, q.defaultCopies())
 		if owner != "" {
 			n.owner = owner
 		}

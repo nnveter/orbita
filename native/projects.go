@@ -139,8 +139,17 @@ type Route struct {
 	Strip           bool
 }
 
+// Settings of the cluster made in the panel.
 type Settings struct {
 	PublicURL string `json:",omitempty"`
+	// Name of the cluster shown in the panel.
+	Name string `json:",omitempty"`
+	// Copies of stored files unless a folder says otherwise; 0 means 2.
+	Copies int `json:",omitempty"`
+	// Days deleted files stay in the trash; 0 means 7.
+	TrashDays int `json:",omitempty"`
+	// SetupDone: the first-run wizard was finished or skipped.
+	SetupDone bool `json:",omitempty"`
 }
 
 func (q *queue) project(id string) *Project {

@@ -13,6 +13,7 @@
     <script defer src="/app.js"></script>
     <script defer src="/users.js"></script>
     <script defer src="/storage.js"></script>
+    <script defer src="/settings.js"></script>
     <script defer src="/newtask.js"></script>
     <script defer src="/hosting.js"></script>
   </head>
@@ -45,6 +46,7 @@
           <a href="#users"><span data-icon="users"></span><b>Пользователи</b><em id="navUsers"></em></a>
           <a href="#account"><span data-icon="users"></span><b>Лимиты</b></a>
           <a href="#log"><span data-icon="journal"></span><b>Журнал</b></a>
+          <a href="#settings"><span data-icon="settings"></span><b>Настройки</b></a>
         </nav>
         <div class="railFoot">
           <button id="live" class="ghost live" title="Состояние связи с Main"><i></i><span>Подключение…</span></button>
@@ -127,6 +129,9 @@
           <div id="hostBody"></div>
         </section>
 
+        <section id="view-settings" class="view" hidden>
+          <div id="settingsBody"></div>
+        </section>
         <section id="view-storage" class="view" hidden>
           <div id="storageBody"></div>
         </section>

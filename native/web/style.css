@@ -3498,3 +3498,275 @@ dl.connect {
     grid-template-columns: repeat(4, 1fr);
   }
 }
+
+/* Pairing dialog */
+.steps {
+  display: flex;
+  gap: 8px;
+  margin: 0 0 18px;
+  padding: 0;
+  list-style: none;
+  counter-reset: none;
+  & li {
+    flex: 1;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding-bottom: 8px;
+    border-bottom: 2px solid var(--line);
+    color: var(--muted);
+    font-size: 13px;
+    font-weight: 600;
+    & span {
+      display: grid;
+      place-items: center;
+      width: 22px;
+      height: 22px;
+      border-radius: 50%;
+      background: var(--well);
+      font-size: 12px;
+    }
+    &.now {
+      border-color: var(--accent);
+      color: var(--ink);
+      & span {
+        background: var(--accent);
+        color: var(--accent-ink);
+      }
+    }
+    &.done {
+      border-color: var(--ok);
+      & span {
+        background: color-mix(in srgb, var(--ok) 16%, transparent);
+        color: var(--ok);
+      }
+    }
+  }
+}
+.pairGroup {
+  display: grid;
+  gap: 10px;
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  & h4 {
+    margin: 0;
+    font-size: 13px;
+    font-weight: 650;
+  }
+  & .hint {
+    margin: -4px 0 0 28px;
+  }
+  & .pairSub {
+    display: grid;
+    gap: 10px;
+    margin-left: 28px;
+  }
+}
+.keyline {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 4px 8px;
+  & > span {
+    grid-column: 1 / -1;
+    font-size: 12.5px;
+  }
+  & pre {
+    margin: 0;
+  }
+}
+.cmdbox {
+  position: relative;
+  & pre {
+    margin: 0;
+    padding-right: 44px;
+  }
+  & button {
+    position: absolute;
+    top: 6px;
+    right: 6px;
+  }
+}
+.pairPanel {
+  display: grid;
+  gap: 10px;
+  margin-top: 12px;
+  & h4 {
+    margin: 6px 0 0;
+    font-size: 13px;
+  }
+  & .hint {
+    margin: 0;
+  }
+}
+.pairWait {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 16px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--well);
+  color: var(--muted);
+  font-size: 13px;
+  &.ok {
+    background: color-mix(in srgb, var(--ok) 12%, transparent);
+    color: var(--ok);
+    font-weight: 600;
+  }
+}
+.spinner {
+  width: 14px;
+  height: 14px;
+  border: 2px solid var(--line);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  animation: spin 0.9s linear infinite;
+}
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .spinner {
+    animation: none;
+  }
+}
+
+/* Settings */
+.setGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+  gap: 16px;
+  align-items: start;
+}
+.setCard {
+  display: grid;
+  gap: 12px;
+  padding: 18px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+  & h3 {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin: 0;
+    font-size: 15px;
+    & svg {
+      color: var(--accent);
+    }
+  }
+  & .hint {
+    margin: 0;
+  }
+  & .row {
+    margin: 0;
+  }
+  &.wide {
+    margin-top: 16px;
+  }
+  & .block {
+    margin: 0;
+  }
+}
+.setActions {
+  grid-column: 1 / -1;
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+/* Wizard */
+.lead {
+  margin: 0;
+  color: var(--muted);
+}
+.wzNote {
+  display: flex;
+  gap: 12px;
+  padding: 14px;
+  border-radius: 10px;
+  background: var(--accent-soft);
+  & > svg {
+    flex: none;
+    color: var(--accent);
+  }
+  & div {
+    display: grid;
+    gap: 6px;
+    justify-items: start;
+  }
+  & span {
+    color: var(--muted);
+    font-size: 13px;
+  }
+}
+.wzDevices {
+  display: grid;
+  gap: 6px;
+  & > div {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 12px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+  }
+  & .muted {
+    margin-left: auto;
+  }
+}
+.wzDone {
+  display: grid;
+  justify-items: center;
+  gap: 8px;
+  padding: 20px 0;
+  text-align: center;
+  & svg {
+    color: var(--ok);
+  }
+  & b {
+    font-size: 17px;
+  }
+  & span {
+    max-width: 46ch;
+    color: var(--muted);
+  }
+}
+
+/* A choice between options with a description */
+.choice {
+  display: flex !important;
+  gap: 12px;
+  align-items: flex-start;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  color: var(--ink) !important;
+  cursor: pointer;
+  & > input {
+    margin-top: 2px;
+  }
+  & > span {
+    display: grid;
+    gap: 4px;
+  }
+  & small {
+    color: var(--muted);
+    font-size: 13px;
+  }
+  & select {
+    justify-self: start;
+    margin-top: 4px;
+  }
+  &:has(> input:checked) {
+    border-color: var(--accent);
+    background: color-mix(in srgb, var(--accent) 5%, transparent);
+  }
+}
+.pairPanel + .pairWait,
+.fit.wait + .segmented {
+  margin-top: 12px;
+}

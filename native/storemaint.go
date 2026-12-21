@@ -416,3 +416,54 @@ func (q *queue) changedNow() {
 	q.notify()
 	q.Unlock()
 }
+
+/* Maintenance: a device or bucket away for a while */
+
+// resting reports whether a holder is in maintenance now. Called with q
+// locked.
+func (q *queue) resting(holder string) bool {
+	on, until := false, int64(0)
+	if t, ok := q.s3TargetOf(holder); ok {
+		on, until = t.Maintenance, t.MaintenanceUntil
+	} else {
+		a := q.Agents[holder]
+		on, until = a.Maintenance, a.MaintenanceUntil
+	}
+	return on && (until == 0 || time.Now().Unix() < until)
+}
+
+// setMaintenance starts maintenance for hours (0: until turned off) or ends
+// it. The holder is a device name or "s3:" and a bucket name. Called with q
+// locked.
+func (q *queue) setMaintenance(holder string, on bool, hours int) (any, error) {
+	if hours < 0 || hours > 24*90 {
+		return nil, bad("Срок обслуживания — до 90 дней")
+	}
+	until := int64(0)
+	if on && hours > 0 {
+		until = time.Now().Add(time.Duration(hours) * time.Hour).Unix()
+	}
+	db := q.database
+	if t, ok := q.s3TargetOf(holder); ok {
+		db.S3Targets = slices.Clone(q.S3Targets)
+		for i := range db.S3Targets {
+			if db.S3Targets[i].ID == t.ID {
+				db.S3Targets[i].Maintenance, db.S3Targets[i].MaintenanceUntil = on, until
+			}
+		}
+	} else {
+		if !safeName.MatchString(holder) {
+			return nil, bad("Некорректное имя устройства")
+		}
+		db.Agents = maps.Clone(q.Agents)
+		if db.Agents == nil {
+			db.Agents = map[string]AgentSettings{}
+		}
+		a := db.Agents[holder]
+		a.Maintenance, a.MaintenanceUntil = on, until
+		db.Agents[holder] = a
+	}
+	err := q.save(db)
+	q.kickStorage()
+	return true, err
+}

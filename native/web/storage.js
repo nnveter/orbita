@@ -239,18 +239,18 @@ function devicesSection() {
     .map((d) => {
       const node = data.Nodes.find((n) => n.Name === d.Name);
       const pct = Math.min(100, (100 * d.StoredMiB) / Math.max(1, d.DiskMiB));
-      return `<div class="hostrow"><div class="who"><b><i class="dot ${d.Draining ? 'paused' : 'idle'}"></i><span>${esc(d.Name)}</span></b><small>${node ? esc(machineText(node)) : ''}${d.Shared ? ', для пользователей' : ''}</small></div>
-<div class="meters"><div class="track thin"><span class="seg" style="left:0;width:${pct}%;--h:200"></span></div><small class="muted">${gib(d.StoredMiB)} из ${gib(d.DiskMiB)}, файлов ${d.Files}${d.Draining ? `; <b class="warnText">${d.StoredMiB ? `освобождается, осталось ${gib(d.StoredMiB)}` : 'освобождено, можно отключать'}</b>` : ''}</small></div>
-<div class="ops"><button class="ghost" data-fdevset="${esc(d.Name)}">${icon('settings', 16)}Настроить</button><button class="ghost" data-fdrain="${esc(d.Name)}" data-on="${d.Draining ? 0 : 1}" title="${d.Draining ? 'Снова хранить данные на устройстве' : 'Перенести все куски на другие компьютеры перед отключением'}">${d.Draining ? 'Вернуть' : 'Освободить'}</button></div></div>`;
+      return `<div class="hostrow"><div class="who"><b><i class="dot ${d.Draining || d.Maintenance ? 'paused' : 'idle'}"></i><span>${esc(d.Name)}</span></b><small>${node ? esc(machineText(node)) : ''}${d.Shared ? ', для пользователей' : ''}</small></div>
+<div class="meters"><div class="track thin"><span class="seg" style="left:0;width:${pct}%;--h:200"></span></div><small class="muted">${gib(d.StoredMiB)} из ${gib(d.DiskMiB)}, файлов ${d.Files}${holderState(d.Draining, d.Maintenance, d.MaintenanceUntil, d.StoredMiB)}</small></div>
+<div class="ops"><button class="ghost" data-fdevset="${esc(d.Name)}">${icon('settings', 16)}Настроить</button>${holderButton(d.Name, d.Draining, d.Maintenance)}</div></div>`;
     })
     .join('');
   const buckets = targets
     .map((t) => {
       const pct = t.DiskMiB ? Math.min(100, (100 * t.StoredMiB) / t.DiskMiB) : 0;
       const err = t.LastError && t.LastErrorAt > (t.LastOK || 0);
-      return `<div class="hostrow"><div class="who"><b><i class="dot ${err ? 'failed' : t.Drain ? 'paused' : 'idle'}"></i><span>${esc(t.Name)}</span></b><small>${esc(t.Bucket)}${t.Prefix ? '/' + esc(t.Prefix) : ''}, ${esc(t.Endpoint.replace(/^https?:\/\//, ''))}${t.Shared ? ', для пользователей' : ''}</small></div>
-<div class="meters">${t.DiskMiB ? `<div class="track thin"><span class="seg" style="left:0;width:${pct}%;--h:200"></span></div>` : ''}<small class="muted">${gib(t.StoredMiB)}${t.DiskMiB ? ' из ' + gib(t.DiskMiB) : ', без ограничения'}, кусков ${t.Chunks}${t.Drain ? `; <b class="warnText">${t.StoredMiB ? 'освобождается' : 'освобождено, можно удалить'}</b>` : ''}</small>${err ? `<small class="badText" title="${esc(t.LastError)}">Ошибка ${ago(t.LastErrorAt)}: ${esc(t.LastError.slice(0, 140))}</small>` : ''}</div>
-<div class="ops"><button class="ghost" data-fs3edit="${t.ID}">${icon('settings', 16)}Изменить</button><button class="ghost" data-fs3drain="${t.ID}" data-on="${t.Drain ? 0 : 1}">${t.Drain ? 'Вернуть' : 'Освободить'}</button>${t.Drain && !t.StoredMiB ? `<button class="ghost danger" data-fs3remove="${t.ID}">Удалить</button>` : ''}</div></div>`;
+      return `<div class="hostrow"><div class="who"><b><i class="dot ${err ? 'failed' : t.Drain || t.Maintenance ? 'paused' : 'idle'}"></i><span>${esc(t.Name)}</span></b><small>${esc(t.Bucket)}${t.Prefix ? '/' + esc(t.Prefix) : ''}, ${esc(t.Endpoint.replace(/^https?:\/\//, ''))}${t.Shared ? ', для пользователей' : ''}</small></div>
+<div class="meters">${t.DiskMiB ? `<div class="track thin"><span class="seg" style="left:0;width:${pct}%;--h:200"></span></div>` : ''}<small class="muted">${gib(t.StoredMiB)}${t.DiskMiB ? ' из ' + gib(t.DiskMiB) : ', без ограничения'}, кусков ${t.Chunks}${holderState(t.Drain, t.Maintenance, t.MaintenanceUntil, t.StoredMiB, true)}</small>${err ? `<small class="badText" title="${esc(t.LastError)}">Ошибка ${ago(t.LastErrorAt)}: ${esc(t.LastError.slice(0, 140))}</small>` : ''}</div>
+<div class="ops"><button class="ghost" data-fs3edit="${t.ID}">${icon('settings', 16)}Изменить</button>${holderButton('s3:' + t.Name, t.Drain, t.Maintenance, t.ID)}${t.Drain && !t.StoredMiB ? `<button class="ghost danger" data-fs3remove="${t.ID}">Удалить</button>` : ''}</div></div>`;
     })
     .join('');
   return `<div class="block"><div class="head"><h2>Устройства</h2><button class="ghost" data-fscrub ${sc.Running ? 'disabled' : ''}>${icon('check', 16)}${sc.Running ? 'Идёт проверка' : 'Проверить целостность'}</button></div>
@@ -260,6 +260,47 @@ ${devices.length ? `<div class="hostlist">${rows}</div>` : '<p class="fit wait">
 <div class="block"><div class="head"><h2>Внешние хранилища S3</h2><button class="ghost" data-fs3edit="">${icon('plus', 16)}Подключить</button></div>
 ${buckets ? `<div class="hostlist">${buckets}</div>` : '<p class="quiet">Бакет S3 (AWS, Yandex Object Storage, MinIO, Cloudflare R2 и др.) хранит копии кусков наравне с устройствами. Куски зашифрованы, провайдер получает только шифр.</p>'}
 <p class="legend">Копии одного куска размещаются на разных компьютерах; бакет считается отдельным компьютером и заполняется после устройств.</p></div>`;
+}
+
+// holderState describes a device or bucket taken out of service.
+function holderState(drain, maint, until, stored, bucket = false) {
+  if (maint) return `; <b class="warnText">обслуживание${until ? ' до ' + new Date(until * 1000).toLocaleString('ru-RU', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : ', без срока'}</b>`;
+  if (drain) return `; <b class="warnText">${stored ? `освобождается, осталось ${gib(stored)}` : bucket ? 'освобождено, можно удалить' : 'освобождено, можно отключать'}</b>`;
+  return '';
+}
+// holderButton returns a device or bucket to service, or takes it out.
+function holderButton(holder, drain, maint, bucket = '') {
+  if (maint) return `<button class="ghost" data-fmaintoff="${esc(holder)}" title="Завершить обслуживание">Вернуть</button>`;
+  if (drain) return bucket ? `<button class="ghost" data-fs3drain="${bucket}" data-on="0">Вернуть</button>` : `<button class="ghost" data-fdrain="${esc(holder)}" data-on="0">Вернуть</button>`;
+  return `<button class="ghost" data-fout="${esc(holder)}" data-bucket="${bucket}">Вывести…</button>`;
+}
+// outDialog takes a device or bucket out: for a while, keeping its data,
+// or for good, moving the data away.
+function outDialog(holder, bucket) {
+  const name = holder.replace(/^s3:/, '');
+  formModal(
+    'Вывести ' + name,
+    `<form class="grid">
+<label class="choice"><input type="radio" name="outMode" value="maint" checked><span><b>Временно не хранить</b><small>Для технических работ. Данные остаются на месте, новые копии не поступают; пока устройство отключено, его копии не заменяются.</small>
+<select id="outHours" aria-label="Срок"><option value="1">на 1 час</option><option value="4" selected>на 4 часа</option><option value="12">на 12 часов</option><option value="24">на сутки</option><option value="72">на 3 суток</option><option value="168">на неделю</option><option value="0">без срока</option></select></span></label>
+<label class="choice"><input type="radio" name="outMode" value="drain"><span><b>Освободить полностью</b><small>Перед выводом из работы. Все копии переносятся на другие ${bucket ? 'хранилища и устройства' : 'устройства'}; затем ${bucket ? 'хранилище можно удалить' : 'устройство можно отключить'}.</small></span></label>
+<div class="actions"><button class="primary">Вывести</button></div></form>`,
+    async () => {
+      const mode = $('modal').querySelector('input[name=outMode]:checked').value;
+      if (mode === 'maint') {
+        await api('storage/maintenance', { Name: holder, Replicas: +$('outHours').value });
+        toast('Обслуживание начато');
+      } else if (bucket) {
+        await api('storage/s3-target-drain', { Name: bucket });
+        toast('Хранилище освобождается');
+      } else {
+        await api('storage/drain', { Name: holder, Replicas: 1 });
+        toast('Устройство освобождается');
+      }
+      closeLayer($('modal'));
+    },
+  );
+  $('modal').querySelector('select').onclick = (e) => (e.target.closest('.choice').querySelector('input').checked = true);
 }
 
 // scrubState shows the integrity check in progress or its last result.
@@ -878,6 +919,11 @@ const fsClick = {
   },
   fscrub: async () => (await api('storage/scrub', {}), toast('Проверка целостности запущена, ход виден в этом разделе')),
   fdevset: (d) => deviceSettings(d.fdevset),
+  fout: (d) => outDialog(d.fout, d.bucket),
+  async fmaintoff(d) {
+    await api('storage/maintenance', { Name: d.fmaintoff, Action: 'off' });
+    toast('Обслуживание завершено');
+  },
   fs3edit: (d) => s3TargetDialog(d.fs3edit),
   async fs3drain(d) {
     if (d.on === '1' && !(await ask('Освободить хранилище?', 'Копии будут перенесены на устройства или другие хранилища, новые данные в бакет не поступят.', 'Освободить'))) return;
