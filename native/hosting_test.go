@@ -67,8 +67,8 @@ func TestHostingTunnelDirectAndFailover(t *testing.T) {
 	a := Node{Resources: Resources{2, 1024}, Name: "alpha", OS: "linux", Session: "alphaalphaalpha1", Hosting: true}
 	b := Node{Resources: Resources{2, 1024}, Name: "beta", OS: "linux", Session: "betabetabetabeta", Hosting: true}
 	stopA := keepOnline(t, s.URL, a)
-	stopB := keepOnline(t, s.URL, b)
-	defer close(stopB)
+	// beta comes online later: until then the site can only go to alpha,
+	// whose tunnel is checked first.
 
 	site := zipOf(t, map[string]string{"site/index.html": "hello from orbita", "site/app.js": "console.log(1)"})
 	var created serviceView
@@ -102,6 +102,8 @@ func TestHostingTunnelDirectAndFailover(t *testing.T) {
 	}
 
 	// beta listens locally, so Main can reach it directly.
+	stopB := keepOnline(t, s.URL, b)
+	defer close(stopB)
 	hb, err := startHosting(s.URL, "worker", b, "127.0.0.1:0", "")
 	if err != nil {
 		t.Fatal(err)
