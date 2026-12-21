@@ -126,7 +126,11 @@ func (q *queue) storageView(owner *string) map[string]any {
 			shares = append(shares, shareView{s.ID, label, s.File, s.Folder, s.Expires, s.Created, s.Password != "", s.Downloads})
 		}
 	}
-	out := map[string]any{"Files": files, "Folders": folders, "Grants": grants, "Shares": shares, "MaxCopies": maxCopies, "TrashDays": int(trashKeep.Hours() / 24)}
+	me := ""
+	if owner != nil {
+		me = *owner
+	}
+	out := map[string]any{"Files": files, "Folders": folders, "Grants": grants, "Shares": shares, "MaxCopies": maxCopies, "TrashDays": int(trashKeep.Hours() / 24), "S3Keys": q.s3Keys(me)}
 	if owner == nil {
 		stored := q.storedBy()
 		perDevice := map[string]int{}
@@ -393,6 +397,16 @@ func (q *queue) storageAPI(w http.ResponseWriter, r *http.Request, admin string)
 		out, err = true, q.save(db)
 	case "grant":
 		out, err = q.createGrant(a, owner, now)
+	case "s3-key-create", "s3-key-delete":
+		me := ""
+		if owner != nil {
+			me = *owner
+		}
+		if route == "s3-key-create" {
+			out, err = q.createS3Key(me, a.Name, now)
+		} else {
+			out, err = q.deleteS3Key(me, a.Name)
+		}
 	case "grant-delete":
 		db := q.database
 		db.Grants = slices.DeleteFunc(slices.Clone(q.Grants), func(g Grant) bool {

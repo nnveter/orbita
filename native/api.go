@@ -336,6 +336,14 @@ func (q *queue) api(admin, worker string) http.Handler {
 			q.proxy(w, r, id, prefix)
 			return
 		}
+		if isS3(r) {
+			q.s3API(w, r)
+			return
+		}
+		if r.URL.Path == davPrefix || strings.HasPrefix(r.URL.Path, davPrefix+"/") {
+			q.davAPI(w, r, admin)
+			return
+		}
 		if strings.HasPrefix(r.URL.Path, "/hosting/") {
 			w.Header().Set("Cache-Control", "no-store")
 			q.hostingAPI(w, r, admin, worker)

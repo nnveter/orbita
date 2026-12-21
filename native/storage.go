@@ -79,6 +79,8 @@ type StoredFile struct {
 	Encrypted bool `json:",omitempty"`
 	// Raw: chunks do not end at line breaks (S3 multipart uploads).
 	Raw bool `json:",omitempty"`
+	// ETag of an object uploaded through the S3 API.
+	ETag string `json:",omitempty"`
 }
 
 func (q *queue) storedFile(id string) *StoredFile {
@@ -750,6 +752,18 @@ func (q *queue) referenced() map[string]blobNeed {
 			n := out[c]
 			n.replicas = max(n.replicas, s.Replicas)
 			out[c] = n
+		}
+	}
+	for _, u := range q.S3Uploads {
+		for _, p := range u.Parts {
+			for _, c := range p.Chunks {
+				n := out[c]
+				n.replicas = max(n.replicas, 1)
+				if u.Owner != "" {
+					n.owner = u.Owner
+				}
+				out[c] = n
+			}
 		}
 	}
 	return out

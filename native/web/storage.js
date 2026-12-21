@@ -215,7 +215,20 @@ function linksSection() {
           )
           .join('')}</div>`
       : '<p class="quiet">Папки ни с кем не разделены. Доступ выдаётся в меню папки (⋯ → «Дать доступ пользователю»).</p>'
-  }</div>`;
+  }</div>${connectBlock()}`;
+}
+
+// connectBlock explains S3 and WebDAV access and manages S3 keys.
+function connectBlock() {
+  const keys = data.Storage?.S3Keys || [];
+  return `<div class="block"><div class="head"><h2>S3 и сетевой диск</h2><button class="ghost" data-fs3new>${icon('key', 16)}Создать ключ S3</button></div>
+<p class="hint">Хранилище доступно программам через протокол S3 (aws, rclone, boto3, программы резервного копирования) и как сетевой диск по WebDAV. Бакет — это папка верхнего уровня.</p>
+<div class="byWorker"><div><b>Адрес S3</b><span><code>${esc(location.origin)}</code>, адресация по пути (path-style), регион любой</span></div><div><b>Сетевой диск</b><span><code>${esc(location.origin)}/dav/</code>; имя пользователя любое, пароль — ваш ключ панели или ключ S3</span></div></div>
+${
+  keys.length
+    ? `<div class="hostlist">${keys.map((k) => `<div class="hostrow"><div class="who"><b><code>${esc(k.ID)}</code></b><small>${esc(k.Name || 'без названия')}, создан ${ago(k.Created)}</small></div><div></div><div class="ops"><button class="ghost danger" data-fs3del="${esc(k.ID)}">Удалить</button></div></div>`).join('')}</div>`
+    : '<p class="quiet">Ключей S3 нет. Секрет нового ключа показывается один раз.</p>'
+}</div>`;
 }
 
 function devicesSection() {
@@ -720,6 +733,22 @@ const fsClick = {
     ),
   fsharedel: async (d) => (await api('storage/share-delete', { Name: d.fsharedel }), toast('Ссылка отключена')),
   fgrantdel: async (d) => (await api('storage/grant-delete', { Name: d.fgrantdel }), toast('Доступ отозван')),
+  fs3new: () =>
+    formModal('Ключ S3', `<form class="grid"><label>Название<input id="s3Name" maxlength="64" placeholder="Например: резервные копии"></label><div class="actions"><button class="primary">Создать</button></div></form>`, async () => {
+      const k = await api('storage/s3-key-create', { Name: $('s3Name').value.trim() });
+      const cfg = `[orbita]\ntype = s3\nprovider = Other\naccess_key_id = ${k.ID}\nsecret_access_key = ${k.Secret}\nendpoint = ${location.origin}\nforce_path_style = true`;
+      modal(
+        'Ключ создан',
+        `<p class="hint">Сохраните секрет: он показывается один раз.</p><div class="byWorker"><div><b>Access Key ID</b><span><code>${esc(k.ID)}</code></span></div><div><b>Secret Access Key</b><span><code>${esc(k.Secret)}</code></span></div></div>
+<h3>rclone</h3><pre id="s3Rclone" class="secret">${esc(cfg)}</pre><div class="actions"><button data-copy="s3Rclone">${icon('copy', 16)}Скопировать</button></div>
+<h3>aws</h3><pre id="s3Aws" class="secret">${esc(`AWS_ACCESS_KEY_ID=${k.ID} AWS_SECRET_ACCESS_KEY=${k.Secret} aws --endpoint-url ${location.origin} s3 ls`)}</pre><div class="actions"><button data-copy="s3Aws">${icon('copy', 16)}Скопировать</button></div>`,
+      );
+    }),
+  async fs3del(d) {
+    if (!(await ask('Удалить ключ S3?', 'Программы, использующие этот ключ, потеряют доступ к хранилищу.', 'Удалить'))) return;
+    await api('storage/s3-key-delete', { Name: d.fs3del });
+    toast('Ключ удалён');
+  },
   fscrub: async () => (await api('storage/scrub', {}), toast('Проверка целостности запущена')),
   async fdrain(d) {
     if (d.on === '1' && !(await ask('Освободить ' + d.fdrain + '?', 'Все куски будут перенесены на другие компьютеры, новые данные на устройство не поступят. Когда перенос закончится, устройство можно отключить.', 'Освободить'))) return;

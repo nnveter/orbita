@@ -291,8 +291,11 @@ type database struct {
 	Grants     []Grant         `json:",omitempty"`
 	Shares     []Share         `json:",omitempty"`
 	StorageKey string          `json:",omitempty"`
-	Blobs      map[string]Blob `json:",omitempty"`
-	Files      []StoredFile    `json:",omitempty"`
+	// S3 API: access keys and multipart uploads in progress.
+	S3Keys    []S3Key         `json:",omitempty"`
+	S3Uploads []S3Upload      `json:",omitempty"`
+	Blobs     map[string]Blob `json:",omitempty"`
+	Files     []StoredFile    `json:",omitempty"`
 }
 type counters struct {
 	Polls, Results, Failed, Retried, Timeouts, Submitted, Saves, Speculated uint64

@@ -1330,6 +1330,8 @@ func (q *queue) hostingAdmin(a hostingAdmin, now time.Time) (any, error) {
 		db.Folders = slices.DeleteFunc(slices.Clone(q.Folders), func(f Folder) bool { return f.Owner == a.ID })
 		db.Grants = slices.DeleteFunc(slices.Clone(q.Grants), func(g Grant) bool { return g.Owner == a.ID || g.To == a.ID })
 		db.Shares = slices.DeleteFunc(slices.Clone(q.Shares), func(s Share) bool { return s.Owner == a.ID })
+		db.S3Keys = slices.DeleteFunc(slices.Clone(q.S3Keys), func(k S3Key) bool { return k.Owner == a.ID })
+		db.S3Uploads = slices.DeleteFunc(slices.Clone(q.S3Uploads), func(u S3Upload) bool { return u.Owner == a.ID })
 		db.Services = slices.DeleteFunc(slices.Clone(q.Services), func(s Service) bool {
 			if s.Owner == a.ID {
 				modules = append(modules, s.Module)
