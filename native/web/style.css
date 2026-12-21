@@ -4030,3 +4030,107 @@ dl.connect {
     transition: none;
   }
 }
+
+/* Device settings dialog */
+#modal:has(.devSet) {
+  width: min(760px, calc(100vw - 24px));
+}
+.devSet {
+  display: grid;
+  gap: 14px;
+  & .setSection {
+    border-radius: 12px;
+    & > header {
+      padding: 14px 18px 2px;
+      & h2 {
+        font-size: 14.5px;
+      }
+    }
+    & .setRows {
+      padding: 0 18px 2px;
+    }
+  }
+  & .setRow {
+    grid-template-columns: minmax(0, 1fr) minmax(200px, 300px);
+    padding: 12px 0;
+  }
+}
+.devHead {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+  color: var(--muted);
+  font-size: 13px;
+  & span {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+}
+/* A three-way choice drawn as a segmented control */
+.tri {
+  display: grid;
+  grid-template-columns: 1.6fr 1fr 1fr;
+  width: 100%;
+  padding: 3px;
+  border-radius: 9px;
+  background: var(--well);
+  & label {
+    position: relative;
+    display: grid;
+    place-items: center;
+    min-height: 30px;
+    padding: 0 6px;
+    border-radius: 7px;
+    color: var(--muted);
+    font-size: 12.5px;
+    font-weight: 600;
+    white-space: nowrap;
+    cursor: pointer;
+    & input {
+      position: absolute;
+      opacity: 0;
+      pointer-events: none;
+    }
+    &:has(input:checked) {
+      background: var(--surface);
+      color: var(--ink);
+      box-shadow: 0 1px 2px rgb(0 0 0 / 0.08);
+    }
+    &:has(input[value='on']:checked) {
+      color: var(--ok);
+    }
+    &:has(input[value='off']:checked) {
+      color: var(--bad);
+    }
+    &:has(input:focus-visible) {
+      outline: 2px solid var(--accent);
+      outline-offset: -2px;
+    }
+    &:has(input:disabled) {
+      opacity: 0.5;
+      cursor: not-allowed;
+    }
+  }
+}
+.devActions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+  & .grow {
+    flex: 1;
+  }
+}
+@media (width < 640px) {
+  .devSet .setRow {
+    grid-template-columns: 1fr;
+  }
+}
+.tri label input,
+.segmented label input,
+.unl input {
+  opacity: 0 !important;
+}

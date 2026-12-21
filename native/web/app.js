@@ -1079,26 +1079,39 @@ function agentSettings(name) {
   if (!n) return toast('Устройство не в сети, настройки применятся при подключении');
   const s = data.Agents?.[name] || {};
   const cap = n.Capacity || n.Total;
-  const locked = [];
-  const sw = (id, label, can, cur, why) => {
-    if (!can) locked.push(`${label.toLowerCase()} недоступен: ${why}`);
-    return `<label>${label}<select id="${id}" ${can ? '' : `disabled title="${why}"`} style="width:100%">
-<option value="">Как при запуске</option><option value="on" ${cur === 'on' ? 'selected' : ''}>Включено</option><option value="off" ${cur === 'off' ? 'selected' : ''}>Выключено</option></select></label>`;
-  };
-  const switches = `${sw('aCode', 'Собственный код', n.CanCode, s.Code, 'агент запущен без -allow-code')}${sw('aHosting', 'Хостинг', n.CanHosting, s.Hosting, 'агент запущен без -allow-hosting')}${sw('aGPU', 'Видеокарта', !!n.GPUName, s.GPU, 'при запуске агента видеокарта не обнаружена')}`;
+  const capDisk = n.CapacityDiskMiB ? Math.floor(n.CapacityDiskMiB / 1024) : 0;
+  const gb = (m) => Math.round((m / 1024) * 100) / 100;
+  // tri is a three-way choice: as launched, on or off.
+  const tri = (id, cur, can) =>
+    `<span class="tri" role="radiogroup">${[
+      ['', 'Как при запуске'],
+      ['on', 'Вкл.'],
+      ['off', 'Выкл.'],
+    ]
+      .map(([v, t]) => `<label><input type="radio" name="${id}" value="${v}" ${(cur || '') === v ? 'checked' : ''} ${can ? '' : 'disabled'}>${t}</label>`)
+      .join('')}</span>`;
+  const ability = (id, label, can, cur, ok, why) => setRow(label, can ? ok : `<span class="warnText">Недоступно: ${why}</span>`, tri(id, cur, can));
+  const state = settingsState(n);
   modal(
-    'Настройки ' + name,
-    `<form id="agentForm" class="grid">
-<p class="hint" style="margin:0">Изменения применяются без перезапуска агента. Пустое поле означает значение, заданное при запуске.</p>
-<div class="cols"><label>CPU, до ${cap.CPU}<input id="aCPU" type="number" min="1" max="${cap.CPU}" value="${s.CPU || ''}" placeholder="${n.Total.CPU}"></label>
-<label>Память, МиБ, до ${cap.MiB}<input id="aMiB" type="number" min="128" max="${cap.MiB}" value="${s.MiB || ''}" placeholder="${n.Total.MiB}"></label>
-<label>Диск, ГиБ${n.CapacityDiskMiB ? ', до ' + Math.floor(n.CapacityDiskMiB / 1024) : ''}<input id="aDisk" type="number" min="0" step="1" ${n.CapacityDiskMiB ? `max="${Math.floor(n.CapacityDiskMiB / 1024)}"` : 'disabled'} value="${s.DiskMiB ? Math.round(s.DiskMiB / 1024) : ''}" placeholder="${Math.round((n.DiskMiB || 0) / 1024)}"></label></div>
-<div class="cols">${switches}</div>
-<p class="hint">Возможности ограничены разрешениями, заданными при запуске агента${locked.length ? `; ${locked.join('; ')}` : ''}.</p>
-<label>Метки устройства<input id="aLabels" value="${esc((s.Labels || []).join(', '))}" placeholder="Например: ssd, fast-net" autocomplete="off"></label>
-<label>Физический компьютер<input id="aMachine" maxlength="64" value="${esc(s.Machine || '')}" placeholder="${esc(machineText(n))}"></label>
-<p class="hint">Определяется по оборудованию. Если это невозможно (например, в Docker Desktop), укажите одно название для всех агентов компьютера: копии данных не размещаются на одном компьютере дважды.</p>
-<div class="actions"><button type="button" data-agent-action="reload-profiles">${icon('repeat', 16)}Перечитать профили</button><button type="button" data-agent-action="configure-reset">Как при запуске</button><button class="primary">Применить</button></div></form>`,
+    'Устройство ' + name,
+    `<form id="agentForm" class="devSet">
+<div class="devHead"><span>${icon(n.OS === 'windows' ? 'windows' : 'linux', 16)}${esc(osName(n.OS))}</span><span>агент ${esc(n.Version || 'до 1.3')}</span><span class="${state.startsWith('применяются') ? 'warnText' : 'muted'}">настройки ${state}</span></div>
+<section class="setSection"><header><h2>Ресурсы для кластера</h2><p>Пустое поле — значение, заданное при запуске агента.</p></header><div class="setRows">
+${setRow('Процессор', `При запуске ${n.Total.CPU}, максимум ${cap.CPU}.`, unitInput('aCPU', s.CPU || '', 'CPU', `min="1" max="${cap.CPU}" placeholder="${n.Total.CPU}"`), 'aCPU')}
+${setRow('Память', `При запуске ${mib(n.Total.MiB)}, максимум ${mib(cap.MiB)}.`, unitInput('aMiB', s.MiB ? gb(s.MiB) : '', 'ГиБ', `min="0.125" step="0.125" max="${gb(cap.MiB)}" placeholder="${gb(n.Total.MiB)}"`), 'aMiB')}
+${setRow('Диск', capDisk ? `Общий для хранилища и задач. При запуске ${gib(n.DiskMiB || 0)}, максимум ${capDisk} ГиБ.` : 'Агент не сообщает объём диска; требуется обновление.', unitInput('aDisk', s.DiskMiB ? Math.round(s.DiskMiB / 1024) : '', 'ГиБ', `min="0" step="1" ${capDisk ? `max="${capDisk}"` : 'disabled'} placeholder="${Math.round((n.DiskMiB || 0) / 1024)}"`), 'aDisk')}
+</div></section>
+<section class="setSection"><header><h2>Возможности</h2><p>Включаются только в пределах разрешений, заданных при запуске агента.</p></header><div class="setRows">
+${ability('aCode', 'Собственный код', n.CanCode, s.Code, 'Программы, скрипты и сборки проектов.', 'агент запущен без -allow-code')}
+${ability('aHosting', 'Хостинг', n.CanHosting, s.Hosting, 'Копии сайтов и приложений; при выключении они переносятся на другие устройства.', 'агент запущен без -allow-hosting')}
+${ability('aGPU', 'Видеокарта', !!n.GPUName, s.GPU, esc(n.GPUName || ''), 'видеокарта не обнаружена')}
+</div></section>
+<section class="setSection"><header><h2>Размещение</h2></header><div class="setRows">
+${setRow('Для пользователей', 'Задачи, проекты и файлы приглашённых пользователей.', toggle('aShared', n.Shared, 'Для пользователей'), 'aShared')}
+${setRow('Физический компьютер', `Определяется по оборудованию: ${esc(machineText(n))}. Укажите одно название для агентов одного компьютера, если оно не определилось (например, в Docker Desktop).`, `<input id="aMachine" maxlength="64" value="${esc(s.Machine || '')}" placeholder="Автоматически" autocomplete="off">`, 'aMachine')}
+${setRow('Метки', 'Задачи с метками выполняются только на устройствах с ними.', `<input id="aLabels" value="${esc((s.Labels || []).join(', '))}" placeholder="ssd, fast-net" autocomplete="off">`, 'aLabels')}
+</div></section>
+<div class="devActions"><button type="button" class="ghost" data-agent-action="reload-profiles" title="Агент заново прочитает файл профилей программ">${icon('repeat', 16)}Перечитать профили</button><button type="button" class="ghost" data-agent-action="configure-reset">Сбросить к параметрам запуска</button><span class="grow"></span><button class="primary">Сохранить</button></div></form>`,
   );
   const f = $('agentForm');
   const send = async (action, agent) => {
@@ -1106,16 +1119,18 @@ function agentSettings(name) {
     toast({ configure: 'Настройки отправлены устройству', 'configure-reset': 'Будут восстановлены параметры запуска', 'reload-profiles': 'Устройство повторно загрузит профили' }[action]);
     closeLayer($('modal'));
   };
+  const pick = (id) => f.querySelector(`input[name=${id}]:checked`)?.value || '';
   f.onsubmit = async (e) => {
     e.preventDefault();
     try {
+      if ($('aShared').checked !== !!n.Shared) await api('hosting/admin', { Action: 'share', Name: name, Shared: $('aShared').checked });
       await send('configure', {
         CPU: +$('aCPU').value || 0,
-        MiB: +$('aMiB').value || 0,
+        MiB: $('aMiB').value ? Math.round(+$('aMiB').value * 1024) : 0,
         DiskMiB: Math.round((+$('aDisk').value || 0) * 1024),
-        Code: $('aCode').value,
-        Hosting: $('aHosting').value,
-        GPU: $('aGPU').value,
+        Code: pick('aCode'),
+        Hosting: pick('aHosting'),
+        GPU: pick('aGPU'),
         Machine: $('aMachine').value.trim(),
         Labels: $('aLabels').value.split(',').map((x) => x.trim()).filter(Boolean),
       });

@@ -314,32 +314,6 @@ function scrubState(sc) {
   return '<p class="hint">Проверка целостности ещё не выполнялась. Часть копий проверяется автоматически каждые 10 минут.</p>';
 }
 
-// deviceSettings edits what matters for storage on an agent.
-function deviceSettings(name) {
-  const n = data.Nodes.find((x) => x.Name === name);
-  if (!n) return toast('Устройство не в сети');
-  const s = data.Agents?.[name] || {};
-  const cap = n.CapacityDiskMiB ? Math.floor(n.CapacityDiskMiB / 1024) : 0;
-  formModal(
-    'Устройство ' + name,
-    `<form class="grid">
-<label>Диск для кластера, ГиБ${cap ? `, до ${cap}` : ''}<input id="dsDisk" type="number" min="0" step="1" ${cap ? `max="${cap}"` : 'disabled'} value="${s.DiskMiB ? Math.round(s.DiskMiB / 1024) : ''}" placeholder="${Math.round((n.DiskMiB || 0) / 1024)} — как при запуске"></label>
-<label>Физический компьютер<input id="dsMachine" maxlength="64" value="${esc(s.Machine || '')}" placeholder="${esc(machineText(n))}"></label>
-<label class="check"><input type="checkbox" id="dsShared" ${n.Shared ? 'checked' : ''}>Хранить данные и выполнять задачи пользователей</label>
-<p class="hint">Диск делится между хранилищем и задачами. Агенты одного компьютера с одинаковым названием компьютера не получают копии одного куска.</p>
-<div class="actions"><button class="primary">Сохранить</button></div></form>`,
-    async () => {
-      await act('configure', {
-        Name: name,
-        Agent: { CPU: s.CPU || 0, MiB: s.MiB || 0, DiskMiB: Math.round((+$('dsDisk').value || 0) * 1024), Code: s.Code || '', Hosting: s.Hosting || '', GPU: s.GPU || '', Labels: s.Labels || [], Machine: $('dsMachine').value.trim() },
-      });
-      if ($('dsShared').checked !== !!n.Shared) await api('hosting/admin', { Action: 'share', Name: name, Shared: $('dsShared').checked });
-      closeLayer($('modal'));
-      toast('Настройки отправлены устройству');
-    },
-  );
-}
-
 // s3TargetDialog connects a bucket or edits one.
 function s3TargetDialog(id) {
   const t = (data.Storage?.S3Targets || []).find((x) => x.ID === id) || { PathStyle: false };
@@ -918,7 +892,7 @@ const fsClick = {
     toast('Ключ удалён');
   },
   fscrub: async () => (await api('storage/scrub', {}), toast('Проверка целостности запущена, ход виден в этом разделе')),
-  fdevset: (d) => deviceSettings(d.fdevset),
+  fdevset: (d) => agentSettings(d.fdevset),
   fout: (d) => outDialog(d.fout, d.bucket),
   async fmaintoff(d) {
     await api('storage/maintenance', { Name: d.fmaintoff, Action: 'off' });
