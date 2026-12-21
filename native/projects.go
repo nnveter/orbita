@@ -150,6 +150,20 @@ type Settings struct {
 	TrashDays int `json:",omitempty"`
 	// SetupDone: the first-run wizard was finished or skipped.
 	SetupDone bool `json:",omitempty"`
+	// Domain for project addresses NAME.Domain; empty: ORBITA_HOSTING_DOMAIN.
+	Domain string `json:",omitempty"`
+	// ChunkMiB: part size of uploads; 0 chooses by file size.
+	ChunkMiB int `json:",omitempty"`
+	// Versions kept per file: 0 means 10, -1 none.
+	Versions int `json:",omitempty"`
+	// Integrity checks: every ScrubMinutes (0: 10, -1: off), ScrubCopies at a
+	// time (0: 200).
+	ScrubMinutes int `json:",omitempty"`
+	ScrubCopies  int `json:",omitempty"`
+	// SleepMinutes without visitors before a sleeping project stops; 0: 15.
+	SleepMinutes int `json:",omitempty"`
+	// HistoryDays: finished tasks are deleted after them; 0 keeps them.
+	HistoryDays int `json:",omitempty"`
 }
 
 func (q *queue) project(id string) *Project {

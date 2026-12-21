@@ -455,7 +455,7 @@ func (q *queue) wanted(s *Service, now time.Time) (int, int) {
 	if s.Stopped || q.suspended(s.Owner) {
 		return 0, 0
 	}
-	if s.Sleep && now.Sub(q.lastHit[s.ID]) > sleepAfter {
+	if s.Sleep && now.Sub(q.lastHit[s.ID]) > q.sleepAfter() {
 		return 0, 0
 	}
 	hi := max(s.Replicas, s.MaxReplicas)
@@ -949,7 +949,7 @@ func (q *queue) proxy(w http.ResponseWriter, r *http.Request, id, prefix string)
 		}
 		q.traffic[id].Requests++
 		stopped = s.Stopped || q.suspended(s.Owner)
-		asleep := s.Sleep && now.Sub(q.lastHit[id]) > sleepAfter
+		asleep := s.Sleep && now.Sub(q.lastHit[id]) > q.sleepAfter()
 		q.lastHit[id] = now
 		if asleep && !stopped {
 			q.placeServices(now)

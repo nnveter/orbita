@@ -132,10 +132,10 @@ func (q *queue) commitFile(db *database, f StoredFile) {
 			old = append(old, i)
 		}
 	}
-	if len(old) > maxVersions {
+	if keep := q.maxVersions(); len(old) > keep {
 		sort.Slice(old, func(a, b int) bool { return db.Files[old[a]].Superseded < db.Files[old[b]].Superseded })
 		drop := map[string]bool{}
-		for _, i := range old[:len(old)-maxVersions] {
+		for _, i := range old[:len(old)-keep] {
 			drop[db.Files[i].ID] = true
 		}
 		q.removeFiles(db, func(x StoredFile) bool { return drop[x.ID] })

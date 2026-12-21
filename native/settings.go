@@ -8,8 +8,76 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"time"
 )
+
+// defaultChunkMiB is the part size of uploads from the settings; 0 chooses
+// by the size of the file.
+var defaultChunkMiB atomic.Int64
+
+// applySettings puts settings that live outside the state into effect.
+// Called when Main starts and after the settings change.
+func (q *queue) applySettings() {
+	q.domain = q.envDomain
+	if q.Settings.Domain != "" {
+		q.domain = q.Settings.Domain
+	}
+	defaultChunkMiB.Store(int64(q.Settings.ChunkMiB))
+}
+
+func (q *queue) maxVersions() int {
+	switch v := q.Settings.Versions; {
+	case v < 0:
+		return 0
+	case v > 0:
+		return v
+	}
+	return maxVersions
+}
+
+func (q *queue) sleepAfter() time.Duration {
+	if m := q.Settings.SleepMinutes; m > 0 {
+		return time.Duration(m) * time.Minute
+	}
+	return sleepAfter
+}
+
+// scrubEvery is the period of integrity checks in minutes, 0 when off.
+func (q *queue) scrubEvery() int {
+	switch m := q.Settings.ScrubMinutes; {
+	case m < 0:
+		return 0
+	case m > 0:
+		return m
+	}
+	return 10
+}
+
+func (q *queue) scrubCopies() int {
+	if c := q.Settings.ScrubCopies; c > 0 {
+		return c
+	}
+	return 200
+}
+
+// pruneHistory deletes finished tasks older than the settings allow, once
+// an hour. Called with q locked.
+func (q *queue) pruneHistory(now time.Time) {
+	days := q.Settings.HistoryDays
+	if days <= 0 || now.Sub(q.lastPrune) < time.Hour {
+		return
+	}
+	q.lastPrune = now
+	limit := now.Add(-time.Duration(days) * 24 * time.Hour).Unix()
+	old := map[string]bool{}
+	for _, j := range q.Jobs {
+		if j.Parent == "" && j.State != "pending" && j.Finished > 0 && j.Finished < limit && !q.scheduled(j.ID) {
+			old[j.ID] = true
+		}
+	}
+	q.purgeSet(old)
+}
 
 // defaultCopies is the number of copies of stored files unless a folder
 // says otherwise. Called with q locked.
@@ -35,6 +103,10 @@ func (q *queue) settingsView() map[string]any {
 		"Name": q.Settings.Name, "PublicURL": q.Settings.PublicURL, "Copies": q.defaultCopies(), "TrashDays": int(q.trashKeep().Hours() / 24),
 		"SetupDone": q.Settings.SetupDone || len(q.Jobs) > 0 || len(q.Files) > 0 || len(q.Projects) > 0, "Domain": q.domain, "State": q.file,
 		"Encrypted": q.StorageKey != "", "MaxCopies": maxCopies,
+		"DomainSetting": q.Settings.Domain, "EnvDomain": q.envDomain, "ChunkMiB": q.Settings.ChunkMiB, "Versions": q.maxVersions(),
+		"ScrubMinutes": q.scrubEvery(), "ScrubCopies": q.scrubCopies(), "SleepMinutes": int(q.sleepAfter().Minutes()), "HistoryDays": q.Settings.HistoryDays,
+		"SharedKey": q.sharedKey,
+		"Raw":       q.Settings,
 	}
 }
 
@@ -61,9 +133,31 @@ func (q *queue) clusterSettings(s *Settings) (any, error) {
 	if s.TrashDays < 1 || s.TrashDays > 365 {
 		return nil, bad("Срок хранения в корзине — от 1 до 365 дней")
 	}
+	s.Domain = strings.ToLower(strings.Trim(strings.TrimSpace(s.Domain), ". "))
+	if s.Domain != "" {
+		if u, err := url.Parse("https://x." + s.Domain); err != nil || u.Hostname() != "x."+s.Domain || !strings.Contains(s.Domain, ".") {
+			return nil, bad("Домен проектов вида apps.example.com")
+		}
+	}
+	switch {
+	case s.ChunkMiB != 0 && (s.ChunkMiB < 16 || s.ChunkMiB > 4096):
+		return nil, bad("Размер части — от 16 до 4096 МиБ или автоматически")
+	case s.Versions < -1 || s.Versions > 100:
+		return nil, bad("Версий — до 100")
+	case s.ScrubMinutes < -1 || s.ScrubMinutes > 10080:
+		return nil, bad("Проверка целостности — не реже раза в неделю")
+	case s.ScrubCopies < 0 || s.ScrubCopies > 1000000:
+		return nil, bad("Копий за одну проверку — до 1 000 000")
+	case s.SleepMinutes < 0 || s.SleepMinutes > 1440:
+		return nil, bad("Засыпание проекта — от 1 минуты до суток")
+	case s.HistoryDays < 0 || s.HistoryDays > 3650:
+		return nil, bad("История задач — до 10 лет")
+	}
 	db := q.database
 	db.Settings = *s
 	err := q.save(db)
+	q.applySettings()
+	q.lastPrune = time.Time{}
 	q.kickStorage()
 	return q.settingsView(), err
 }

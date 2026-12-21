@@ -98,7 +98,9 @@ func main() {
 		if err != nil {
 			log.Fatal(err)
 		}
-		q.domain = hostingDomain()
+		q.envDomain = hostingDomain()
+		q.sharedKey = worker != ""
+		q.applySettings()
 		q.seal = newSealer(admin)
 		q.gh = newGitHub(env("ORBITA_GITHUB_API", "https://api.github.com"))
 		if q.domain != "" {
@@ -118,6 +120,7 @@ func main() {
 				q.sendNotifications()
 				q.pruneDeployments()
 				q.pruneLiveLogs(now)
+				q.pruneHistory(now)
 				q.Unlock()
 			}
 		}()

@@ -359,6 +359,11 @@ type queue struct {
 	// chunkMaster is the storage key, set when the queue opens and never
 	// changed, so it is read without the lock.
 	chunkMaster []byte
+	// envDomain is ORBITA_HOSTING_DOMAIN; the settings may replace it.
+	envDomain string
+	lastPrune time.Time
+	// sharedKey: agents may join with the shared CLUSTER_WORKER_TOKEN.
+	sharedKey bool
 }
 
 func digest(b []byte) string { return fmt.Sprintf("%x", sha256.Sum256(b)) }

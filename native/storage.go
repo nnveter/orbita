@@ -377,6 +377,9 @@ func (q *queue) openSinks(owner string, replicas, needMiB int) []*sink {
 // chunkSize chooses chunks so that a file never has more parts than a
 // distributed task may have.
 func chunkSize(total int64, requested int) int64 {
+	if requested == 0 {
+		requested = int(defaultChunkMiB.Load()) // set in the settings; 0 chooses by size
+	}
 	size := int64(max(minChunkMiB, requested)) << 20
 	if requested > 0 {
 		size = int64(requested) << 20
@@ -1612,8 +1615,11 @@ func (q *queue) storageLoop() {
 		select {
 		case <-storageKick:
 		case <-tick.C:
-			if rounds++; rounds%10 == 0 {
-				q.scrub(time.Now(), 200) // integrity of a share of the copies
+			q.Lock()
+			every, copies := q.scrubEvery(), q.scrubCopies()
+			q.Unlock()
+			if rounds++; every > 0 && rounds%every == 0 {
+				q.scrub(time.Now(), copies) // integrity of a share of the copies
 			}
 		}
 		q.repairStorage(time.Now())

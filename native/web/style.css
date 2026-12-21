@@ -3770,3 +3770,263 @@ dl.connect {
 .fit.wait + .segmented {
   margin-top: 12px;
 }
+
+/* Settings page */
+.setLayout {
+  display: grid;
+  grid-template-columns: 200px minmax(0, 1fr);
+  gap: 32px;
+  align-items: start;
+}
+.setNav {
+  position: sticky;
+  top: 16px;
+  display: grid;
+  gap: 2px;
+  & a {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-height: 36px;
+    padding: 0 10px;
+    border-radius: 8px;
+    color: var(--muted);
+    text-decoration: none;
+    &:hover {
+      background: var(--hover);
+      color: var(--ink);
+    }
+    &[aria-current] {
+      background: var(--accent-soft);
+      color: var(--accent);
+    }
+  }
+  & button {
+    justify-content: flex-start;
+    margin-top: 12px;
+    color: var(--muted);
+  }
+}
+.setMain {
+  display: grid;
+  gap: 20px;
+  min-width: 0;
+  max-width: 860px;
+  padding-bottom: 72px;
+}
+.setSection {
+  scroll-margin-top: 16px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--surface);
+  overflow: hidden;
+  & > header {
+    padding: 18px 22px 4px;
+    & h2 {
+      margin: 0;
+      font-size: 16px;
+    }
+    & p {
+      margin: 4px 0 0;
+      color: var(--muted);
+      font-size: 13px;
+    }
+  }
+  & .setRows {
+    display: grid;
+    padding: 0 22px 6px;
+  }
+  & .setFacts {
+    padding: 10px 22px 20px;
+  }
+}
+.setRow {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(220px, 320px);
+  gap: 8px 32px;
+  align-items: center;
+  padding: 16px 0;
+  & + .setRow {
+    border-top: 1px solid var(--line);
+  }
+  & .setText {
+    display: grid;
+    gap: 4px;
+    & label {
+      color: var(--ink);
+      font-weight: 600;
+    }
+    & small {
+      color: var(--muted);
+      font-size: 12.5px;
+      line-height: 1.5;
+    }
+  }
+  & .setControl {
+    display: flex;
+    justify-content: flex-end;
+    & > input,
+    & > select,
+    & > .unitInput,
+    & > .pair {
+      width: 100%;
+    }
+  }
+}
+.setDetails {
+  margin: 0 0 14px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+  & summary {
+    color: var(--accent);
+    font-weight: 600;
+    cursor: pointer;
+  }
+  & .prose,
+  & p {
+    margin: 10px 0 0;
+  }
+}
+.unitInput {
+  display: flex;
+  align-items: stretch;
+  height: 36px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  overflow: hidden;
+  &:focus-within {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 3px var(--accent-soft);
+  }
+  & input {
+    flex: 1;
+    min-width: 0;
+    height: 100%;
+    border: 0 !important;
+    box-shadow: none !important;
+    background: transparent;
+  }
+  & span {
+    display: grid;
+    place-items: center;
+    padding: 0 12px;
+    border-left: 1px solid var(--line);
+    background: var(--well);
+    color: var(--muted);
+    font-size: 13px;
+  }
+}
+.pair {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+/* A switch for yes-or-no settings */
+.switch {
+  position: relative;
+  display: inline-block;
+  width: 44px;
+  height: 24px;
+  cursor: pointer;
+  & input {
+    position: absolute;
+    inset: 0;
+    opacity: 0;
+    margin: 0;
+    width: 100%;
+    height: 100%;
+    cursor: pointer;
+  }
+  & span {
+    position: absolute;
+    inset: 0;
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--muted) 35%, var(--line));
+    transition: background-color 0.15s;
+    &::after {
+      content: '';
+      position: absolute;
+      top: 3px;
+      left: 3px;
+      width: 18px;
+      height: 18px;
+      border-radius: 50%;
+      background: #fff;
+      box-shadow: 0 1px 2px rgb(0 0 0 / 0.2);
+      transition: transform 0.15s;
+    }
+  }
+  & input:checked + span {
+    background: var(--accent);
+    &::after {
+      transform: translateX(20px);
+    }
+  }
+  & input:focus-visible + span {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+}
+.badgeState {
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 12.5px;
+  font-weight: 600;
+  &.ok {
+    background: color-mix(in srgb, var(--ok) 12%, transparent);
+    color: var(--ok);
+  }
+  &.warn {
+    background: color-mix(in srgb, var(--warn) 14%, transparent);
+    color: var(--warn);
+  }
+}
+.saveBar {
+  position: sticky;
+  bottom: 16px;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px 10px 18px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+  box-shadow: 0 10px 30px rgb(0 0 0 / 0.12);
+  & span {
+    margin-right: auto;
+    font-weight: 600;
+  }
+  &[hidden] {
+    display: none;
+  }
+}
+@media (width < 900px) {
+  .setLayout {
+    grid-template-columns: 1fr;
+  }
+  .setNav {
+    position: static;
+    display: flex;
+    overflow-x: auto;
+    scrollbar-width: none;
+    & a,
+    & button {
+      flex: none;
+      margin: 0;
+    }
+  }
+  .setRow {
+    grid-template-columns: 1fr;
+    & .setControl {
+      justify-content: flex-start;
+    }
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .switch span,
+  .switch span::after {
+    transition: none;
+  }
+}
