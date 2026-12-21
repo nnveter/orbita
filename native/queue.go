@@ -316,11 +316,11 @@ type database struct {
 	// their plain bytes) to the encrypted chunk that keeps them.
 	Sealed map[string]string `json:",omitempty"`
 	// S3Targets are external buckets that keep copies of chunks.
-	S3Targets []S3Target      `json:",omitempty"`
+	S3Targets []S3Target `json:",omitempty"`
 	// Security: the administrator's second factor and access tokens.
 	Security AdminSecurity   `json:",omitzero"`
-	Blobs     map[string]Blob `json:",omitempty"`
-	Files     []StoredFile    `json:",omitempty"`
+	Blobs    map[string]Blob `json:",omitempty"`
+	Files    []StoredFile    `json:",omitempty"`
 }
 type counters struct {
 	Polls, Results, Failed, Retried, Timeouts, Submitted, Saves, Speculated uint64
