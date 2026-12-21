@@ -119,12 +119,12 @@ function usageMeters(q, u) {
   if (q.Access?.includes('compute'))
     groups.push([
       'Вычисления',
-      [meter('Задачи в работе и в очереди', u.Tasks || 0, q.Tasks), meter('CPU-часы за 24 ч', u.ComputeHours || 0, q.CPUHours, (x) => nf(x)), meter('Хранилище', u.StorageMiB || 0, q.StorageMiB ?? 0, gib)],
+      [meter('Задачи', u.Tasks || 0, q.Tasks), meter('CPU-часы за 24 ч', u.ComputeHours || 0, q.CPUHours, (x) => nf(x)), meter('Хранилище', u.StorageMiB || 0, q.StorageMiB ?? 0, gib)],
       `Собственные программы ${q.Programs ? 'разрешены' : 'не разрешены'}, видеокарта ${q.GPU ? 'разрешена' : 'не разрешена'}.${u.Running ? ` Выполняется частей задач: ${u.Running}.` : ''}`,
     ]);
   return groups.map(([t, ms, note]) => `<div class="qblock"><h4>${t}</h4><div class="qmeters">${ms.join('')}</div>${note ? `<p class="hint">${note}</p>` : ''}</div>`).join('');
 }
-const accessChips = (q) => (q.Access || []).map((a) => `<span class="chipTag">${accessNames[a]}</span>`).join('');
+const accessChips = (q) => ['hosting', 'compute'].filter((a) => (q.Access || []).includes(a)).map((a) => `<span class="chipTag">${accessNames[a]}</span>`).join('');
 
 /* Administrator: users tab */
 function usersLede() {

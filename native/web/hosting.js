@@ -90,7 +90,9 @@ function hostingLede() {
   const live = ps.filter((p) => p.Service?.Running > 0).length;
   const hosts = h.Hosts || [];
   if (!hosts.length) return 'Для размещения проектов необходимо подключить устройство с разрешённым хостингом.';
-  return `${count(ps.length, 'проект', 'проекта', 'проектов')}, работают ${live}. ${count(hosts.length, 'устройство принимает', 'устройства принимают', 'устройств принимают')} сервисы, напрямую доступно ${hosts.filter((x) => x.Route === 'direct').length}.`;
+  const direct = hosts.filter((x) => x.Route === 'direct').length;
+  const head = ps.length ? `${count(ps.length, 'проект', 'проекта', 'проектов')}, работают ${live}.` : 'Проекты отсутствуют.';
+  return `${head} Сервисы размещаются на ${count(hosts.length, 'устройстве', 'устройствах', 'устройствах')}${direct ? `, с прямым доступом — ${direct}` : ''}.`;
 }
 
 function renderHosting() {
@@ -148,7 +150,7 @@ function projectsTab(h) {
   const ps = h.Projects || [];
   if (!ps.length)
     return `<div class="start"><h2>Создание первого проекта</h2><ol>
-<li><span class="n">1</span><div><b>Импортируйте репозиторий</b><span>Укажите репозиторий GitHub. Орбита определит конфигурацию проекта, выполнит сборку на устройстве и назначит адрес.</span></div><button class="primary" data-newproject>Новый проект</button></li>
+<li><span class="n">1</span><div><b>Импортируйте репозиторий</b><span>Укажите репозиторий GitHub. Орбита определит конфигурацию проекта, выполнит сборку на устройстве и назначит адрес.</span></div></li>
 <li><span class="n">2</span><div><b>Автоматическое развёртывание</b><span>Изменения в основной ветке публикуются как основная версия, остальные ветки и запросы на слияние получают отдельные адреса для предварительного просмотра.</span></div></li>
 <li><span class="n">3</span><div><b>Подключите домен</b><span>example.com может обслуживаться одним проектом, а example.com/api — другим. Сертификаты выпускаются автоматически.</span></div></li>
 </ol></div>`;
@@ -221,7 +223,7 @@ ${
   h.Domain
     ? `<p>Проекты доступны по адресам <code>имя.${esc(h.Domain)}</code>, предварительные версии — <code>имя-xxxxxx.${esc(h.Domain)}</code>. Собственные домены подключаются в параметрах проекта.</p>
 <h3>Caddy</h3><p class="hint">Создайте DNS-записи <code>*.${esc(h.Domain)}</code> и собственных доменов, указывающие на сервер. Приведённый блок Caddyfile обеспечивает выпуск сертификатов для всех проектов и доменов, зарегистрированных в Main.</p><pre id="caddyCfg">${esc(caddy)}</pre><div class="row"><button data-copy="caddyCfg">${icon('copy', 16)}Скопировать</button></div>`
-    : `<p>В настоящее время проекты доступны по адресам вида <code>${esc(location.origin)}/s/имя/</code>. Для назначения проектам отдельных поддоменов и подключения собственных доменов с HTTPS задайте на Main переменную <code>ORBITA_HOSTING_DOMAIN=apps.example.com</code> и перезапустите его.</p>`
+    : `<p class="prose">Проекты доступны по адресам вида <code>${esc(location.origin)}/s/имя/</code>. Для назначения проектам отдельных поддоменов и подключения собственных доменов с HTTPS задайте на Main переменную <code>ORBITA_HOSTING_DOMAIN=apps.example.com</code> и перезапустите его.</p>`
 }</div>`;
 }
 
@@ -624,8 +626,8 @@ function newProject() {
 <div id="srcGitHub" class="grid">
 <label>Репозиторий<input id="npRepo" placeholder="https://github.com/owner/repo или owner/repo" autocomplete="off" spellcheck="false"></label>
 <label>Токен GitHub<input id="npToken" type="password" autocomplete="off" placeholder="Требуется для закрытых репозиториев и автоматического развёртывания"></label>
-<p class="hint">Создайте fine-grained токен для данного репозитория с правами Contents: read, Webhooks: read and write, Commit statuses: read and write. Токен хранится на Main в зашифрованном виде. Для открытого репозитория без автоматического развёртывания токен не требуется.</p>
-<div class="cols"><label>Ветка<input id="npBranch" placeholder="Основная ветка репозитория"></label><label>Папка проекта<input id="npRoot" placeholder="Корень, или например apps/web"></label></div>
+<p class="hint">Создайте fine-grained токен для данного репозитория с правами Contents: read, Webhooks: read and write, Commit statuses: read and write. Токен хранится на Main в зашифрованном виде.</p>
+<div class="cols"><label>Ветка<input id="npBranch" placeholder="Основная ветка репозитория"></label><label>Папка проекта<input id="npRoot" placeholder="Корень репозитория или, например, apps/web"></label></div>
 </div>
 <div id="srcImage" class="grid" hidden><label>Образ из реестра<input id="npImage" placeholder="Например: nginx:1.27 или ghcr.io/owner/app:latest" autocomplete="off" spellcheck="false"></label><p class="hint">Образ запускается без сборки на устройстве хостинга с Docker. Порт и переменные окружения задаются на следующем шаге.</p></div>
 <div id="srcUpload" class="grid" hidden><label>Zip-архив проекта, до 32 МиБ<input id="npFile" type="file" accept=".zip,.html"></label><label>Папка проекта<input id="npRootU" placeholder="Корень архива"></label></div>

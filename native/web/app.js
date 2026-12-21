@@ -16,6 +16,49 @@ const audits = {
   revoke: 'Отзыв ключа',
   purge: 'Очистка истории',
   denied: 'Отказ во входе',
+  configure: 'Настройки устройства',
+  'configure-reset': 'Сброс настроек устройства',
+  'reload-profiles': 'Перечитывание профилей',
+  'schedule-pause': 'Пауза расписания',
+  'schedule-resume': 'Возобновление расписания',
+  'schedule-delete': 'Удаление расписания',
+  join: 'Регистрация пользователя',
+  'join-denied': 'Отказ в регистрации',
+  'hosting-invite': 'Приглашение',
+  'hosting-revoke-invite': 'Отзыв приглашения',
+  'hosting-tenant': 'Изменение пользователя',
+  'hosting-delete-tenant': 'Удаление пользователя',
+  'hosting-share': 'Доступ устройства для пользователей',
+  'hosting-require-disk-crypt': 'Правило шифрования дисков',
+  'hosting-settings': 'Настройки хостинга',
+  'service-scale': 'Число копий сервиса',
+  'service-restart': 'Перезапуск сервиса',
+  'service-delete': 'Удаление сервиса',
+  'service-load': 'Загрузка сервиса',
+  'project-create': 'Создание проекта',
+  'project-settings': 'Настройки проекта',
+  'project-deploy': 'Развёртывание',
+  'project-redeploy': 'Повторное развёртывание',
+  'project-update': 'Обновление проекта',
+  'project-promote': 'Публикация версии',
+  'project-cancel': 'Отмена сборки',
+  'project-stop': 'Остановка проекта',
+  'project-start': 'Запуск проекта',
+  'project-delete': 'Удаление проекта',
+  'project-domain-add': 'Добавление домена',
+  'project-domain-remove': 'Удаление домена',
+  'project-domain-verify': 'Проверка домена',
+  'storage-upload': 'Загрузка файла',
+  'storage-mkdir': 'Создание папки',
+  'storage-folder-settings': 'Настройки папки',
+  'storage-move': 'Перемещение файлов',
+  'storage-copy': 'Копирование файлов',
+  'storage-rename': 'Переименование',
+  'storage-delete': 'Удаление в корзину',
+  'storage-restore': 'Восстановление из корзины',
+  'storage-purge': 'Окончательное удаление',
+  'storage-empty-trash': 'Очистка корзины',
+  'storage-version-restore': 'Восстановление версии',
 };
 const nf = (n, d = 1) => Number(n || 0).toLocaleString('ru-RU', { maximumFractionDigits: d });
 const mib = (m) => (m >= 1024 ? nf(m / 1024) + ' ГиБ' : nf(m, 0) + ' МиБ');
@@ -337,7 +380,7 @@ function route() {
   const allowed = views();
   view = location.hash.slice(1);
   if (!allowed.includes(view)) view = allowed[0];
-  $('new').hidden = !(view === 'home' || view === 'jobs' || view === 'nodes' || view === 'log') || (role === 'tenant' && !can('compute'));
+  $('new').hidden = !(view === 'home' || view === 'jobs' || view === 'nodes') || (role === 'tenant' && !can('compute'));
   $('newProject').hidden = view !== 'hosting';
   $('add').hidden = role === 'tenant' || view === 'users';
   page = 0;
@@ -410,7 +453,7 @@ function lede() {
       u = data.Account.Usage;
     return `${base} Пул: ${u.PoolCPU} из ${lim(q.CPU)} CPU, ${mib(u.PoolMiB)} из ${lim(q.MiB, mib)}; CPU-часов за 24 часа ${nf(u.ComputeHours)} из ${lim(q.CPUHours)}.`;
   }
-  return 'Действия администратора и отклонённые попытки входа в обратном хронологическом порядке.';
+  return 'Действия администратора и отклонённые попытки входа, сначала новые.';
 }
 function render() {
   if (!seen) return;
@@ -439,6 +482,8 @@ function render() {
   markSelected();
 }
 const rank = (j) => ({ running: 0, pending: 1 })[j.State] ?? 2;
+// ownerName0 names a user by ID, or returns '' when the ID is no user's.
+const ownerName0 = (id) => data.Hosting?.Tenants?.find((t) => t.ID === id)?.Name || '';
 const ownerName = (id) => data.Hosting?.Tenants?.find((t) => t.ID === id)?.Name || 'пользователь';
 // machineText names a device's physical computer and the agents sharing it.
 document.addEventListener('change', async (e) => {
@@ -677,7 +722,7 @@ function renderHome(c) {
   put(
     $('active'),
     (active.map((j) => feedRow(j, true)).join('') ||
-      `<p class="quiet">В настоящее время задачи не выполняются. <button class="link" data-create>Запустить задачу</button></p>`) +
+      `<p class="quiet">Задачи не выполняются. <button class="link" data-create>Запустить задачу</button></p>`) +
       (c.pending ? `<button class="ghost queued" data-status="pending">${count(c.pending, 'задача ждёт', 'задачи ждут', 'задач ждут')} в очереди</button>` : ''),
   );
   const done = data.Jobs.filter((j) => j.Finished && ['done', 'failed', 'cancelled'].includes(j.State))
@@ -800,7 +845,7 @@ async function loadAudit() {
       list
         .map(
           (e) =>
-            `<tr><td title="${stamp(e.Time)}">${stamp(e.Time)}</td><td>${esc(audits[e.Action] || e.Action)}</td><td>${esc(e.Name || '')}${e.Name && e.Target ? ' ' : ''}<span class="muted">${esc(e.Target || '')}${e.Detail ? ', ' + esc(e.Detail.replace(/^(pi|wasm|local)/, (k) => kinds[k].toLowerCase())) : ''}</span></td><td class="muted">${esc(e.From || '')}</td></tr>`,
+            `<tr><td class="nowrap">${stamp(e.Time)}</td><td>${esc(audits[e.Action] || e.Action)}</td><td>${esc(e.Name || ownerName0(e.Target) || '')}${(e.Name || ownerName0(e.Target)) && e.Target ? ' ' : ''}<span class="muted">${esc(ownerName0(e.Target) ? '' : e.Target || '')}${e.Detail ? ', ' + esc(e.Detail.replace(/^(pi|wasm|local)/, (k) => kinds[k].toLowerCase())) : ''}</span></td><td class="muted">${esc(e.From || '')}</td></tr>`,
         )
         .join('') || '<tr><td colspan="4" class="empty">Записи отсутствуют.</td></tr>',
     );
@@ -923,7 +968,7 @@ async function openJob(id, keep = false) {
                 `<div class="sched"><code>${esc(x.Cron)}</code><span class="muted">${x.Paused ? 'приостановлено' : `следующий запуск ${stamp(x.Next)}`}${x.Runs ? `, запусков ${x.Runs}` : ''}</span>${x.Error ? `<span class="badText">${esc(x.Error)}</span>` : ''}<span class="row" style="margin:0"><button class="ghost" data-sched="${x.Paused ? 'schedule-resume' : 'schedule-pause'}" data-sid="${x.ID}">${x.Paused ? 'Возобновить' : 'Приостановить'}</button><button class="ghost danger" data-sched="schedule-delete" data-sid="${x.ID}">Удалить</button></span></div>`,
             )
             .join('')
-        : `<form id="schedForm" class="addline"><input id="schedCron" placeholder="Формат cron, например 0 3 * * * — каждый день в 3:00" autocomplete="off" spellcheck="false" aria-label="Расписание"><button>Повторять</button></form>`
+        : `<form id="schedForm" class="addline"><input id="schedCron" placeholder="Формат cron, например 0 3 * * *" autocomplete="off" spellcheck="false" aria-label="Расписание cron"><button>Добавить расписание</button></form>`
     }`;
     if (state === 'pending') html += `<p class="fit wait">${esc(reason(j.Plan ? { ...j, CPU: 1, MiB: j.Plan.PartMiB } : j))}</p>`;
     if (j.LastError && active) html += `<h3>Последняя ошибка, задача повторяется</h3><pre class="bad">${esc(j.LastError)}</pre>`;
@@ -938,7 +983,7 @@ async function openJob(id, keep = false) {
     const pre = $('output');
     const follow = !pre || pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 20;
     if (streaming)
-      html += `<h3>Вывод программы</h3><p class="hint" style="margin:0 0 8px">${state === 'running' ? 'Обновляется в реальном времени.' : 'Появится после запуска на устройстве.'}</p><pre id="output" class="log live">${esc(out.slice(-200000)) || 'Вывод пока отсутствует'}</pre>`;
+      html += `<h3>Вывод программы</h3><pre id="output" class="log live">${esc(out.slice(-200000)) || 'Вывод пока отсутствует'}</pre>`;
     else if (out || state === 'done')
       html += `<h3>Результат</h3><pre id="output">${esc(out.slice(0, 200000)) || 'Пустой вывод'}</pre>${out.length > 200000 ? '<p class="hint">Показана начальная часть результата. Полный результат доступен для скачивания.</p>' : ''}
 <div class="row"><button data-download="${j.ID}">${icon('download', 16)}Скачать</button><button data-copy="output">${icon('copy', 16)}Скопировать</button></div>`;
@@ -1018,20 +1063,25 @@ function agentSettings(name) {
   if (!n) return toast('Устройство не в сети, настройки применятся при подключении');
   const s = data.Agents?.[name] || {};
   const cap = n.Capacity || n.Total;
-  const sw = (id, label, can, cur, why) => `<label>${label}<select id="${id}" ${can ? '' : 'disabled'} style="width:100%">
-<option value="">Как при запуске</option><option value="on" ${cur === 'on' ? 'selected' : ''}>Включено</option><option value="off" ${cur === 'off' ? 'selected' : ''}>Выключено</option></select>${can ? '' : `<small class="muted">${why}</small>`}</label>`;
+  const locked = [];
+  const sw = (id, label, can, cur, why) => {
+    if (!can) locked.push(`${label.toLowerCase()} недоступен: ${why}`);
+    return `<label>${label}<select id="${id}" ${can ? '' : `disabled title="${why}"`} style="width:100%">
+<option value="">Как при запуске</option><option value="on" ${cur === 'on' ? 'selected' : ''}>Включено</option><option value="off" ${cur === 'off' ? 'selected' : ''}>Выключено</option></select></label>`;
+  };
+  const switches = `${sw('aCode', 'Собственный код', n.CanCode, s.Code, 'агент запущен без -allow-code')}${sw('aHosting', 'Хостинг', n.CanHosting, s.Hosting, 'агент запущен без -allow-hosting')}${sw('aGPU', 'Видеокарта', !!n.GPUName, s.GPU, 'при запуске агента видеокарта не обнаружена')}`;
   modal(
     'Настройки ' + name,
     `<form id="agentForm" class="grid">
-<p class="hint" style="margin:0">Изменения применяются без перезапуска агента в течение нескольких секунд. Выполняющиеся задачи завершаются с прежними ресурсами. Пустое поле сохраняет значение, заданное при запуске.</p>
+<p class="hint" style="margin:0">Изменения применяются без перезапуска агента. Пустое поле означает значение, заданное при запуске.</p>
 <div class="cols"><label>CPU, до ${cap.CPU}<input id="aCPU" type="number" min="1" max="${cap.CPU}" value="${s.CPU || ''}" placeholder="${n.Total.CPU}"></label>
 <label>Память, МиБ, до ${cap.MiB}<input id="aMiB" type="number" min="128" max="${cap.MiB}" value="${s.MiB || ''}" placeholder="${n.Total.MiB}"></label>
 <label>Диск, ГиБ${n.CapacityDiskMiB ? ', до ' + Math.floor(n.CapacityDiskMiB / 1024) : ''}<input id="aDisk" type="number" min="0" step="1" ${n.CapacityDiskMiB ? `max="${Math.floor(n.CapacityDiskMiB / 1024)}"` : 'disabled'} value="${s.DiskMiB ? Math.round(s.DiskMiB / 1024) : ''}" placeholder="${Math.round((n.DiskMiB || 0) / 1024)}"></label></div>
-<div class="cols">${sw('aCode', 'Собственный код', n.CanCode, s.Code, 'агент запущен без -allow-code')}${sw('aHosting', 'Хостинг', n.CanHosting, s.Hosting, 'агент запущен без -allow-hosting')}${sw('aGPU', 'Видеокарта', !!n.GPUName, s.GPU, 'видеокарта не включена при запуске')}</div>
-<p class="hint">Включение собственного кода и хостинга возможно только в пределах разрешений, заданных владельцем устройства при запуске агента. При отключении хостинга копии сервисов переносятся на другие устройства.</p>
-<label>Метки устройства<input id="aLabels" value="${esc((s.Labels || []).join(', '))}" placeholder="Например: ssd, fast-net; задачи с метками выполняются только на устройствах с ними" autocomplete="off"></label>
+<div class="cols">${switches}</div>
+<p class="hint">Возможности ограничены разрешениями, заданными при запуске агента${locked.length ? `; ${locked.join('; ')}` : ''}.</p>
+<label>Метки устройства<input id="aLabels" value="${esc((s.Labels || []).join(', '))}" placeholder="Например: ssd, fast-net" autocomplete="off"></label>
 <label>Физический компьютер<input id="aMachine" maxlength="64" value="${esc(s.Machine || '')}" placeholder="${esc(machineText(n))}"></label>
-<p class="hint">Агенты одного компьютера определяются автоматически по идентификатору оборудования. Если автоматическое определение невозможно, например для агента в Docker Desktop, укажите одинаковое название у всех агентов этого компьютера: копии данных хранилища не размещаются на одном компьютере дважды.</p>
+<p class="hint">Определяется по оборудованию. Если это невозможно (например, в Docker Desktop), укажите одно название для всех агентов компьютера: копии данных не размещаются на одном компьютере дважды.</p>
 <div class="actions"><button type="button" data-agent-action="reload-profiles">${icon('repeat', 16)}Перечитать профили</button><button type="button" data-agent-action="configure-reset">Как при запуске</button><button class="primary">Применить</button></div></form>`,
   );
   const f = $('agentForm');
@@ -1088,9 +1138,9 @@ function pair() {
 </div></div>
 <label class="check"><input type="checkbox" id="pMax" checked>Отдать кластеру все ресурсы устройства</label>
 <div class="cols" id="pLimits" hidden><label>CPU<input id="pCPU" type="number" value="2" min="1" max="4096"></label><label>Память, МиБ<input id="pMem" type="number" value="2048" min="128"></label></div>
-<p class="hint" id="pMaxHint">Агенту будут предоставлены все процессоры и вся память за вычетом резерва до 2 ГиБ для операционной системы.</p>
+<p class="hint" id="pMaxHint">Все процессоры и вся память, за вычетом до 2 ГиБ для операционной системы.</p>
 <label>Папка для данных и кэша<input id="pWork" placeholder="Необязательно, например D:\\orbita или /data/orbita" autocomplete="off" spellcheck="false"></label>
-<p class="hint">В этой папке агент размещает временные файлы задач, результаты сборок и кэш кода; свободное место соответствующего диска предоставляется кластеру. Для обработки больших объёмов данных рекомендуется выбрать диск достаточной ёмкости.</p>
+<p class="hint">Временные файлы задач, результаты сборок и кэш кода. Свободное место этого диска предоставляется кластеру.</p>
 <label class="check"><input type="checkbox" id="pGPU">Есть видеокарта NVIDIA, разрешить задачи с GPU</label>
 <label class="check"><input type="checkbox" id="pCode">Разрешить загружаемый код (exe, скрипты, проекты)</label>
 <label class="check"><input type="checkbox" id="pHost">Разрешить хостинг сайтов и приложений</label>

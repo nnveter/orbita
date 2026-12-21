@@ -222,8 +222,7 @@ function linksSection() {
 function connectBlock() {
   const keys = data.Storage?.S3Keys || [];
   return `<div class="block"><div class="head"><h2>S3 и сетевой диск</h2><button class="ghost" data-fs3new>${icon('key', 16)}Создать ключ S3</button></div>
-<p class="hint">Хранилище доступно программам через протокол S3 (aws, rclone, boto3, программы резервного копирования) и как сетевой диск по WebDAV. Бакет — это папка верхнего уровня.</p>
-<div class="byWorker"><div><b>Адрес S3</b><span><code>${esc(location.origin)}</code>, адресация по пути (path-style), регион любой</span></div><div><b>Сетевой диск</b><span><code>${esc(location.origin)}/dav/</code>; имя пользователя любое, пароль — ваш ключ панели или ключ S3</span></div></div>
+<dl class="facts connect"><dt>S3</dt><dd><code>${esc(location.origin)}</code>, адресация по пути (path-style), регион любой. Бакет — папка верхнего уровня.</dd><dt>WebDAV</dt><dd><code>${esc(location.origin)}/dav/</code>, имя пользователя любое, пароль — ключ панели или ключ S3.</dd></dl>
 ${
   keys.length
     ? `<div class="hostlist">${keys.map((k) => `<div class="hostrow"><div class="who"><b><code>${esc(k.ID)}</code></b><small>${esc(k.Name || 'без названия')}, создан ${ago(k.Created)}</small></div><div></div><div class="ops"><button class="ghost danger" data-fs3del="${esc(k.ID)}">Удалить</button></div></div>`).join('')}</div>`
@@ -275,11 +274,10 @@ function pumpUploads() {
   }
 }
 async function runUpload(u) {
-  const o = uploadOpts();
   u.state = 'run';
   renderUploads();
   try {
-    if (!u.session) u.session = (await api('storage/session', { Path: u.path, Size: u.file.size, Replicas: +o.copies || 0 })).ID;
+    if (!u.session) u.session = (await api('storage/session', { Path: u.path, Size: u.file.size, Replicas: u.copies || 0 })).ID;
     for (let attempt = 0; ; attempt++) {
       const offset = (await api('storage/session-state', { Name: u.session })).Committed;
       try {
@@ -305,6 +303,7 @@ function sendFrom(u, offset) {
     const xhr = new XMLHttpRequest();
     u.xhr = xhr;
     const params = new URLSearchParams({ session: u.session, offset });
+    if (u.chunk) params.set('chunk', u.chunk);
     xhr.open('POST', '/storage/upload?' + params);
     xhr.setRequestHeader('Authorization', 'Bearer ' + key);
     const started = Date.now();
@@ -337,7 +336,6 @@ function renderUploads() {
   const total = visible.reduce((s, u) => s + u.file.size, 0),
     sent = visible.reduce((s, u) => s + (u.state === 'done' ? u.file.size : u.sent), 0);
   const busy = visible.some((u) => u.state === 'run' || u.state === 'wait');
-  const opts = uploadOpts();
   box.innerHTML = `<header><b>${busy ? 'Загрузка' : 'Загружено'}: ${done} из ${visible.length}</b><span class="muted">${size(sent)} из ${size(total)}</span><button class="ghost icon" data-uclear aria-label="Скрыть завершённые">${icon('close', 14)}</button></header>
 <span class="progress"><i style="width:${total ? (100 * sent) / total : 100}%"></i></span>
 <div class="ulist">${visible
@@ -355,7 +353,7 @@ function renderUploads() {
       return `<div class="uitem ${u.state}"><span title="${esc(u.path)}">${esc(u.path)}</span><small>${status}</small>${op}</div>`;
     })
     .join('')}</div>
-<footer><span>Файлы шифруются, у каждого куска свой ключ</span><label>Копий <input type="number" min="0" max="${data.Storage?.MaxCopies || 10}" value="${opts.copies || ''}" placeholder="как у папки" data-ucopies></label></footer>`;
+`;
 }
 
 function uploadBase() {
@@ -366,8 +364,42 @@ function pickFiles(dir) {
   input.type = 'file';
   input.multiple = true;
   if (dir) input.webkitdirectory = true;
-  input.onchange = () => queueUploads([...input.files].map((f) => ({ file: f, path: joinPath(uploadBase(), f.webkitRelativePath || f.name) })));
+  input.onchange = () => uploadDialog([...input.files].map((f) => ({ file: f, rel: f.webkitRelativePath || f.name })), uploadBase());
   input.click();
+}
+
+// uploadDialog asks where to put the files and for optional parameters,
+// then queues them.
+function uploadDialog(items, folder) {
+  if (!items.length) return;
+  const total = items.reduce((s, it) => s + it.file.size, 0);
+  const o = uploadOpts();
+  const names = items
+    .slice(0, 5)
+    .map((it) => `<li>${esc(it.rel)}<span>${size(it.file.size)}</span></li>`)
+    .join('');
+  formModal(
+    items.length === 1 ? 'Загрузка файла' : 'Загрузка файлов',
+    `<form class="grid">
+<div class="upsum"><b>${count(items.length, 'файл', 'файла', 'файлов')}, ${size(total)}</b><ul>${names}${items.length > 5 ? `<li class="muted">и ещё ${items.length - 5}</li>` : ''}</ul></div>
+<label>Папка<input id="upFolder" list="upFolders" value="${esc(folder)}" placeholder="Корень хранилища" autocomplete="off"></label><datalist id="upFolders">${knownFolders()
+      .map((p) => `<option value="${esc(p)}">`)
+      .join('')}</datalist>
+<details class="more"${o.copies || o.chunk ? ' open' : ''}><summary>Дополнительные параметры</summary><div class="grid">
+<div class="cols"><label>Число копий<input id="upCopies" type="number" min="1" max="${data.Storage?.MaxCopies || 10}" value="${o.copies || ''}" placeholder="Как у папки"></label>
+<label>Размер части, МиБ<input id="upChunk" type="number" min="1" max="4096" value="${o.chunk || ''}" placeholder="Автоматически"></label></div>
+<p class="hint">Копии размещаются на разных компьютерах. Распределённая задача обрабатывает каждую часть отдельным запуском.</p>
+</div></details>
+<div class="actions"><button class="primary">${icon('upload', 16)}Загрузить</button></div></form>`,
+    async () => {
+      const dir = $('upFolder').value.trim().replace(/^\/+|\/+$/g, '');
+      const copies = +$('upCopies').value || 0,
+        chunk = +$('upChunk').value || 0;
+      localStorage.setItem('fs-upload', JSON.stringify({ copies, chunk }));
+      closeLayer($('modal'));
+      queueUploads(items.map((it) => ({ file: it.file, path: joinPath(dir, it.rel), copies, chunk })));
+    },
+  );
 }
 
 // collectEntries reads dropped files and folders with their paths.
@@ -582,9 +614,9 @@ async function openFile(id, keep = false) {
   const chunks = d.Chunks || [];
   const copy = (c) => `<span class="copy${c.Online ? '' : ' off'}" title="${esc(c.Machine)}${c.Online ? '' : ', не в сети'}">${esc(c.Device)}</span>`;
   const shown = prev?.allChunks ? chunks : chunks.slice(0, 20);
-  const html = `<div class="sheetHead"><span>${esc(f.Name)}</span><span>${size(f.Size)}</span><span>${count(f.Chunks, 'кусок', 'куска', 'кусков')}</span><span title="${hint}">копий ${state}</span>${f.Encrypted ? '<span class="chipTag" title="У каждого куска свой ключ; задача получает ключ только своего куска">зашифрован</span>' : '<span class="chipTag">шифруется</span>'}</div>
+  const html = `<div class="sheetHead"><span>${esc(f.Name)}</span><span>${size(f.Size)}</span><span>${count(f.Chunks, 'кусок', 'куска', 'кусков')}</span><span title="${hint}">копий ${state}</span>${f.Encrypted ? '' : '<span class="chipTag" title="Файл загружен до включения постоянного шифрования; Main перешифрует его в фоне">шифруется</span>'}</div>
 <div id="fpView" class="fpview">${preview}</div>
-${d.Writable ? `<form id="fileForm" class="cols addline"><label>Копий на разных компьютерах<input id="ffCopies" type="number" min="1" max="${d.MaxCopies}" value="${f.Replicas}"></label><button class="primary">Сохранить</button></form>` : ''}
+${d.Writable ? `<form id="fileForm" class="cols addline"><label>Число копий<input id="ffCopies" type="number" min="1" max="${d.MaxCopies}" value="${f.Replicas}"></label><button class="primary">Сохранить</button></form>` : ''}
 ${
   d.Versions?.length
     ? `<h3>Предыдущие версии</h3><div class="byWorker">${d.Versions.map((v) => `<div><b>${stamp(v.Created)}</b><span>${size(v.Size)} ${d.Writable ? `<button class="link" data-fver="${v.ID}">Восстановить</button>` : ''} <button class="link" data-fget="${v.ID}">Скачать</button></span></div>`).join('')}</div>`
@@ -623,7 +655,7 @@ function renderPreview(f, p) {
   if (!p || p.Error) return `<p class="badText">${esc(p?.Error || 'Предпросмотр недоступен')}</p>`;
   if (p.Binary) return '<p class="muted">Двоичные данные: предпросмотр недоступен, файл можно скачать.</p>';
   const next = p.Offset + new TextEncoder().encode(p.Text).length;
-  const more = next < f.Size ? `<button class="link" data-fmore="${next}">Показать дальше (${size((f.Size - next))} осталось)</button>` : '';
+  const more = next < f.Size ? `<button class="link more-text" data-fmore="${next}">Показать дальше, осталось ${size(f.Size - next)}</button>` : '';
   if (/\.(csv|tsv)$/i.test(f.Name)) {
     const sep = /\.tsv$/i.test(f.Name) ? '\t' : ',';
     const rows = p.Text.split(/\r?\n/).filter(Boolean).slice(0, 300).map((l) => l.split(sep));
@@ -805,13 +837,6 @@ document.addEventListener('click', async (e) => {
     fail(err);
   }
 });
-document.addEventListener('change', (e) => {
-  if (e.target.matches('[data-ucopies]')) {
-    const o = uploadOpts();
-    o.copies = +e.target.value || 0;
-    localStorage.setItem('fs-upload', JSON.stringify(o));
-  }
-});
 
 // Drag and drop: files from the computer upload into the folder under the
 // pointer; rows dragged onto a folder or a crumb move there.
@@ -852,7 +877,7 @@ document.addEventListener('drop', async (e) => {
     }
     if (fsState.section !== 'mine' && fsState.section !== 'shared') return toast('Чтобы загрузить файлы, откройте «Мои файлы»');
     const items = await collectEntries([...e.dataTransfer.items]);
-    queueUploads(items.map((it) => ({ file: it.file, path: joinPath(target, it.path) })));
+    uploadDialog(items.map((it) => ({ file: it.file, rel: it.path })), target);
   } catch (err) {
     fail(err);
   }

@@ -4,8 +4,8 @@
    are merged. A live summary below tells what will happen. */
 
 const whatKinds = [
-  ['grep', 'search', 'Поиск текста', 'Подсчёт строк или вхождений текста. Код не нужен.'],
-  ['program', 'upload', 'Программа или скрипт', 'Файл .exe, .py, .sh, .js или zip-архив проекта.'],
+  ['grep', 'search', 'Поиск текста', 'Подсчёт строк или вхождений текста.'],
+  ['program', 'upload', 'Программа или скрипт', 'Исполняемый файл, скрипт или zip-архив проекта.'],
   ['image', 'docker', 'Образ контейнера', 'Образ Docker (OCI) из реестра: python:3.13, ghcr.io/…'],
   ['local', 'local', 'Программа устройства', 'Программа, установленная на устройствах (профиль).'],
   ['wasm', 'wasm', 'WebAssembly', 'Модуль WASI, выполняется в изолированной среде.'],
@@ -68,7 +68,7 @@ function createJob(target = '', dataset = '') {
     `<form id="taskForm" class="grid taskform">
 <section><h3>Что запустить</h3><div class="kindCards">${allowed.map(card).join('')}</div><p class="hint" id="whatHint"></p>
 <div class="grid" id="w-grep"><div class="cols"><label>Искомый текст<input id="tPattern" maxlength="1024" placeholder="Например: /me" autocomplete="off" spellcheck="false"></label><label>Считать<select id="tCount"><option value="lines">Строки, содержащие текст</option><option value="matches">Все вхождения</option></select></label></div></div>
-<div class="grid" id="w-program" hidden><label>Программа или zip-архив проекта, до 32 МиБ<input id="tCode" type="file"></label><label>Команда запуска<input id="tCommand" placeholder="Например: python main.py. Для одного файла можно не указывать" autocomplete="off" spellcheck="false"></label><p class="hint">Программа читает stdin и пишет результат в stdout; файлы, записанные в папку из переменной CLUSTER_OUTPUT, сохраняются в хранилище и прикрепляются к задаче.</p></div>
+<div class="grid" id="w-program" hidden><label>Файл .exe, .py, .sh, .js или zip-архив, до 32 МиБ<input id="tCode" type="file"></label><label>Команда запуска<input id="tCommand" placeholder="Например: python main.py; для одного файла необязательна" autocomplete="off" spellcheck="false"></label><p class="hint">Программа читает stdin и пишет результат в stdout; файлы, записанные в папку из переменной CLUSTER_OUTPUT, сохраняются в хранилище и прикрепляются к задаче.</p></div>
 <div class="grid" id="w-image" hidden><label>Образ<input id="tImage" placeholder="Например: python:3.13-slim или ghcr.io/owner/tool:1.0" autocomplete="off" spellcheck="false"></label><label>Команда<input id="tArgs" placeholder="Например: python -c &quot;import sys; print(len(sys.stdin.read().split()))&quot;" autocomplete="off" spellcheck="false"></label><p class="hint">Запускается на устройствах с Docker (агент с -allow-docker и -allow-code) с ограничением CPU и памяти. Входные данные поступают в stdin, результат — stdout; файлы, записанные в /output, сохраняются в хранилище.</p></div>
 <div class="grid" id="w-local" hidden><label>Программа устройства<select id="tProfile">${profiles.map((p) => `<option>${esc(p)}</option>`).join('') || '<option value="">На устройствах нет профилей</option>'}</select></label></div>
 <div class="grid" id="w-wasm" hidden><label>Модуль WASI, до 8 МиБ<input id="tWasm" type="file" accept=".wasm"></label></div>
@@ -79,7 +79,7 @@ function createJob(target = '', dataset = '') {
 <div class="pills" role="radiogroup" aria-label="Данные">${Object.entries(dataKinds)
       .map(([k, t]) => `<label data-src="${k}"><input type="radio" name="src" value="${k}" ${k === (dataset ? 'file' : 'text') ? 'checked' : ''}>${t}</label>`)
       .join('')}</div>
-<div id="d-text" class="grid"><label><span class="sr">Входные данные</span><textarea id="tText" rows="4" placeholder="Данные поступят программе в stdin"></textarea></label></div>
+<div id="d-text" class="grid"><label><span class="sr">Входные данные</span><textarea id="tText" rows="4" placeholder="Передаются в стандартный ввод (stdin)"></textarea></label></div>
 <div id="d-list" class="grid" hidden><label><span class="sr">Список</span><textarea id="tList" rows="5" placeholder="Каждая непустая строка — отдельный запуск на любом свободном устройстве"></textarea></label></div>
 <div id="d-range" class="grid" hidden><div class="cols"><label>От<input id="tFrom" type="number" value="1"></label><label>До<input id="tTo" type="number" value="100"></label><label>Шаг<input id="tStep" type="number" min="1" value="1"></label></div><p class="hint">Каждое число — отдельный запуск; число поступает программе в stdin. Удобно для перебора параметров.</p></div>
 <div id="d-file" class="grid" hidden><label><span class="sr">Файл</span><select id="tFile">${
@@ -103,14 +103,14 @@ function createJob(target = '', dataset = '') {
 </section>
 
 <details class="more"><summary>Дополнительно</summary><div class="grid">
-<label>Название<input id="tName" maxlength="120" placeholder="По умолчанию — по программе"></label>
+<label>Название<input id="tName" maxlength="120" placeholder="По умолчанию формируется автоматически"></label>
 <div class="cols"><label>Устройство<select id="tTarget"><option value="">Любое подходящее</option>${data.Nodes.map((n) => `<option value="${esc(n.Name)}" ${n.Name === target ? 'selected' : ''}>${esc(n.Name)}</option>`).join('')}</select></label><label>Метки устройств<input id="tLabels" placeholder="${esc(labelsAll.join(', ') || 'Например: ssd, fast-net')}" list="labelList" autocomplete="off"></label><datalist id="labelList">${labelsAll.map((l) => `<option value="${esc(l)}">`).join('')}</datalist></div>
 <label>Запустить после задачи<select id="tAfter"><option value="">Сразу</option>${recent.filter((j) => j.State === 'pending' || j.State === 'running' || j.State === 'done').map((j) => `<option value="${j.ID}">${esc(jobName(j))} — ${states[j.State].toLowerCase()}</option>`).join('')}</select></label>
 <label id="envRow">Переменные окружения<textarea id="tEnv" rows="2" placeholder="KEY=value, по одной на строке"></textarea></label>
 <div class="cols"><label>Повторов при ошибке<input id="tRetries" type="number" min="0" max="10" value="0"></label><label>Приоритет, −10…10<input id="tPriority" type="number" min="-10" max="10" value="0"></label></div>
-<label>Повторять по расписанию<span class="qfield"><input id="tCron" placeholder="Не повторять; формат cron, например 0 3 * * *" autocomplete="off" spellcheck="false"><select id="tCronPreset" aria-label="Готовое расписание"><option value="">Шаблон</option><option value="0 * * * *">Каждый час</option><option value="0 3 * * *">Каждый день в 3:00</option><option value="0 9 * * 1-5">По будням в 9:00</option><option value="0 0 * * 0">Каждое воскресенье</option><option value="*/15 * * * *">Каждые 15 минут</option></select></span></label>
+<label>Повторять по расписанию<span class="qfield"><input id="tCron" placeholder="Формат cron, например 0 3 * * *" autocomplete="off" spellcheck="false"><select id="tCronPreset" aria-label="Готовое расписание"><option value="">Шаблон</option><option value="0 * * * *">Каждый час</option><option value="0 3 * * *">Каждый день в 3:00</option><option value="0 9 * * 1-5">По будням в 9:00</option><option value="0 0 * * 0">Каждое воскресенье</option><option value="*/15 * * * *">Каждые 15 минут</option></select></span></label>
 <label>Папка для файлов результата<input id="tOutDir" list="outDirs" placeholder="По умолчанию — outputs/&lt;номер задачи&gt;" autocomplete="off" spellcheck="false"></label><datalist id="outDirs">${[...folderSet].sort().map((p) => `<option value="${esc(p)}">`).join('')}</datalist>
-<label>Уведомление о завершении<input id="tNotify" type="url" placeholder="https://… — получит событие CloudEvents" autocomplete="off"></label>
+<label>Уведомление о завершении<input id="tNotify" type="url" placeholder="URL для события CloudEvents" autocomplete="off"></label>
 </div></details>
 
 <p id="tSummary" class="fit" role="status"></p>
