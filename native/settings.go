@@ -177,3 +177,22 @@ func (q *queue) serveBackup(w http.ResponseWriter) {
 	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=orbita-backup-%s.json", time.Now().Format("2006-01-02")))
 	w.Write(data)
 }
+
+// maxActive bounds tasks and parts that wait or run; finished ones do not
+// count, the history setting removes them.
+const maxActive = 20000
+
+// roomFor reports whether n more tasks or parts fit in the queue. Called
+// with q locked.
+func (q *queue) roomFor(n int) error {
+	active := 0
+	for _, j := range q.Jobs {
+		if j.State == "pending" || j.State == "running" {
+			active++
+		}
+	}
+	if active+n > maxActive {
+		return bad(fmt.Sprintf("В очереди %d ожидающих задач и частей; допускается до %d. Дождитесь выполнения или отмените часть задач.", active, maxActive))
+	}
+	return nil
+}

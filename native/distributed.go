@@ -121,7 +121,16 @@ func (q *queue) submitGroup(a request, now time.Time) (Job, error) {
 		}
 		p.Merge = "pi"
 		if p.Parts == 0 {
-			p.Parts = min(int(t.Steps), maxParts, max(2, 2*min(t.CPU, t.MiB/p.PartMiB)))
+			// Two parts per processor of the devices that can take them, so
+			// every device gets work, not only the first to ask.
+			cpus := 0
+			probe := Job{Task: Task{Kind: "wasm", Resources: Resources{1, p.PartMiB}, Owner: t.Owner, Shared: t.Shared}}
+			for _, n := range q.nodes {
+				if q.eligible(probe, n.Node) {
+					cpus += n.Resources.CPU
+				}
+			}
+			p.Parts = min(int(t.Steps), maxParts, max(2, 2*min(t.CPU, t.MiB/p.PartMiB, max(1, cpus))))
 		}
 		if p.Parts < 2 || int64(p.Parts) > t.Steps {
 			return Job{}, bad("Количество частей должно быть от 2 до числа шагов")
@@ -160,8 +169,8 @@ func (q *queue) submitGroup(a request, now time.Time) (Job, error) {
 		}
 		p.Parts = len(inputs)
 	}
-	if len(q.Jobs)+len(inputs)+1 > 2000 {
-		return Job{}, bad("Недостаточно места в очереди. Удалите устаревшие задачи.")
+	if err := q.roomFor(len(inputs) + 1); err != nil {
+		return Job{}, err
 	}
 	if p.Mesh {
 		if min(t.CPU/p.PartCPU, t.MiB/p.PartMiB) < p.Parts {
@@ -377,8 +386,8 @@ func (q *queue) changeGroup(root Job, a request, now time.Time) (any, error) {
 			}
 		}
 	case "repeat":
-		if len(db.Jobs)+len(parts)+1 > 2000 {
-			return nil, bad("Недостаточно места в очереди")
+		if err := q.roomFor(len(parts) + 1); err != nil {
+			return nil, err
 		}
 		copyRoot := Job{Task: root.Task, InputBytes: root.InputBytes, Plan: root.Plan, State: "pending", Created: now.Unix(), ID: rand.Text()}
 		db.Jobs = append(db.Jobs, copyRoot)

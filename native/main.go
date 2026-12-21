@@ -249,7 +249,7 @@ func main() {
 		capDisk := max(0, totalDisk-diskReserve(totalDisk))
 		disk := min(diskFlag.resolve(max(0, freeDisk-diskReserve(totalDisk))), capDisk)
 		log.Printf("work folder %s: %d GiB free, offering %d GiB", workRoot, freeDisk>>10, disk>>10)
-		n := Node{InputStream: true, ReadsBlobs: true, Storage: storage && disk > 0, Resources: r, Name: name, OS: runtime.GOOS, Session: rand.Text(), Version: version, Code: allowCode,
+		n := Node{InputStream: true, ReadsBlobs: true, Storage: storage && disk > 0, Resources: r, Name: name, OS: runtime.GOOS, Session: rand.Text(), Version: version, Level: agentLevel, Code: allowCode,
 			DiskMiB: disk, Capacity: cap, CapacityDiskMiB: capDisk, CanCode: allowCode, CanHosting: allowHosting}
 		if allowCode {
 			log.Print("uploaded programs are allowed on this device (-allow-code)")

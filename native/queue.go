@@ -18,6 +18,10 @@ import (
 )
 
 const version = "1.3"
+
+// agentLevel grows with what agents can do (storage, encryption per chunk,
+// disk encryption reports…); the panel asks to update agents below it.
+const agentLevel = 7
 const leaseTTL = 30 * time.Second
 
 // Main fails a leased task once its own timeout plus this grace has elapsed,
@@ -236,6 +240,7 @@ type Node struct {
 	GPU               string
 	UsedCPU, UsedMiB  float64
 	Version           string `json:",omitempty"`
+	Level             int    `json:",omitempty"`
 	// Code is set when the device owner allows uploaded programs.
 	Code bool `json:",omitempty"`
 	// Hosting is set when the device accepts long-running services.
@@ -904,6 +909,7 @@ type nodeTask struct {
 type nodeStatus struct {
 	Tasks                        []nodeTask
 	Name, OS, GPU, Version       string
+	Level                        int
 	Profiles                     []string
 	Total, Free                  Resources
 	UsedCPU, UsedMiB             float64
@@ -937,7 +943,7 @@ func (q *queue) status() any {
 	nodes := map[string]*nodeStatus{}
 	list := []*nodeStatus{}
 	for session, p := range q.nodes {
-		n := &nodeStatus{Name: p.Name, OS: p.OS, GPU: p.GPU, Version: p.Version, Profiles: p.Profiles, Total: p.Resources, Free: p.Resources,
+		n := &nodeStatus{Name: p.Name, OS: p.OS, GPU: p.GPU, Version: p.Version, Level: p.Level, Profiles: p.Profiles, Total: p.Resources, Free: p.Resources,
 			UsedCPU: p.UsedCPU, UsedMiB: p.UsedMiB, Seen: p.Seen.Unix(), Paused: q.Paused[p.Name], GPUFree: p.GPU != "", InputStream: p.InputStream, Code: p.Code, Hosting: p.Hosting,
 			DiskMiB: p.DiskMiB, FreeDiskMiB: p.FreeDiskMiB, DiskHeld: q.reservedDisk(session),
 			Capacity: p.Capacity, CapacityDiskMiB: p.CapacityDiskMiB, ConfigRev: p.ConfigRev, CanCode: p.CanCode, CanHosting: p.CanHosting, GPUName: p.GPUName, Builders: p.Builders, Shared: q.Shared[p.Name], Machine: q.machineOf(p.Name), Labels: q.labelsOf(p.Node), DiskCrypt: p.DiskCrypt}
@@ -1008,7 +1014,7 @@ func (q *queue) status() any {
 		keys = append(keys, k)
 	}
 	sort.Strings(keys)
-	return map[string]any{"Nodes": list, "Jobs": jobs, "Keys": keys, "Version": version, "Now": time.Now().UnixMilli(), "Since": q.started.Unix(), "History": q.history, "Hosting": q.hostingView(nil),
+	return map[string]any{"Nodes": list, "Jobs": jobs, "Keys": keys, "Version": version, "AgentLevel": agentLevel, "Now": time.Now().UnixMilli(), "Since": q.started.Unix(), "History": q.history, "Hosting": q.hostingView(nil),
 		"Agents": q.Agents, "MainDisk": mainDisk(q.file), "InDocker": inDocker, "Storage": q.storageView(nil), "Schedules": q.Schedules, "RequireDiskCrypt": q.RequireDiskCrypt,
 		"Settings": q.settingsView()}
 }

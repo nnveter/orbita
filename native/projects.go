@@ -825,8 +825,8 @@ func (q *queue) runDeployment(id string) {
 	t := Task{Kind: "build", Name: "Сборка " + proj.Name, Module: d.Code, File: "source.zip", Command: script, Root: proj.Root,
 		ArtifactDir: art, Deploy: d.ID, OS: proj.OS, Shared: proj.Owner != "", BuildEnv: env,
 		Resources: Resources{CPU: 1, MiB: proj.BuildMiB}, Timeout: 1800, Retries: 1, DiskMiB: 2048}
-	if len(q.Jobs) >= 2000 {
-		d.State, d.Error = "error", "Очередь задач заполнена. Удалите старые задачи."
+	if q.roomFor(1) != nil {
+		d.State, d.Error = "error", "Очередь задач заполнена: дождитесь выполнения или отмените часть задач."
 		q.save(db)
 		return
 	}

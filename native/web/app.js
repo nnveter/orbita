@@ -536,6 +536,8 @@ function track(total, parts, used, unit, ticks) {
 const nodeState = (n) => (n.Paused ? 'paused' : n.Running ? 'busy' : 'idle');
 const nodeLabel = (n) =>
   n.Paused ? 'Пауза' : n.Running ? count(n.Tasks?.length || 0, 'задача', 'задачи', 'задач') : 'Свободно';
+// outdated tells an agent built before Main; it lacks newer abilities.
+const outdated = (n) => n.Version !== data.Version || (n.Level || 0) < (data.AgentLevel || 0);
 const osName = (os) => ({ windows: 'Windows', linux: 'Linux', darwin: 'macOS' })[os] || os;
 function meters(n) {
   const tasks = n.Tasks || [];
@@ -667,8 +669,8 @@ function attentionItems() {
     add('warn', `На ${n.Name} недостаточно места на диске`, `Свободно ${gib(n.FreeDiskMiB)}. Задачи, требующие дискового пространства, на это устройство не направляются.`, `data-agent-settings="${esc(n.Name)}"`, 'Настройки');
   for (const n of data.Nodes.filter((n) => n.Paused))
     add('warn', `${n.Name} на паузе`, 'Новые задачи на это устройство не направляются.', `data-do="resume" data-name="${esc(n.Name)}"`, 'Возобновить');
-  for (const n of data.Nodes.filter((n) => n.Version !== data.Version))
-    add('info', `Агент ${n.Name} устарел`, `Версия ${n.Version || 'до 1.3'}, у Main ${data.Version}. Обновите агент на устройстве.`, `data-node="${esc(n.Name)}"`, 'Подробнее');
+  for (const n of data.Nodes.filter(outdated))
+    add('info', `Агент ${n.Name} устарел`, `Агент собран раньше Main и не поддерживает часть возможностей, например хранение данных. Запустите установщик устройства заново: он загрузит актуальный агент.`, `data-node="${esc(n.Name)}"`, 'Подробнее');
   for (const k of data.Keys.filter((k) => !data.Nodes.some((n) => n.Name === k)))
     add('info', `${k} не в сети`, 'Ключ выпущен, однако устройство в настоящее время не подключено.', 'data-go="nodes"', 'Устройства');
   return items;
@@ -822,7 +824,7 @@ function renderNodes() {
     <span>GPU <b>${esc(n.GPU) || 'нет'}</b>${n.GPU && !n.GPUFree ? ' занята' : ''}</span>
     <span>Профили <b>${esc((n.Profiles || []).join(', ')) || 'нет'}</b></span>
     <span>Собственный код <b>${n.Code ? 'разрешён' : 'запрещён'}</b></span>
-    <span>Агент <b>${esc(n.Version || 'до 1.3')}</b>${n.Version !== data.Version ? ' <span class="warnTag">обновите</span>' : ''}</span>
+    <span>Агент <b>${esc(n.Version || 'до 1.3')}</b>${outdated(n) ? ' <span class="warnTag" title="Агент собран раньше Main: часть возможностей (хранилище, новые параметры запуска) недоступна">обновите</span>' : ''}</span>
     <span>Компьютер <b>${esc(machineText(n))}</b></span>
     <span title="Код и данные, которые устройство держит для выполнения, защищены шифрованием диска операционной системы">Шифрование диска <b class="${n.DiskCrypt === 'on' ? 'okText' : n.DiskCrypt === 'off' ? 'warnText' : ''}">${{ on: 'включено', off: 'выключено' }[n.DiskCrypt] || 'не определено'}</b></span>
     ${n.Labels?.length ? `<span>Метки <b>${esc(n.Labels.join(', '))}</b></span>` : ''}
@@ -1227,10 +1229,10 @@ function pairingCommands(o, key) {
       'rem Orbita agent for ' + o.name + '. Keep this file private: it contains the device key.',
       'cd /d "%~dp0"',
       'set "CLUSTER_WORKER_TOKEN=' + key + '"',
-      'if not exist "%~dp0cluster.exe" (',
-      '  echo Downloading the agent from Main...',
-      `  powershell -NoProfile -Command "Invoke-WebRequest -UseBasicParsing -Headers @{Authorization='Bearer %CLUSTER_WORKER_TOKEN%'} -Uri '${base}/agent/windows-amd64' -OutFile '%~dp0cluster.exe'"`,
-      ')',
+      'rem The agent is downloaded on every start, so it matches Main; the old one stays if Main cannot be reached.',
+      'echo Downloading the agent from Main...',
+      `powershell -NoProfile -Command "try { Invoke-WebRequest -UseBasicParsing -Headers @{Authorization='Bearer %CLUSTER_WORKER_TOKEN%'} -Uri '${base}/agent/windows-amd64' -OutFile '%~dp0cluster.new.exe'; Move-Item -Force '%~dp0cluster.new.exe' '%~dp0cluster.exe' } catch { Write-Host $_.Exception.Message }"`,
+      'if not exist "%~dp0cluster.exe" (echo The agent could not be downloaded & pause & exit /b 1)',
       '"%~dp0cluster.exe" ' + args(base),
       'pause',
       '',

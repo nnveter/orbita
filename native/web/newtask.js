@@ -72,7 +72,7 @@ function createJob(target = '', dataset = '') {
 <div class="grid" id="w-image" hidden><label>Образ<input id="tImage" placeholder="Например: python:3.13-slim или ghcr.io/owner/tool:1.0" autocomplete="off" spellcheck="false"></label><label>Команда<input id="tArgs" placeholder="Например: python -c &quot;import sys; print(len(sys.stdin.read().split()))&quot;" autocomplete="off" spellcheck="false"></label><p class="hint">Запускается на устройствах с Docker (агент с -allow-docker и -allow-code) с ограничением CPU и памяти. Входные данные поступают в stdin, результат — stdout; файлы, записанные в /output, сохраняются в хранилище.</p></div>
 <div class="grid" id="w-local" hidden><label>Программа устройства<select id="tProfile">${profiles.map((p) => `<option>${esc(p)}</option>`).join('') || '<option value="">На устройствах нет профилей</option>'}</select></label></div>
 <div class="grid" id="w-wasm" hidden><label>Модуль WASI, до 8 МиБ<input id="tWasm" type="file" accept=".wasm"></label></div>
-<div class="grid" id="w-pi" hidden><div class="cols"><label>Число шагов<input id="tSteps" type="number" min="2" value="100000000"></label><label>Частей<input id="tParts" type="number" min="2" max="512" placeholder="Автоматически"></label></div></div>
+<div class="grid" id="w-pi" hidden><div class="cols"><label>Число шагов<input id="tSteps" type="number" min="2" max="10000000000" value="2000000000"></label><label>Частей<input id="tParts" type="number" min="2" max="512" placeholder="Автоматически"></label></div></div>
 </section>
 
 <section id="dataSection"><h3>Данные</h3>

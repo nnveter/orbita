@@ -90,8 +90,11 @@ func (q *queue) submit(a request, now time.Time) (any, error) {
 	if len(a.Batch) == 0 {
 		a.Batch = []string{t.Input}
 	}
-	if len(a.Batch) > 100 || len(q.Jobs)+len(a.Batch) > 2000 {
-		return nil, bad("Допускается до 100 задач за один раз и до 2000 в истории. Удалите устаревшие результаты.")
+	if len(a.Batch) > 100 {
+		return nil, bad("Допускается до 100 задач за один раз")
+	}
+	if err := q.roomFor(len(a.Batch)); err != nil {
+		return nil, err
 	}
 	db := q.database
 	for i, data := range a.Batch {
@@ -227,8 +230,8 @@ func (q *queue) action(a request, now time.Time) (any, error) {
 			}
 			db.Jobs[i].Priority = a.Priority
 		case "repeat":
-			if len(db.Jobs) >= 2000 {
-				return nil, bad("Удалите устаревшие результаты")
+			if err := q.roomFor(1); err != nil {
+				return nil, err
 			}
 			db.Jobs = append(db.Jobs, Job{Task: j.Task, ID: rand.Text(), Created: now.Unix(), State: "pending"})
 		case "delete":
