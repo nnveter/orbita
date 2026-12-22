@@ -57,7 +57,7 @@ func (q *queue) watchCluster(now time.Time) {
 		if online[name] || d.told {
 			continue
 		}
-		if q.Keys[name] == "" && !q.sharedKey {
+		if q.Keys[name] == "" && q.joinedBy(name) < 0 && !q.sharedKey {
 			delete(w.devices, name) // its key was revoked on purpose
 			continue
 		}

@@ -20,7 +20,7 @@ import (
 	"time"
 )
 
-const version = "1.6"
+const version = "1.7"
 
 // agentLevel grows with what agents can do (storage, encryption per chunk,
 // disk encryption reports…); the panel asks to update agents below it.
@@ -302,6 +302,8 @@ type database struct {
 	Jobs   []Job
 	Keys   map[string]string
 	Paused map[string]bool
+	// JoinTokens each connect any number of devices (jointoken.go).
+	JoinTokens []JoinToken `json:",omitempty"`
 	// Hosting: services, invited users and devices open to their services.
 	Services []Service `json:",omitempty"`
 	Tenants  []Tenant  `json:",omitempty"`
@@ -709,6 +711,9 @@ func (q *queue) poll(p Poll, now time.Time, key string) ([]Job, error) {
 	}
 	old, known := q.nodes[p.Session]
 	if !known {
+		if err := q.bindDevice(p.Name, key); err != nil {
+			return nil, err
+		}
 		defer q.notify()
 	}
 	q.nodes[p.Session] = presence{p.Node, now, key}
@@ -1155,7 +1160,7 @@ func (q *queue) status() any {
 		keys = append(keys, k)
 	}
 	sort.Strings(keys)
-	return map[string]any{"Nodes": list, "Jobs": jobs, "Keys": keys, "Version": version, "AgentLevel": agentLevel, "AgentBuilds": q.agentBuilds(), "Now": time.Now().UnixMilli(), "Since": q.started.Unix(), "History": q.history, "Hosting": q.hostingView(nil),
+	return map[string]any{"Nodes": list, "Jobs": jobs, "Keys": keys, "JoinTokens": q.joinTokens(), "Version": version, "AgentLevel": agentLevel, "AgentBuilds": q.agentBuilds(), "Now": time.Now().UnixMilli(), "Since": q.started.Unix(), "History": q.history, "Hosting": q.hostingView(nil),
 		"Agents": q.Agents, "MainDisk": mainDisk(q.file), "InDocker": inDocker, "Storage": q.storageView(nil), "Schedules": q.Schedules, "RequireDiskCrypt": q.RequireDiskCrypt,
 		"Settings": q.settingsView(), "Me": q.me(nil), "Roles": q.Roles}
 }

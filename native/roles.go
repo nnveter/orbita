@@ -190,9 +190,9 @@ func actionPerm(a request) string {
 		return permDevicesPause
 	case "configure", "configure-reset", "reload-profiles":
 		return permDevicesConfigure
-	case "issue":
+	case "issue", "join-issue", "connect-qr":
 		return permDevicesConnect
-	case "revoke":
+	case "revoke", "join-revoke":
 		return permDevicesRevoke
 	case "audit":
 		return permAuditView
@@ -455,7 +455,7 @@ func (q *queue) addStaffStatus(t *Tenant, out, full map[string]any) {
 			}
 		}
 		out["Nodes"] = nodes
-		for _, k := range []string{"Keys", "Agents", "AgentBuilds", "AgentLevel", "InDocker", "RequireDiskCrypt"} {
+		for _, k := range []string{"Keys", "JoinTokens", "Agents", "AgentBuilds", "AgentLevel", "InDocker", "RequireDiskCrypt"} {
 			out[k] = full[k]
 		}
 	}

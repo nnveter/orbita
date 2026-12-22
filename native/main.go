@@ -212,7 +212,7 @@ func main() {
 		host, _ := os.Hostname()
 		f.StringVar(&profiles, "profiles", "", "local JSON profile file")
 		f.BoolVar(&gpu, "gpu", false, "enable one NVIDIA GPU")
-		f.StringVar(&name, "name", host, "unique worker name")
+		f.StringVar(&name, "name", host, "unique worker name; auto = the computer's name with a random tail, kept in the work folder")
 		f.DurationVar(&wait, "wait", 5*time.Second, "long-poll wait for new work (0 = poll every second)")
 		f.BoolVar(&allowCode, "allow-code", false, "run programs uploaded by the administrator (trusted clusters only)")
 		f.BoolVar(&allowHosting, "allow-hosting", false, "run long-lived services (web apps, sites) assigned by Main")
@@ -284,6 +284,12 @@ func main() {
 			if workRoot, err = filepath.Abs(workFolder); err != nil {
 				log.Fatal(err)
 			}
+		}
+		if name == "auto" {
+			if name, err = autoName(); err != nil {
+				log.Fatal(err)
+			}
+			log.Printf("device name: %s", name)
 		}
 		freeDisk, totalDisk := freeDiskMiB(workRoot)
 		capDisk := max(0, totalDisk-diskReserve(totalDisk))

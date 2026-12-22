@@ -4,6 +4,7 @@ bin/*
 !bin/cluster
 !bin/cluster.exe
 !bin/cluster-*-*64
+!bin/orbita.apk
 !examples/
 examples/*
 !examples/stats.py

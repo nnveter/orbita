@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="color-scheme" content="light dark" />
+    <title>Орбита</title>
+    <link rel="stylesheet" href="popup.css" />
+    <script type="module" src="popup.js"></script>
+  </head>
+  <body>
+    <header>
+      <img src="icon.png" alt="" width="32" height="32" />
+      <div>
+        <h1 id="name"></h1>
+        <p id="state" role="status"></p>
+      </div>
+      <input type="checkbox" role="switch" id="on" aria-label="Работать в кластере" />
+    </header>
+    <p id="error" hidden></p>
+    <ul id="tasks"></ul>
+    <p id="limits"></p>
+    <footer><span id="done"></span><a id="panel" target="_blank" rel="noopener">Панель кластера</a></footer>
+  </body>
+</html>

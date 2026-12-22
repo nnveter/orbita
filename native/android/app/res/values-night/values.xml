@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="paper">#0d0f13</color>
+    <color name="surface">#14171d</color>
+    <color name="ink">#e8eaef</color>
+    <color name="muted">#9aa1ae</color>
+    <color name="line">#232731</color>
+    <color name="accent">#8f8dff</color>
+    <color name="accentInk">#0d0f13</color>
+    <color name="ok">#52d3a3</color>
+    <color name="warn">#f0be5a</color>
+    <color name="bad">#ff7d88</color>
+    <bool name="light">false</bool>
+    <style name="App" parent="@android:style/Theme.DeviceDefault.NoActionBar">
+        <item name="android:windowBackground">@color/paper</item>
+        <item name="android:statusBarColor">@color/paper</item>
+        <item name="android:colorAccent">@color/accent</item>
+        <item name="android:windowLightStatusBar">@bool/light</item>
+    </style>
+</resources>

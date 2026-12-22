@@ -412,7 +412,9 @@ func saveStream(file string, r io.Reader) (string, string, int64, error) {
 
 // agentFiles names the agent of each platform in the bundle.
 var agentFiles = map[string]string{"windows-amd64": "cluster.exe", "linux-amd64": "cluster", "linux-arm64": "cluster-linux-arm64",
-	"darwin-arm64": "cluster-darwin-arm64", "darwin-amd64": "cluster-darwin-amd64", "android-arm64": "cluster-android-arm64"}
+	"darwin-arm64": "cluster-darwin-arm64", "darwin-amd64": "cluster-darwin-amd64", "android-arm64": "cluster-android-arm64",
+	// The app for phones, with an agent inside.
+	"android-apk": "orbita.apk"}
 
 // agentBinary finds the agent executable Main offers for download.
 func agentBinary(platform string) string {
@@ -454,6 +456,9 @@ func serveAgent(w http.ResponseWriter, platform string) {
 	defer f.Close()
 	name := agentFiles[platform]
 	w.Header().Set("Content-Type", "application/octet-stream")
+	if strings.HasSuffix(name, ".apk") {
+		w.Header().Set("Content-Type", "application/vnd.android.package-archive")
+	}
 	w.Header().Set("Content-Disposition", `attachment; filename="`+name+`"`)
 	http.ServeContent(w, &http.Request{Method: "GET", Header: http.Header{}}, name, time.Time{}, f)
 }

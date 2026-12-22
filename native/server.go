@@ -144,6 +144,10 @@ func (s *server) serveMetrics(w http.ResponseWriter, r *http.Request) {
 // the panel; a device fetches its own copy with its key.
 func (s *server) serveAgentFile(w http.ResponseWriter, r *http.Request, platform string) {
 	q, worker := s.queue, s.worker
+	if platform == "browser" {
+		s.serveExtension(w, r)
+		return
+	}
 	key := bearer(r)
 	allowed := q.permits(r, s.admin, permDevicesConnect)
 	if !allowed && len(key) >= 32 && len(key) <= 256 {
@@ -152,6 +156,7 @@ func (s *server) serveAgentFile(w http.ResponseWriter, r *http.Request, platform
 		for _, k := range q.Keys {
 			allowed = allowed || subtle.ConstantTimeCompare([]byte(k), []byte(h)) == 1
 		}
+		allowed = allowed || q.joinToken(h) >= 0
 		q.Unlock()
 		allowed = allowed || worker != "" && subtle.ConstantTimeCompare([]byte(key), []byte(worker)) == 1
 	}
@@ -173,6 +178,9 @@ func servePanel(w http.ResponseWriter, r *http.Request) {
 	}
 	if path == "/" {
 		path = "/index.html"
+	}
+	if path == "/connect" {
+		path = "/connect.html"
 	}
 	b, _ := assets.ReadFile("web" + path)
 	if dir := os.Getenv("ORBITA_WEB_DIR"); dir != "" {
@@ -203,7 +211,7 @@ func (s *server) agentRequest(w http.ResponseWriter, r *http.Request) {
 	var err error
 	h := digest([]byte(key))
 	authorized := func() bool {
-		return q.Keys[p.Name] == h || (worker != "" && q.Keys[p.Name] == "" && subtle.ConstantTimeCompare([]byte(key), []byte(worker)) == 1)
+		return q.deviceKey(p.Name, key, worker)
 	}
 	if !authorized() {
 		q.Unlock()
@@ -414,7 +422,7 @@ func (s *server) panelRequest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	q.Unlock()
-	if path == "/action" && err == nil && a.Action != "detail" && a.Action != "audit" {
+	if path == "/action" && err == nil && a.Action != "detail" && a.Action != "audit" && a.Action != "connect-qr" {
 		target := a.ID
 		if target == "" {
 			target = a.Name
@@ -517,7 +525,7 @@ func (s *server) submitRequest(w http.ResponseWriter, r *http.Request, user, bos
 	writeReply(w, out, e)
 }
 
-var mimes = map[string]string{"/": "text/html; charset=utf-8", "/app.js": "text/javascript; charset=utf-8", "/style.css": "text/css; charset=utf-8", "/latin.woff2": "font/woff2", "/cyrillic.woff2": "font/woff2", "/art.js": "text/javascript; charset=utf-8", "/favicon.svg": "image/svg+xml", "/theme.js": "text/javascript; charset=utf-8", "/hosting.js": "text/javascript; charset=utf-8", "/users.js": "text/javascript; charset=utf-8", "/roles.js": "text/javascript; charset=utf-8", "/storage.js": "text/javascript; charset=utf-8", "/project.js": "text/javascript; charset=utf-8", "/newtask.js": "text/javascript; charset=utf-8", "/settings.js": "text/javascript; charset=utf-8"}
+var mimes = map[string]string{"/": "text/html; charset=utf-8", "/connect": "text/html; charset=utf-8", "/connect.js": "text/javascript; charset=utf-8", "/app.js": "text/javascript; charset=utf-8", "/style.css": "text/css; charset=utf-8", "/latin.woff2": "font/woff2", "/cyrillic.woff2": "font/woff2", "/art.js": "text/javascript; charset=utf-8", "/favicon.svg": "image/svg+xml", "/theme.js": "text/javascript; charset=utf-8", "/hosting.js": "text/javascript; charset=utf-8", "/users.js": "text/javascript; charset=utf-8", "/roles.js": "text/javascript; charset=utf-8", "/storage.js": "text/javascript; charset=utf-8", "/project.js": "text/javascript; charset=utf-8", "/newtask.js": "text/javascript; charset=utf-8", "/settings.js": "text/javascript; charset=utf-8"}
 
 // serveModule streams a leased task's WASI module. Called with q locked.
 func (q *queue) serveModule(w http.ResponseWriter, r *http.Request, p Poll, key string) {

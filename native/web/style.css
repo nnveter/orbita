@@ -143,7 +143,8 @@ button,
     color: inherit;
   }
 }
-button.primary {
+button.primary,
+.button.primary {
   background: var(--accent);
   border-color: var(--accent);
   color: var(--accent-ink);
@@ -4077,7 +4078,8 @@ dl.connect {
 }
 .tri label input,
 .segmented label input,
-.unl input {
+.unl input,
+.sizeCards label input {
   opacity: 0 !important;
 }
 
@@ -4901,7 +4903,7 @@ label.button.ghost {
   }
 }
 .platforms {
-  grid-template-columns: repeat(auto-fit, minmax(88px, 1fr));
+  grid-template-columns: repeat(3, 1fr);
   & label > span {
     padding: 12px 10px;
   }
@@ -5316,6 +5318,26 @@ label.button.ghost {
 #pairPanel pre.cmd {
   max-height: 110px;
   overflow: auto;
+}
+
+/* The page a phone opens to install the app and connect */
+.connectPage {
+  display: grid;
+  align-content: start;
+  gap: 20px;
+  max-width: 480px;
+  min-height: 100dvh;
+  margin: 0 auto;
+  padding: 32px 20px;
+  font-size: 15px;
+  & h1 {
+    font-size: 24px;
+  }
+  & .tfaSteps button,
+  & .tfaSteps .button {
+    height: 48px;
+    margin-top: 6px;
+  }
 }
 
 /* A project on its own page */

@@ -8,6 +8,7 @@ import (
 	"maps"
 	"os"
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -176,6 +177,18 @@ func (q *queue) action(a request, now time.Time) (any, error) {
 		}
 		db.Agents[a.Name] = next
 		return next, q.save(db)
+	case "connect-qr":
+		// The link of the page a phone opens to install the app and connect.
+		if !strings.Contains(a.Input, "/connect#1.") {
+			return nil, bad("Некорректная ссылка подключения")
+		}
+		svg, err := qrSVG(a.Input)
+		if err != nil {
+			return nil, bad(err.Error())
+		}
+		return map[string]string{"QR": svg}, nil
+	case "join-issue", "join-revoke":
+		return q.joinAction(a, now)
 	case "pause", "resume", "issue", "revoke":
 		if !safeName.MatchString(a.Name) {
 			return nil, bad("Имя устройства должно содержать от 1 до 64 букв, цифр, точек, дефисов или подчёркиваний")
@@ -186,6 +199,9 @@ func (q *queue) action(a request, now time.Time) (any, error) {
 			if db.Keys[a.Name] != "" {
 				return nil, bad("Ключ уже выпущен")
 			}
+			if i := q.joinedBy(a.Name); i >= 0 {
+				return nil, bad("Имя занято устройством, подключённым по общему токену «" + q.JoinTokens[i].Name + "»")
+			}
 			k := rand.Text() + rand.Text()
 			db.Keys[a.Name] = digest([]byte(k))
 			return map[string]string{"Token": k}, q.save(db)
@@ -195,16 +211,7 @@ func (q *queue) action(a request, now time.Time) (any, error) {
 			if e := q.save(db); e != nil {
 				return nil, e
 			}
-			for session, p := range q.nodes {
-				if p.Name == a.Name {
-					q.disconnectNodeLocked(session, now)
-					for id, l := range q.leases {
-						if l.Owner == session {
-							delete(q.leases, id)
-						}
-					}
-				}
-			}
+			q.kick([]string{a.Name}, now)
 			return true, nil
 		}
 		if a.Action == "pause" {

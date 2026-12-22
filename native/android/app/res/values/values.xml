@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app">Орбита</string>
+    <color name="paper">#f4f5f7</color>
+    <color name="surface">#ffffff</color>
+    <color name="ink">#15171c</color>
+    <color name="muted">#646a76</color>
+    <color name="line">#e4e6ea</color>
+    <color name="accent">#3d3bf3</color>
+    <color name="accentInk">#ffffff</color>
+    <color name="ok">#13835a</color>
+    <color name="warn">#a86a0c</color>
+    <color name="bad">#cf3745</color>
+    <bool name="light">true</bool>
+    <style name="App" parent="@android:style/Theme.DeviceDefault.Light.NoActionBar">
+        <item name="android:windowBackground">@color/paper</item>
+        <item name="android:statusBarColor">@color/paper</item>
+        <item name="android:colorAccent">@color/accent</item>
+        <item name="android:windowLightStatusBar">@bool/light</item>
+    </style>
+</resources>

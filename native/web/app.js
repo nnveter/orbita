@@ -16,6 +16,8 @@ const audits = {
   resume: 'Возобновление устройства',
   issue: 'Выпуск ключа',
   revoke: 'Отзыв ключа',
+  'join-issue': 'Выпуск общего токена',
+  'join-revoke': 'Отзыв общего токена',
   purge: 'Очистка истории',
   denied: 'Отказ во входе',
   configure: 'Настройки устройства',
@@ -687,7 +689,7 @@ const outdated = (n) => {
 };
 // autoUpdates tells an outdated agent that will update itself.
 const autoUpdates = (n) => (n.Level || 0) >= 8 && !n.NoUpdate && data.Settings?.AgentUpdates !== false;
-const osName = (os) => ({ windows: 'Windows', linux: 'Linux', darwin: 'macOS', android: 'Android' })[os] || os;
+const osName = (os) => ({ windows: 'Windows', linux: 'Linux', darwin: 'macOS', android: 'Android', browser: 'Браузер' })[os] || os;
 function meters(n) {
   const tasks = n.Tasks || [];
   const cpu = tasks.map((t) => ({ id: t.ID, svc: t.Service, name: (t.Service ? 'Сервис ' : '') + (t.Name || 'Задача'), v: t.CPU, gpu: t.GPU, label: t.CPU + ' CPU' }));
@@ -1041,7 +1043,15 @@ function renderNodes() {
     data.Keys.map((k) => {
       const online = data.Nodes.some((n) => n.Name === k);
       return `<div class="key">${icon('key')}<b>${esc(k)}</b><span>${online ? 'В сети' : 'Не в сети'}</span><button class="ghost danger" data-do="revoke" data-name="${esc(k)}">Отозвать</button></div>`;
-    }).join('') || '<p class="empty">Ключей пока нет: они появляются при подключении устройств.</p>',
+    })
+      .concat(
+        (data.JoinTokens || []).map((t) => {
+          const devices = t.Devices || [],
+            online = devices.filter((d) => data.Nodes.some((n) => n.Name === d)).length;
+          return `<div class="key" title="${esc(devices.join(', '))}">${icon('users')}<b>${esc(t.Name)}</b><span>Общий токен, ${devices.length ? `в сети ${online} из ${devices.length}` : 'устройств пока нет'}</span><button class="ghost danger" data-do="join-revoke" data-name="${esc(t.Name)}">Отозвать</button></div>`;
+        }),
+      )
+      .join('') || '<p class="empty">Ключей пока нет: они появляются при подключении устройств.</p>',
   );
 }
 // Managing all agents of one computer together
@@ -1392,12 +1402,12 @@ ${deviceResources(n)}
 <dt>Свободно для задач</dt><dd>${n.Free.CPU} CPU, ${mib(n.Free.MiB)}</dd>
 <dt>Компьютер</dt><dd>${groupTag(n)} ${esc(machineText(n))}</dd>
 <dt>Шифрование диска</dt><dd>${{ on: 'включено', off: '<span class="warnText">выключено</span>' }[n.DiskCrypt] || 'не определено'}</dd>
-<dt>Диск</dt><dd>${n.DiskMiB ? `для задач ${gib(n.DiskMiB)}, занято ${gib(n.DiskHeld || 0)}, свободно на томе ${gib(n.FreeDiskMiB || 0)}` : 'агент не передаёт сведения; требуется обновление агента'}</dd>
+<dt>Диск</dt><dd>${n.DiskMiB ? `для задач ${gib(n.DiskMiB)}, занято ${gib(n.DiskHeld || 0)}, свободно на томе ${gib(n.FreeDiskMiB || 0)}` : n.OS === 'browser' ? 'агент в браузере не использует диск' : 'агент не передаёт сведения; требуется обновление агента'}</dd>
 ${storeOf(n.Name) ? `<dt>Хранение</dt><dd>${storeState(storeOf(n.Name)) ? statusTag(storeState(storeOf(n.Name))) : 'включено'}</dd>` : ''}
 <dt>Настройки</dt><dd>${settingsState(n)}</dd>
 <dt>Видеокарта</dt><dd>${n.GPU ? `${esc(n.GPU)}${n.GPUMiB ? `, память ${mib(n.GPUMiB)}, свободно ${mib(Math.max(0, n.GPUMiB - Math.max(n.GPUUsedMiB, n.GPUHeldMiB)))}` : ''}` : n.GPUFound ? `${esc(n.GPUFound)}: задачи её не используют, агент запущен без <code>-gpu</code>` : 'нет'}</dd>
 <dt>Профили</dt><dd>${esc((n.Profiles || []).join(', ')) || 'нет'}</dd>
-<dt>Собственный код</dt><dd>${n.Code ? 'разрешён' : 'запрещён, агент запущен без -allow-code'}</dd>
+<dt>Собственный код</dt><dd>${n.Code ? 'разрешён' : n.OS === 'browser' ? 'в браузере выполняется только WebAssembly' : 'запрещён, агент запущен без -allow-code'}</dd>
 <dt>Большие входы</dt><dd>${n.InputStream ? 'поддерживаются' : 'не поддерживаются; требуется обновление агента'}</dd>
 <dt>Последний ответ</dt><dd>${ago(n.Seen)}</dd>
 </dl>
@@ -1434,21 +1444,22 @@ function agentSettings(name) {
   const capDisk = n.CapacityDiskMiB ? Math.floor(n.CapacityDiskMiB / 1024) : 0;
   const gb = (m) => Math.round((m / 1024) * 100) / 100;
   const tri = (id, cur, can) => triSwitch(id, cur || '', can);
+  const inBrowser = n.OS === 'browser';
   const ability = (id, label, can, cur, ok, why) => setRow(label, can ? ok : `<span class="warnText">Недоступно: ${why}</span>`, tri(id, cur, can));
   const state = settingsState(n);
   modal(
     'Устройство ' + name,
     `<form id="agentForm" class="devSet">
-<div class="devHead"><span>${icon({ windows: 'windows', darwin: 'apple', android: 'android' }[n.OS] || 'linux', 16)}${esc(osName(n.OS))}</span><span>агент ${esc(n.Version || 'до 1.3')}</span><span class="${state.startsWith('применяются') ? 'warnText' : 'muted'}">настройки ${state}</span></div>
+<div class="devHead"><span>${icon({ windows: 'windows', darwin: 'apple', android: 'android', browser: 'globe' }[n.OS] || 'linux', 16)}${esc(osName(n.OS))}</span><span>агент ${esc(n.Version || 'до 1.3')}</span><span class="${state.startsWith('применяются') ? 'warnText' : 'muted'}">настройки ${state}</span></div>
 <section class="setSection"><header><h2>Ресурсы для кластера</h2><p>Пустое поле — значение, заданное при запуске агента.</p></header><div class="setRows">
 ${setRow('Процессор', `При запуске ${n.Total.CPU}, максимум ${cap.CPU}.`, unitInput('aCPU', s.CPU || '', 'CPU', `min="1" max="${cap.CPU}" placeholder="${n.Total.CPU}"`), 'aCPU')}
 ${setRow('Память', `При запуске ${mib(n.Total.MiB)}, максимум ${mib(cap.MiB)}.`, unitInput('aMiB', s.MiB ? gb(s.MiB) : '', 'ГиБ', `min="0.125" step="0.125" max="${gb(cap.MiB)}" placeholder="${gb(n.Total.MiB)}"`), 'aMiB')}
-${setRow('Диск', capDisk ? `Общий для хранилища и задач. При запуске ${gib(n.DiskMiB || 0)}, максимум ${capDisk} ГиБ.` : 'Агент не сообщает объём диска; требуется обновление.', unitInput('aDisk', s.DiskMiB ? Math.round(s.DiskMiB / 1024) : '', 'ГиБ', `min="0" step="1" ${capDisk ? `max="${capDisk}"` : 'disabled'} placeholder="${Math.round((n.DiskMiB || 0) / 1024)}"`), 'aDisk')}
+${setRow('Диск', capDisk ? `Общий для хранилища и задач. При запуске ${gib(n.DiskMiB || 0)}, максимум ${capDisk} ГиБ.` : n.OS === 'browser' ? 'Агент в браузере не использует диск.' : 'Агент не сообщает объём диска; требуется обновление.', unitInput('aDisk', s.DiskMiB ? Math.round(s.DiskMiB / 1024) : '', 'ГиБ', `min="0" step="1" ${capDisk ? `max="${capDisk}"` : 'disabled'} placeholder="${Math.round((n.DiskMiB || 0) / 1024)}"`), 'aDisk')}
 </div></section>
 <section class="setSection"><header><h2>Возможности</h2><p>Включаются только в пределах разрешений, заданных при запуске агента.</p></header><div class="setRows">
-${ability('aCode', 'Собственный код', n.CanCode, s.Code, 'Программы, скрипты и сборки проектов.', 'агент запущен без -allow-code')}
-${ability('aHosting', 'Хостинг', n.CanHosting, s.Hosting, 'Копии сайтов и приложений; при выключении они переносятся на другие устройства.', 'агент запущен без -allow-hosting')}
-${ability('aGPU', 'Видеокарта', !!n.GPUName, s.GPU, esc(n.GPUName || '') + (n.GPUMiB ? ', ' + mib(n.GPUMiB) : ''), n.GPUFound ? `${esc(n.GPUFound)} найдена, но агент запущен без -gpu` : 'видеокарта не обнаружена')}
+${ability('aCode', 'Собственный код', n.CanCode, s.Code, 'Программы, скрипты и сборки проектов.', inBrowser ? 'агент работает в браузере' : 'агент запущен без -allow-code')}
+${ability('aHosting', 'Хостинг', n.CanHosting, s.Hosting, 'Копии сайтов и приложений; при выключении они переносятся на другие устройства.', inBrowser ? 'агент работает в браузере' : 'агент запущен без -allow-hosting')}
+${ability('aGPU', 'Видеокарта', !!n.GPUName, s.GPU, esc(n.GPUName || '') + (n.GPUMiB ? ', ' + mib(n.GPUMiB) : ''), inBrowser ? 'агент работает в браузере' : n.GPUFound ? `${esc(n.GPUFound)} найдена, но агент запущен без -gpu` : 'видеокарта не обнаружена')}
 </div></section>
 <section class="setSection"><header><h2>Размещение</h2></header><div class="setRows">
 ${setRow('Для пользователей', 'Задачи, проекты и файлы приглашённых пользователей.', toggle('aShared', n.Shared, 'Для пользователей'), 'aShared')}
@@ -1508,8 +1519,9 @@ const pairPlatforms = {
   windows: ['Windows', 'windows', '10, 11, Server'],
   macos: ['macOS', 'apple', 'Apple Silicon и Intel'],
   linux: ['Linux', 'linux', 'x86-64 и ARM64'],
-  android: ['Android', 'android', '64-бит, через Termux'],
+  android: ['Android', 'android', 'приложение или Termux'],
   docker: ['Docker', 'docker', 'в контейнере'],
+  browser: ['Браузер', 'globe', 'Chrome, Edge, Яндекс'],
 };
 const thisPlatform = () => {
   const ua = navigator.userAgent;
@@ -1519,7 +1531,14 @@ function pair(o = {}) {
   modal(
     'Подключить устройство',
     `${pairSteps(1)}<form id="pairForm" class="grid">
-<label>Имя устройства<input id="pName" maxlength="64" placeholder="Например: Home-PC" required pattern="[\\p{L}0-9._\\-]{1,64}" value="${esc(o.name || '')}" ${o.key ? 'readonly' : ''} autocomplete="off"></label>
+<div class="sizeCards" role="radiogroup" aria-label="Сколько устройств подключить">${[
+      ['', 'Одно устройство', 'Собственный ключ'],
+      ['1', 'Несколько устройств', 'Общий токен на всех'],
+    ]
+      .map(([v, t, d]) => `<label><input type="radio" name="pShared" value="${v}" ${!!v === !!o.shared ? 'checked' : ''} ${o.key ? 'disabled' : ''}><span><b>${t}</b><small>${d}</small></span></label>`)
+      .join('')}</div>
+<label><span id="pNameLabel"></span><input id="pName" maxlength="64" required pattern="[\\p{L}0-9._\\-]{1,64}" value="${esc(o.name || '')}" ${o.key ? 'readonly' : ''} autocomplete="off"></label>
+<p class="hint" id="pSharedHint" hidden>Один установщик подходит для любого числа устройств. Имя каждое получит само: от названия компьютера.</p>
 <section class="pairGroup"><h4>Сколько отдать кластеру</h4>
 <label class="check"><input type="checkbox" id="pMax" ${o.max === false ? '' : 'checked'}>Все ресурсы, кроме небольшого запаса для системы</label>
 <div class="cols" id="pLimits" hidden><label>CPU<input id="pCPU" type="number" value="${o.cpu || 2}" min="1" max="4096"></label><label>Память, МиБ<input id="pMem" type="number" value="${o.mem || 2048}" min="128"></label></div></section>
@@ -1534,7 +1553,11 @@ function pair(o = {}) {
 <div class="actions"><button class="primary">Продолжить</button></div></form>`,
   );
   const f = $('pairForm');
+  const shared = () => !!f.elements.pShared.value;
   const sync = () => {
+    $('pNameLabel').textContent = shared() ? 'Название токена' : 'Имя устройства';
+    $('pName').placeholder = shared() ? 'Например: Office' : 'Например: Home-PC';
+    $('pSharedHint').hidden = !shared();
     $('pLimits').hidden = $('pMax').checked;
     $('pCodeHint').hidden = !$('pCode').checked;
     $('pHostRow').hidden = !$('pHost').checked;
@@ -1549,8 +1572,10 @@ function pair(o = {}) {
     try {
       const next = {
         os: o.os,
+        termux: o.termux,
         key: o.key,
         name: $('pName').value.trim(),
+        shared: shared(),
         max: $('pMax').checked,
         cpu: +$('pCPU').value,
         mem: +$('pMem').value,
@@ -1562,7 +1587,7 @@ function pair(o = {}) {
         port: $('pHost').checked ? +$('pPort').value || 0 : 0,
       };
       // Going back keeps the key: it belongs to the name.
-      next.key ||= (await act('issue', { Name: next.name })).Token;
+      next.key ||= (await act(next.shared ? 'join-issue' : 'issue', { Name: next.name })).Token;
       showPairing(next);
     } catch (err) {
       fail(err);
@@ -1579,7 +1604,23 @@ function forPlatform(o, os) {
   if (o.gpu && (os === 'macos' || os === 'android')) (out.gpu = false), notes.push('Видеокарта NVIDIA здесь не используется.');
   if (o.docker && (os === 'android' || os === 'docker')) (out.docker = false), notes.push(os === 'docker' ? 'Агент в контейнере сам контейнеры не запускает.' : 'Контейнеры на Android не запускаются.');
   if (os === 'android' && o.max) Object.assign(out, { max: false, cpu: 'max', mem: 1024 }), notes.push('Android останавливает программы, которые занимают много памяти, поэтому отдаётся 1 ГиБ. Другой объём можно задать на прошлом шаге.');
+  if (os === 'browser') {
+    const extra = [o.code && 'код и сборки', o.host && 'сайты', o.docker && 'контейнеры', o.gpu && 'видеокарта'].filter(Boolean);
+    if (extra.length) notes.push(`В браузере недоступны: ${extra.join(', ')}.`);
+  }
+  if (os === 'android' && !o.termux) {
+    if (o.code) notes.push('Приложение запускает готовые программы и скрипты sh. Для Python и Node.js выберите Termux.');
+    if (o.work) notes.push('Приложение хранит данные в своей папке.');
+  }
   return [out, notes];
+}
+
+// connectLink is what the Android app and /connect read; the format is
+// described in android/app/java/org/orbita/agent/Link.java.
+function connectLink(o, key, base) {
+  const name = btoa(String.fromCharCode(...new TextEncoder().encode(o.name))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  const flags = (o.shared ? 's' : '') + (o.code ? 'c' : '') + (o.host ? 'h' : '');
+  return `${base}/connect#1.${key}.${name}.${o.max ? 'max' : o.cpu}.${o.max ? 'max' : o.mem}.${flags}.${o.port || ''}`;
 }
 
 const shq = (s) => "'" + String(s).replace(/'/g, "'\\''") + "'";
@@ -1587,13 +1628,13 @@ function pairingCommands(o, key) {
   const local = location.protocol === 'http:';
   const base = local ? 'http://127.0.0.1:' + location.port : location.origin;
   const args = (server, extra = '') =>
-    `worker -server ${server} -name ${o.name} ${o.max ? '-cpu max -memory-mib max' : `-cpu ${o.cpu} -memory-mib ${o.mem}`}${o.gpu ? ' -gpu' : ''}${o.code ? ' -allow-code' : ''}${o.host ? ' -allow-hosting' : ''}${o.docker ? ' -allow-docker' : ''}${o.port ? ` -host-listen :${o.port}` : ''}${o.work ? ` -work-dir "${o.work.replace(/["$`\\]/g, (c) => (c === '\\' ? c : ''))}"` : ''}${extra}`;
+    `worker -server ${server} -name ${o.shared ? 'auto' : o.name} ${o.max ? '-cpu max -memory-mib max' : `-cpu ${o.cpu} -memory-mib ${o.mem}`}${o.gpu ? ' -gpu' : ''}${o.code ? ' -allow-code' : ''}${o.host ? ' -allow-hosting' : ''}${o.docker ? ' -allow-docker' : ''}${o.port ? ` -host-listen :${o.port}` : ''}${o.work ? ` -work-dir "${o.work.replace(/["$`\\]/g, (c) => (c === '\\' ? c : ''))}"` : ''}${extra}`;
   const ps = (s) => s.replace(/'/g, "''");
   const win = {
     script: [
       '@echo off',
       'chcp 65001 >nul',
-      'rem Orbita agent. Keep this file private: it contains the device key.',
+      'rem Orbita agent. Keep this file private: it contains the key.',
       'cd /d "%~dp0"',
       'set "CLUSTER_WORKER_TOKEN=' + key + '"',
       'rem The agent is downloaded on every start, so it matches Main; the old one stays if Main cannot be reached.',
@@ -1610,7 +1651,7 @@ function pairingCommands(o, key) {
   // processor, keeps the key in a private file and starts with the system.
   const platform = { macos: 'darwin', android: 'android' }[o.os] || 'linux';
   const script = `#!/bin/sh
-# Агент Орбиты для «${o.name}». Храните файл в секрете: в нём ключ устройства.
+# Агент Орбиты для «${o.name}». Храните файл в секрете: в нём ${o.shared ? 'общий токен' : 'ключ устройства'}.
 # Запуск: sh ${'orbita-' + o.name}.sh          установить и включить автозапуск
 #         sh ${'orbita-' + o.name}.sh remove   остановить и убрать
 set -eu
@@ -1703,7 +1744,7 @@ echo "Готово: агент работает и запускается вме
     `docker run -d --name orbita-${o.name.toLowerCase()} --restart unless-stopped${joined ? ' --network container:orbita-main' : local ? ' --add-host=host.docker.internal:host-gateway' : ''}${o.port && !joined ? ` -p ${o.port}:${o.port}` : ''}${limits}${o.gpu ? ' --gpus all' : ''}`,
     `--read-only --tmpfs /tmp:exec,size=2g -v orbita-${o.name.toLowerCase()}-data:/data -v /etc/machine-id:/etc/host-machine-id:ro --cap-drop=ALL --security-opt=no-new-privileges`,
     `-e CLUSTER_WORKER_TOKEN=${key}`,
-    `local/cluster-node:${data.Version || '1.6'} ${args(dockerServer)} -profiles /opt/orbita/docker.json`,
+    `local/cluster-node:${data.Version || '1.7'} ${args(dockerServer)} -profiles /opt/orbita/docker.json`,
   ].join(' ');
   return { local, base, win, script, paste, manual, docker };
 }
@@ -1713,22 +1754,46 @@ function showPairing(all) {
   const os = all.os || thisPlatform();
   const [o, notes] = forPlatform(all, os);
   const c = pairingCommands(o, key);
+  const link = connectLink(o, key, c.base);
+  const onPhone = thisPlatform() === 'android';
   const block = (id, title, text, note = '') =>
     `<h4>${title}</h4>${note ? `<p class="hint">${note}</p>` : ''}<div class="cmdbox"><pre id="${id}" class="cmd">${esc(text)}</pre><button type="button" class="ghost icon" data-copy="${id}" title="Скопировать" aria-label="Скопировать">${icon('copy', 16)}</button></div>`;
   const unix = (where, note) => `<ol class="todo"><li><b>Скачайте установщик</b> на устройство<div class="row"><button type="button" class="primary" data-file="sh">${icon('download', 16)}Скачать установщик</button></div></li>
 <li><b>${where}</b><div class="cmdbox"><pre id="unixRun" class="cmd">${esc(`sh ~/Downloads/orbita-${o.name}.sh`)}</pre><button type="button" class="ghost icon" data-copy="unixRun" aria-label="Скопировать" title="Скопировать">${icon('copy', 16)}</button></div></li></ol>
 <p class="hint">${note}</p>
 <details class="more"><summary>Без файла: одной командой</summary>${block('unixPaste', 'Вставьте в терминал устройства', c.paste)}${block('unixManual', 'Запустить один раз, без автозапуска', c.manual)}</details>`;
+  const termux = () => `<ol class="todo"><li><b>Установите Termux</b> из <a href="https://f-droid.org/packages/com.termux/" target="_blank" rel="noopener">F-Droid</a>. Версия из Google Play не подходит.</li>
+<li><b>Откройте Termux и вставьте команду</b><div class="cmdbox"><pre id="andCmd" class="cmd">${esc(`pkg install -y curl${o.code ? ' python' : ''} && ${c.paste}`)}</pre><button type="button" class="ghost icon" data-copy="andCmd" aria-label="Скопировать" title="Скопировать">${icon('copy', 16)}</button></div></li>
+<li><b>Отключите для Termux экономию заряда</b> в настройках Android, иначе система остановит агент в фоне.</li></ol>
+<p class="hint">Удобнее всего открыть эту панель прямо на телефоне. Для запуска вместе с телефоном поставьте Termux:Boot. Убрать агент: <code>sh orbita-agent.sh remove</code>.</p>`;
+  const app = () =>
+    !data.AgentBuilds?.['android-apk']
+      ? '<p class="fit wait">На Main нет файла orbita.apk. Обновите комплект Орбиты или выберите Termux.</p>'
+      : onPhone
+        ? `<ol class="todo"><li><b>Откройте страницу подключения</b>. На ней можно скачать приложение и передать ему ключ.<div class="row"><a class="button primary" href="${esc(link)}" target="_blank" rel="noopener">Открыть</a></div></li></ol>
+<p class="hint">Android 8 и новее, 64-битный процессор ARM.</p>`
+        : `<div class="tfaPair"><div class="qr" id="appQR" role="img" aria-label="QR-код страницы подключения"></div>
+<ol class="tfaSteps"><li><b>Отсканируйте код камерой телефона</b><span>Откроется страница Main. Код содержит ключ: не показывайте его посторонним.</span></li>
+<li><b>Скачайте и установите приложение</b><span>Android попросит разрешить установку из браузера, а Play Защита может предупредить о неизвестном приложении.</span></li>
+<li><b>Нажмите «Подключить» на той же странице</b><span>и разрешите приложению работать в фоне.</span></li></ol></div>
+<p class="hint">Android 8 и новее, 64-битный процессор ARM. Агент работает в фоне, запускается вместе с телефоном и обновляется сам.</p>
+<details class="more"><summary>Без камеры: ссылка и файл</summary>${block('appLink', 'Ссылка подключения', link, 'Откройте её на телефоне или вставьте в приложение.')}<div class="row"><button type="button" data-file="apk">${icon('download', 16)}Скачать APK</button></div></details>`;
   const panel = {
     windows: () => `<ol class="todo"><li><b>Скачайте установщик</b> на это устройство<div class="row"><button type="button" class="primary" data-file="win">${icon('download', 16)}Скачать установщик</button></div></li><li><b>Откройте его двойным щелчком.</b> Он загрузит агент с Main и подключит устройство. Окно должно оставаться открытым.</li></ol>
 <details class="more"><summary>Без файла: одной командой</summary>${block('winCmd', 'PowerShell', c.win.oneLiner)}</details>`,
     macos: () => unix('Запустите его в приложении «Терминал»', 'Агент будет работать в фоне и запускаться при входе в систему. Остановить и убрать: та же команда со словом <code>remove</code> в конце.'),
     linux: () => unix('Запустите его в терминале', 'Агент станет службой systemd и будет запускаться вместе с системой. Убрать: та же команда со словом <code>remove</code> в конце.'),
-    android: () => `<ol class="todo"><li><b>Установите Termux</b> из <a href="https://f-droid.org/packages/com.termux/" target="_blank" rel="noopener">F-Droid</a>. Версия из Google Play не подходит.</li>
-<li><b>Откройте Termux и вставьте команду</b><div class="cmdbox"><pre id="andCmd" class="cmd">${esc(`pkg install -y curl${o.code ? ' python' : ''} && ${c.paste}`)}</pre><button type="button" class="ghost icon" data-copy="andCmd" aria-label="Скопировать" title="Скопировать">${icon('copy', 16)}</button></div></li>
-<li><b>Отключите для Termux экономию заряда</b> в настройках Android, иначе система остановит агент в фоне.</li></ol>
-<p class="hint">Удобнее всего открыть эту панель прямо на телефоне. Для запуска вместе с телефоном поставьте Termux:Boot. Убрать агент: <code>sh orbita-agent.sh remove</code>.</p>`,
+    android: () => `<div class="sizeCards" role="radiogroup" aria-label="Способ установки">${[
+      ['', 'Приложение', 'Файл APK, ничего вводить не нужно'],
+      ['1', 'Termux', 'Командой; доступны Python и Node.js'],
+    ]
+      .map(([v, t, d]) => `<label><input type="radio" name="pTermux" value="${v}" ${!!v === !!o.termux ? 'checked' : ''}><span><b>${t}</b><small>${d}</small></span></label>`)
+      .join('')}</div>${o.termux ? termux() : app()}`,
     docker: () => block('dockerCmd', 'Команда для устройства с Docker', c.docker, 'Образ входит в комплект Орбиты: <code>docker load -i bin/cluster-amd64.tar</code>. Контейнер запускается вместе с Docker.'),
+    browser: () => `<ol class="todo"><li><b>Скачайте расширение</b> и распакуйте архив в постоянную папку<div class="row"><button type="button" class="primary" data-file="ext">${icon('download', 16)}Скачать расширение</button></div></li>
+<li><b>Откройте страницу расширений</b><div class="cmdbox"><pre id="extPage" class="cmd">chrome://extensions</pre><button type="button" class="ghost icon" data-copy="extPage" aria-label="Скопировать" title="Скопировать">${icon('copy', 16)}</button></div></li>
+<li><b>Включите «Режим разработчика»</b>, нажмите «Загрузить распакованное расширение» и выберите папку.</li></ol>
+<p class="hint">Подходят Chrome, Edge, Яндекс Браузер, Opera и Brave на компьютере. Агент работает, пока открыт браузер, и выполняет модули WebAssembly, поиск текста и расчёт π; остальные задачи получают другие устройства. Включить и выключить агент можно по щелчку на значке расширения, лимиты меняются здесь, в настройках устройства.</p>`,
   }[o.os]();
   const other = c.local && o.os === 'android';
   modal(
@@ -1738,19 +1803,31 @@ function showPairing(all) {
       .map(([k, [t, ic, d]]) => `<label><input type="radio" name="pOS" value="${k}" ${k === os ? 'checked' : ''}><span>${icon(ic, 22)}<b>${t}</b><small>${d}</small></span></label>`)
       .join('')}</div>
 ${notes.length ? `<p class="fit wait">${notes.join(' ')}</p>` : ''}
-${c.local ? `<p class="fit wait">Панель открыта по локальному адресу, поэтому подключится только этот компьютер.${other ? ' Телефону он недоступен.' : ''} Для других устройств откройте панель по публичному адресу Main.</p>` : ''}
+${c.local ? `<p class="fit wait">Панель открыта по локальному адресу, поэтому подключится только этот компьютер.${o.shared ? ' Общий токен пригодится здесь лишь для нескольких агентов на нём.' : ''}${other ? ' Телефону он недоступен.' : ''} Для других устройств откройте панель по публичному адресу Main.</p>` : ''}
 <div id="pairPanel" class="pairPanel">${panel}</div>
-<div class="pairWait" id="pairWait"><span class="spinner" aria-hidden="true"></span>Ждём подключения ${esc(o.name)}…</div>
-<details class="more"><summary>Ключ устройства</summary><p class="hint">Он уже вписан в установщик и команды. Показывается один раз.</p><div class="keyline"><pre id="secret" class="secret">${esc(key)}</pre><button type="button" class="ghost icon" data-copy="secret" title="Скопировать ключ" aria-label="Скопировать ключ">${icon('copy', 16)}</button></div></details>
+<div class="pairWait" id="pairWait"><span class="spinner" aria-hidden="true"></span>${o.shared ? 'Ждём подключения устройств' : `Ждём подключения ${esc(o.name)}`}…</div>
+<details class="more"><summary>${o.shared ? 'Общий токен' : 'Ключ устройства'}</summary><p class="hint">Он уже вписан в установщик и команды. Показывается один раз.</p><div class="keyline"><pre id="secret" class="secret">${esc(key)}</pre><button type="button" class="ghost icon" data-copy="secret" title="Скопировать ключ" aria-label="Скопировать ключ">${icon('copy', 16)}</button></div></details>
 <div class="actions"><button type="button" id="pBack">Назад</button><button type="button" class="primary" data-close-modal>Готово</button></div>`,
   );
   $('pBack').onclick = () => pair({ ...all, os });
+  if ($('appQR'))
+    act('connect-qr', { Input: link })
+      .then((r) => $('appQR') && ($('appQR').innerHTML = r.QR))
+      // A long name or address does not fit into the code; the link remains.
+      .catch(() => $('appQR') && ($('appQR').textContent = 'Ссылка слишком длинная для QR-кода. Возьмите её ниже.'));
+  for (const r of $('modalBody').querySelectorAll('[name=pTermux]'))
+    r.onchange = () => (showPairing({ ...all, os, termux: !!r.value }), $('modalBody').querySelector('[name=pTermux]:checked').focus());
   for (const r of $('modalBody').querySelectorAll('[name=pOS]')) r.onchange = () => (showPairing({ ...all, os: r.value }), $('modalBody').querySelector('[name=pOS]:checked').focus());
   // The dialog notices when the agent connects.
   const watch = setInterval(() => {
     const w = $('pairWait');
     if (!w || !$('modal').open) return clearInterval(watch);
-    if (data.Nodes.some((n) => n.Name === o.name)) {
+    if (o.shared) {
+      // More devices may follow, so it keeps counting.
+      const joined = data.JoinTokens?.find((t) => t.Name === o.name)?.Devices || [];
+      const online = joined.filter((d) => data.Nodes.some((n) => n.Name === d));
+      if (online.length) w.classList.add('ok'), put(w, `${icon('check', 16)}Подключено: ${online.length} (${esc(online.join(', '))})`);
+    } else if (data.Nodes.some((n) => n.Name === o.name)) {
       w.classList.add('ok');
       w.innerHTML = `${icon('check', 16)}Устройство ${esc(o.name)} подключено`;
       clearInterval(watch);
@@ -1763,8 +1840,33 @@ ${c.local ? `<p class="fit wait">Панель открыта по локальн
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 2000);
   };
-  $('modalBody').onclick = (e) => {
+  $('modalBody').onclick = async (e) => {
     const b = e.target.closest('button');
+    if (b?.dataset.file === 'ext') {
+      const q = new URLSearchParams({ server: c.base, name: o.name, ...(o.max ? {} : { cpu: o.cpu, mib: o.mem }) });
+      b.disabled = true;
+      try {
+        const r = await fetch('/agent/browser?' + q, { headers: { Authorization: 'Bearer ' + key } });
+        if (!r.ok) throw new Error(await r.text());
+        save(`orbita-${o.name}-browser.zip`, await r.arrayBuffer(), 'application/zip');
+      } catch (err) {
+        fail(err);
+      } finally {
+        b.disabled = false;
+      }
+    }
+    if (b?.dataset.file === 'apk') {
+      b.disabled = true;
+      try {
+        const r = await fetch('/agent/android-apk', { headers: { Authorization: 'Bearer ' + key } });
+        if (!r.ok) throw new Error(await r.text());
+        save('orbita.apk', await r.arrayBuffer(), 'application/vnd.android.package-archive');
+      } catch (err) {
+        fail(err);
+      } finally {
+        b.disabled = false;
+      }
+    }
     if (b?.dataset.file === 'win') save(`orbita-${o.name}.cmd`, c.win.script, 'application/octet-stream');
     if (b?.dataset.file === 'sh') save(`orbita-${o.name}.sh`, c.script, 'text/x-sh');
   };
@@ -1914,6 +2016,7 @@ document.addEventListener('click', async (e) => {
       const confirmText = {
         delete: ['Удалить задачу?', 'Задача и её результат будут удалены из истории.', 'Удалить'],
         cancel: ['Отменить задачу?', 'Устройства прекратят вычисление при следующем обращении к Main.', 'Отменить задачу'],
+        'join-revoke': ['Отозвать общий токен ' + d.name + '?', 'Все устройства, подключённые по нему, немедленно утратят доступ.', 'Отозвать'],
         revoke: ['Отозвать ключ ' + d.name + '?', 'Устройство немедленно утратит доступ. Для повторного подключения потребуется новый ключ.', 'Отозвать'],
       }[d.do];
       if (confirmText && !(await ask(...confirmText))) return;
@@ -1934,6 +2037,7 @@ document.addEventListener('click', async (e) => {
           cancel: 'Задача отменена',
           delete: 'Задача удалена',
           revoke: 'Ключ отозван',
+          'join-revoke': 'Общий токен отозван',
         }[d.do],
       );
       if (view === 'log') loadAudit();

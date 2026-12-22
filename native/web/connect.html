@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <script src="/theme.js"></script>
+    <title>Подключить телефон · Орбита</title>
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="/style.css" />
+    <script defer src="/connect.js"></script>
+  </head>
+  <body>
+    <main class="connectPage">
+      <h1>Подключить телефон</h1>
+      <p id="lead"></p>
+      <ol class="tfaSteps" id="steps" hidden>
+        <li>
+          <b>Установите приложение</b>
+          <span>Скачайте файл и откройте его. Android попросит разрешить установку из браузера. Если приложение уже стоит, пропустите этот шаг.</span>
+          <button type="button" id="apk">Скачать приложение</button>
+        </li>
+        <li>
+          <b>Вернитесь сюда и подключите телефон</b>
+          <span>Приложение покажет адрес кластера и разрешения и попросит подтвердить.</span>
+          <a class="button primary" id="open">Подключить</a>
+        </li>
+      </ol>
+      <p class="fit wait" id="problem" role="alert" hidden></p>
+      <p class="hint" id="manual" hidden>Приложение не открывается? <button type="button" class="link" id="copy">Скопируйте ссылку подключения</button> и вставьте её в приложении.</p>
+    </main>
+  </body>
+</html>

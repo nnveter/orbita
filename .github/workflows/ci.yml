@@ -42,6 +42,10 @@ jobs:
           for t in linux/arm64 darwin/arm64 darwin/amd64 android/arm64; do
             CGO_ENABLED=0 GOOS=${t%/*} GOARCH=${t#*/} go build -trimpath -ldflags="-s -w" -o "dist/cluster-${t%/*}-${t#*/}" .
           done
+      # Signed with a throwaway key: it checks the build, releases use build.ps1.
+      - name: Build the Android app
+        if: runner.os == 'Linux'
+        run: go run ./android -agent dist/cluster-android-arm64 -o "$RUNNER_TEMP/orbita.apk"
       - uses: actions/upload-artifact@v7
         if: runner.os == 'Linux'
         with:

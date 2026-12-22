@@ -7,3 +7,4 @@ local-backups/
 *.zip
 __pycache__/
 *.pyc
+!extension/icon.png

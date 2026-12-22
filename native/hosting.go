@@ -1889,7 +1889,7 @@ func (q *queue) hostingAgent(w http.ResponseWriter, r *http.Request, path, worke
 	h := digest([]byte(key))
 	name := r.Header.Get("X-Orbita-Name")
 	q.Lock()
-	valid := safeName.MatchString(name) && (q.Keys[name] == h || worker != "" && q.Keys[name] == "" && subtle.ConstantTimeCompare([]byte(key), []byte(worker)) == 1)
+	valid := safeName.MatchString(name) && q.deviceKey(name, key, worker)
 	q.Unlock()
 	if !valid {
 		http.Error(w, "Неверный ключ устройства", 401)

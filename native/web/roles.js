@@ -70,7 +70,7 @@ const guarded = {
   'devices.pause': '[data-do=pause],[data-do=resume],[data-gop=pause],[data-gop=resume]',
   'devices.configure': '[data-agent-settings],[data-gop=settings],[data-fdevset],.check:has([data-gshare]),.check:has([data-share])',
   'devices.connect': '[data-pair],#add',
-  'devices.revoke': '[data-do=revoke]',
+  'devices.revoke': '[data-do=revoke],[data-do=join-revoke]',
   'storage.manage': '[data-gop=store],[data-gop=return]',
   'users.invite': '[data-invite],[data-invite-revoke]',
   'roles.manage': '[data-role-new]',

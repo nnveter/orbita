@@ -1,0 +1,13 @@
+{
+  "manifest_version": 3,
+  "name": "Орбита: агент в браузере",
+  "description": "Отдаёт кластеру Орбита свободные ресурсы этого компьютера, пока открыт браузер.",
+  "version": "0",
+  "minimum_chrome_version": "116",
+  "permissions": ["offscreen", "storage", "alarms", "system.memory"],
+  "host_permissions": [],
+  "background": { "service_worker": "background.js", "type": "module" },
+  "action": { "default_popup": "popup.html" },
+  "icons": { "128": "icon.png" },
+  "content_security_policy": { "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'none'" }
+}

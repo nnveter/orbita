@@ -29,7 +29,7 @@ DATA=/var/lib/orbita
 OPT=/opt/orbita
 STATE=$ETC/install.state
 LOG=/var/log/orbita-install.log
-IMAGE=local/cluster-node:1.6
+IMAGE=local/cluster-node:1.7
 
 ARGS=("$@")
 DRY=0 YES=0 UNINSTALL=0 PURGE=0
@@ -671,7 +671,7 @@ title "4. Установка"
 run mkdir -p "$ETC" "$DATA" "$OPT"
 run chmod 700 "$ETC"
 run install -m 755 "$BUNDLE/bin/cluster" "$OPT/cluster"
-for f in cluster.exe cluster-linux-arm64 cluster-darwin-arm64 cluster-darwin-amd64 cluster-android-arm64; do
+for f in cluster.exe cluster-linux-arm64 cluster-darwin-arm64 cluster-darwin-amd64 cluster-android-arm64 orbita.apk; do
 	[ -f "$BUNDLE/bin/$f" ] && run install -m 644 "$BUNDLE/bin/$f" "$OPT/$f"
 done
 
