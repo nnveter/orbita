@@ -220,7 +220,8 @@ func (q *queue) tenantStatus(t *Tenant) map[string]any {
 		}
 	}
 	nodes := []*nodeStatus{}
-	if t.can(accessCompute) {
+	// Whoever may see all devices gets them whole in addStaffStatus.
+	if t.can(accessCompute) && !q.permsOf(t).may(permDevicesView) {
 		for _, n := range full["Nodes"].([]*nodeStatus) {
 			if !q.Shared[n.Name] {
 				continue
@@ -244,6 +245,7 @@ func (q *queue) tenantStatus(t *Tenant) map[string]any {
 	if t.can(accessStorage) {
 		out["Storage"] = q.storageView(&t.ID)
 	}
+	q.addStaffStatus(t, out, full)
 	return out
 }
 
@@ -263,14 +265,4 @@ func (q *queue) purgeOwned(owner string) (any, error) {
 		}
 	}
 	return q.purgeSet(finished)
-}
-
-// tenantName returns a user's name for the audit log. It takes the lock.
-func (q *queue) tenantName(id string) string {
-	q.Lock()
-	defer q.Unlock()
-	if t := q.tenant(id); t != nil {
-		return t.Name
-	}
-	return id
 }

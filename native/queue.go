@@ -303,10 +303,12 @@ type database struct {
 	Keys   map[string]string
 	Paused map[string]bool
 	// Hosting: services, invited users and devices open to their services.
-	Services []Service       `json:",omitempty"`
-	Tenants  []Tenant        `json:",omitempty"`
-	Invites  []Invite        `json:",omitempty"`
-	Shared   map[string]bool `json:",omitempty"`
+	Services []Service `json:",omitempty"`
+	Tenants  []Tenant  `json:",omitempty"`
+	Invites  []Invite  `json:",omitempty"`
+	// Roles of users, the highest first.
+	Roles  []Role          `json:",omitempty"`
+	Shared map[string]bool `json:",omitempty"`
 	// RequireDiskCrypt: code runs only on devices with an encrypted disk.
 	RequireDiskCrypt bool `json:",omitempty"`
 	// Agents holds settings changed in the panel, applied without a restart.
@@ -417,10 +419,10 @@ type queue struct {
 	sharedKey bool
 	// Two-step login: the published state, a secret being set up and
 	// recent wrong codes.
-	authState    atomic.Pointer[authSnap]
-	pendingTOTP  []byte
-	pendingUntil time.Time
-	codeFails    []time.Time
+	authState atomic.Pointer[authSnap]
+	// Two-step login by user, "" is the owner.
+	pendingTOTP map[string]pendingFactor
+	codeFails   map[string][]time.Time
 }
 
 func digest(b []byte) string { return fmt.Sprintf("%x", sha256.Sum256(b)) }
@@ -1156,7 +1158,7 @@ func (q *queue) status() any {
 	sort.Strings(keys)
 	return map[string]any{"Nodes": list, "Jobs": jobs, "Keys": keys, "Version": version, "AgentLevel": agentLevel, "AgentBuilds": q.agentBuilds(), "Now": time.Now().UnixMilli(), "Since": q.started.Unix(), "History": q.history, "Hosting": q.hostingView(nil),
 		"Agents": q.Agents, "MainDisk": mainDisk(q.file), "InDocker": inDocker, "Storage": q.storageView(nil), "Schedules": q.Schedules, "RequireDiskCrypt": q.RequireDiskCrypt,
-		"Settings": q.settingsView()}
+		"Settings": q.settingsView(), "Me": q.me(nil), "Roles": q.Roles}
 }
 
 // inDocker tells the panel whether Main itself runs in a container, which

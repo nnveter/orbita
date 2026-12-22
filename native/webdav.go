@@ -49,11 +49,8 @@ func (q *queue) davOwner(r *http.Request, admin string) (string, bool) {
 			return k.Owner, t != nil && !t.Suspended && t.can(accessStorage)
 		}
 	}
-	h := digest([]byte(pass))
-	for _, t := range q.Tenants {
-		if subtle.ConstantTimeCompare([]byte(t.Key), []byte(h)) == 1 {
-			return t.ID, !t.Suspended && t.can(accessStorage)
-		}
+	if t, how := q.userBy(pass, admin, time.Now()); t != nil && how != byBareKey {
+		return t.ID, !t.Suspended && t.can(accessStorage)
 	}
 	return "", false
 }

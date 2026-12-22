@@ -36,6 +36,8 @@ function syncAccess() {
   document.body.classList.toggle('can-hosting', role !== 'tenant' || can('hosting'));
   document.body.classList.toggle('can-compute', role !== 'tenant' || can('compute'));
   document.body.classList.toggle('can-storage', role !== 'tenant' || can('storage'));
+  syncNav();
+  syncGuards();
 }
 
 function joinScreen(code) {
@@ -80,12 +82,12 @@ function joinScreen(code) {
 /* Lede and tabs */
 function hostingLede() {
   const h = hs();
-  if (role === 'tenant') {
+  if (role === 'tenant' && !may('hosting.view')) {
     const a = data.Account;
     if (!a) return 'Загрузка…';
     const q = a.Quota,
       u = a.Usage;
-    return `Проектов <b>${u.Services} из ${lim(q.Services)}</b>, копий ${u.Replicas} из ${lim(q.Replicas)}, доменов ${u.Domains} из ${lim(q.Domains)}, сборка ${u.BuildMinutes} из ${lim(q.BuildMinutes)} мин за 24 часа. Подробности — на вкладке «Лимиты».`;
+    return `Проектов <b>${u.Services} из ${lim(q.Services)}</b>, копий ${u.Replicas} из ${lim(q.Replicas)}, доменов ${u.Domains} из ${lim(q.Domains)}, сборка ${u.BuildMinutes} из ${lim(q.BuildMinutes)} мин за 24 часа. Подробности — на вкладке «Мой доступ».`;
   }
   const ps = h.Projects || [];
   const live = ps.filter((p) => p.Service?.Running > 0).length;
@@ -108,8 +110,8 @@ function renderHosting() {
     $('hostBody')._html = null;
     clearInterval(pageTimer);
   }
-  hostTab = hostPath()[1] === 'devices' && role !== 'tenant' ? 'devices' : 'projects';
-  const tabs = role === 'tenant' ? [] : [['projects', 'Проекты', '#hosting'], ['devices', 'Устройства для хостинга', '#hosting/devices']];
+  hostTab = hostPath()[1] === 'devices' && may('hosting.view') ? 'devices' : 'projects';
+  const tabs = !may('hosting.view') ? [] : [['projects', 'Проекты', '#hosting'], ['devices', 'Устройства для хостинга', '#hosting/devices']];
   put($('hostTabs'), tabs.map(([k, t, href]) => `<a class="tabLink" href="${href}" ${hostTab === k ? 'aria-current="page"' : ''}>${t}</a>`).join(''));
   put($('hostBody'), hostTab === 'devices' ? devicesTab(h) : projectsTab(h));
 }
@@ -160,7 +162,7 @@ function projectsTab(h) {
       const url = p.Domains?.find((d) => d.Verified)?.URL || p.URL;
       return `<div class="proj" data-project="${p.ID}" role="button" tabindex="0" data-focus="p-${p.ID}">
   <span class="kind tint" style="--h:${hue(p.ID)}">${icon(p.Kind === 'static' ? 'globe' : 'rocket', 16)}</span>
-  <div class="what"><b>${esc(p.Name)}${p.OwnerName && role === 'admin' ? ` <span class="ownerTag">${esc(p.OwnerName)}</span>` : ''}</b><a href="${esc(absolute(url))}" target="_blank" rel="noopener" data-stop>${esc(shortURL(url))}</a></div>
+  <div class="what"><b>${esc(p.Name)}${p.OwnerName && p.Owner !== me().ID && may('hosting.view') ? ` <span class="ownerTag">${esc(p.OwnerName)}</span>` : ''}</b><a href="${esc(absolute(url))}" target="_blank" rel="noopener" data-stop>${esc(shortURL(url))}</a></div>
   <div class="git">${p.Repo ? `<small>${icon('git', 14)}${esc(p.Repo)}<span class="muted"> · ${esc(p.Branch)}</span></small>` : `<small>${icon(p.Builder === 'image' ? 'docker' : 'upload', 14)}${p.Builder === 'image' ? esc(p.Image) : 'Загружен архивом'}</small>`}<small class="muted">${esc((prod || last)?.Message || '—')}${last ? ', ' + ago(last.Created) : ''}</small></div>
   <div class="st"><span class="state ${cls}">${text}</span><small>${esc(p.Framework || kindName[p.Kind])}${replicaSummary(p.Service) ? ', ' + replicaSummary(p.Service) : ''}</small></div>
 </div>`;

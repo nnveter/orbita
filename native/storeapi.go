@@ -266,7 +266,19 @@ func (q *queue) storageAPI(w http.ResponseWriter, r *http.Request, admin string)
 		id := who.tenant.ID
 		owner = &id
 	}
-	allowed := who.admin || who.tenant != nil && !who.tenant.Suspended && who.tenant.can(accessStorage)
+	// Devices and buckets that keep data have a permission of their own.
+	manage := who.may(permStorageManage)
+	cluster := slices.Contains([]string{"unknown-delete", "s3-target-save", "drain", "maintenance", "s3-target-drain", "s3-target-undrain", "s3-target-delete", "scrub"}, route)
+	allowed := who.admin || who.tenant != nil && !who.tenant.Suspended && (who.tenant.can(accessStorage) || who.may(permStorageFiles) || cluster && manage)
+	// Keys outlive a role, so they always belong to the user in person.
+	keyOwner := ""
+	if who.actor != nil {
+		keyOwner = who.actor.ID
+	}
+	keys := who.actor == nil || who.actor.can(accessStorage)
+	if who.tenant != nil && who.may(permStorageFiles) {
+		owner = nil
+	}
 	q.Unlock()
 	if !allowed {
 		q.refuse(w, r, admin, "Хранилище недоступно для этого ключа")
@@ -283,8 +295,8 @@ func (q *queue) storageAPI(w http.ResponseWriter, r *http.Request, admin string)
 	}
 	if route == "unknown-delete" {
 		// Talks to a device: without the lock.
-		if owner != nil {
-			writeReply(w, nil, bad("Только для администратора"))
+		if !manage {
+			writeReply(w, nil, errNoPerm)
 			return
 		}
 		n, size, err := q.dropUnknown(a.Name, time.Now())
@@ -302,8 +314,8 @@ func (q *queue) storageAPI(w http.ResponseWriter, r *http.Request, admin string)
 	}
 	if route == "s3-target-save" {
 		// Checking the bucket goes over the network: without the lock.
-		if owner != nil || a.Target == nil {
-			writeReply(w, nil, bad("Только для администратора"))
+		if !manage || a.Target == nil {
+			writeReply(w, nil, errNoPerm)
 			return
 		}
 		out, err := q.saveS3Target(*a.Target)
@@ -440,16 +452,18 @@ func (q *queue) storageAPI(w http.ResponseWriter, r *http.Request, admin string)
 		db.Shares = slices.DeleteFunc(slices.Clone(q.Shares), func(s Share) bool { return s.ID == a.Name && (owner == nil || s.Owner == *owner) })
 		out, err = true, q.save(db)
 	case "grant":
+		if who.actor != nil && owner == nil && (a.To == who.actor.ID || strings.EqualFold(a.To, who.actor.Name)) {
+			err = bad("Роль уже открывает вам все файлы; личный доступ остался бы и после снятия роли")
+			break
+		}
 		out, err = q.createGrant(a, owner, now)
 	case "s3-key-create", "s3-key-delete":
-		me := ""
-		if owner != nil {
-			me = *owner
-		}
-		if route == "s3-key-create" {
-			out, err = q.createS3Key(me, a.Name, now)
+		if !keys {
+			err = bad("Ключи S3 доступны учётным записям с собственным хранилищем")
+		} else if route == "s3-key-create" {
+			out, err = q.createS3Key(keyOwner, a.Name, now)
 		} else {
-			out, err = q.deleteS3Key(me, a.Name)
+			out, err = q.deleteS3Key(keyOwner, a.Name)
 		}
 	case "grant-delete":
 		db := q.database
@@ -458,28 +472,28 @@ func (q *queue) storageAPI(w http.ResponseWriter, r *http.Request, admin string)
 		})
 		out, err = true, q.save(db)
 	case "drain":
-		if owner != nil {
-			err = bad("Только для администратора")
+		if !manage {
+			err = errNoPerm
 			break
 		}
 		out, err = q.setDrain(a.Name, a.Replicas != 0)
 	case "maintenance":
 		// Name: a device or "s3:bucket"; Replicas: hours, 0 without an end;
 		// Action "off" ends it.
-		if owner != nil {
-			err = bad("Только для администратора")
+		if !manage {
+			err = errNoPerm
 			break
 		}
 		out, err = q.setMaintenance(a.Name, a.Action != "off", a.Replicas)
 	case "s3-target-drain", "s3-target-undrain", "s3-target-delete":
-		if owner != nil {
-			err = bad("Только для администратора")
+		if !manage {
+			err = errNoPerm
 			break
 		}
 		out, err = q.s3TargetAction(a.Name, strings.TrimPrefix(route, "s3-target-"))
 	case "scrub":
-		if owner != nil {
-			err = bad("Только для администратора")
+		if !manage {
+			err = errNoPerm
 			break
 		}
 		go q.scrub(time.Now(), 1<<30)

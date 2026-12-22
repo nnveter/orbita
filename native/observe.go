@@ -20,6 +20,8 @@ type auditEntry struct {
 	Time                         int64
 	Action, Target, Name, Detail string `json:",omitempty"`
 	From                         string `json:",omitempty"`
+	// By is the user who did it; empty for the owner of the admin key.
+	By string `json:",omitempty"`
 }
 
 func (q *queue) auditPath() string { return q.file + ".audit.log" }
@@ -43,7 +45,7 @@ func remoteAddr(r *http.Request) string {
 
 // record appends one administrator action to a rotating JSON-lines file.
 func (q *queue) record(r *http.Request, action, target, name, detail string) {
-	e := auditEntry{Time: time.Now().Unix(), Action: action, Target: target, Name: name, Detail: detail, From: remoteAddr(r)}
+	e := auditEntry{Time: time.Now().Unix(), Action: action, Target: target, Name: name, Detail: detail, From: remoteAddr(r), By: actorOf(r)}
 	b, err := json.Marshal(e)
 	if err != nil {
 		return

@@ -1,13 +1,14 @@
 /* Users and their limits.
    The administrator manages invited users on the «Пользователи» tab; a user
-   sees own limits and usage on the «Лимиты» tab. Limits cover hosting,
+   sees own limits and usage on the «Мой доступ» tab. Limits cover hosting,
    computation and storage; CPU, memory and disk form one pool shared by project copies
    and running tasks. */
 
 const unlimited = -1;
 const lim = (v, f = (x) => x) => (v === unlimited ? '∞' : f(v));
 const accessNames = { hosting: 'Хостинг', compute: 'Вычисления', storage: 'Хранилище' };
-const accessOf = () => (role === 'tenant' ? data.Account?.Quota?.Access || JSON.parse(sessionStorage.getItem('access') || '[]') : ['hosting', 'compute', 'storage']);
+// 'none' stands for a person who has roles but no resources of their own.
+const accessOf = () => (role === 'tenant' ? (data.Account?.Quota?.Access || JSON.parse(sessionStorage.getItem('access') || '[]')).filter((x) => x !== 'none') : ['hosting', 'compute', 'storage']);
 const can = (section) => accessOf().includes(section);
 
 /* Limit form */
@@ -83,11 +84,14 @@ function readQuotaLoose() {
     return {};
   }
 }
+// quotaStaff: the person being edited has roles, so own sections are optional.
+let quotaStaff = false;
 function readQuota() {
   const access = [...document.querySelectorAll('input[name=access]:checked')].map((x) => x.value);
-  if (!access.length) throw Error('Отметьте хотя бы один раздел');
+  const staff = pickedRoles().length || quotaStaff;
+  if (!access.length && !staff) throw Error('Отметьте хотя бы один раздел или выберите роль');
   return {
-    Access: access,
+    Access: access.length ? access : ['none'],
     CPU: quotaValue('qCPU'),
     MiB: quotaValue('qMiB'),
     DiskMiB: quotaValue('qDisk'),
@@ -162,6 +166,10 @@ function usersLede() {
   return `${count(ts.length, 'пользователь', 'пользователя', 'пользователей')}${paused ? `, приостановлено ${paused}` : ''}; действующих приглашений ${inv.length}. Для пользователей открыто ${count(shared, 'устройство', 'устройства', 'устройств')}.`;
 }
 function renderUsers() {
+  const tab = location.hash === '#users/roles' ? 'roles' : 'people';
+  const tabs = `<nav class="userTabs" aria-label="Люди и роли">${[['people', 'Люди', '#users'], ['roles', 'Роли', '#users/roles']].map(([k, t, href]) => `<a class="tabLink" href="${href}" ${k === tab ? 'aria-current="page"' : ''}>${t}</a>`).join('')}</nav>`;
+  $('navUsers').textContent = (data.Hosting?.Tenants || []).length || '';
+  if (tab === 'roles') return put($('usersBody'), tabs + rolesTab());
   const ts = data.Hosting?.Tenants || [],
     inv = data.Hosting?.Invites || [];
   const shared = data.Nodes.filter((n) => n.Shared);
@@ -169,8 +177,8 @@ function renderUsers() {
     ? `<div class="users">${ts
         .map(
           (t) => `<article class="user${t.Suspended ? ' off' : ''}">
-<header><div class="who"><b><i class="dot ${t.Suspended ? 'paused' : 'idle'}"></i>${esc(t.Name)}</b><small>${t.Suspended ? 'Приостановлен' : 'Активен'}, зарегистрирован ${new Date(t.Created * 1000).toLocaleDateString('ru-RU')}</small></div><div class="chipsRow">${accessChips(t.Quota)}</div>
-<div class="ops"><button data-tenant-edit="${t.ID}">${icon('settings', 16)}Лимиты</button><button class="ghost" data-tenant-toggle="${t.ID}">${t.Suspended ? 'Возобновить' : 'Приостановить'}</button><button class="ghost danger" data-tenant-delete="${t.ID}" aria-label="Удалить ${esc(t.Name)}">${icon('trash', 16)}</button></div></header>
+<header><div class="who"><b><i class="dot ${t.Suspended ? 'paused' : 'idle'}"></i>${esc(t.Name)}</b><small>${t.Suspended ? 'Приостановлен' : 'Активен'}, зарегистрирован ${new Date(t.Created * 1000).toLocaleDateString('ru-RU')}${t.TwoFactor ? ', <span class="okText">вход с кодом</span>' : (t.Roles || []).length ? ', <span class="warnText">вход без кода</span>' : ''}</small></div><div class="chipsRow">${roleChips(t.Roles)}${accessChips(t.Quota)}</div>
+<div class="ops">${userOps(t)}</div></header>
 ${usageMeters(t.Quota, t.Usage)}
 </article>`,
         )
@@ -183,7 +191,7 @@ ${usageMeters(t.Quota, t.Usage)}
         .map(
           (i) => `<div class="hostrow">
   <div class="who"><b><span>${esc(i.Note || 'Без описания')}</span></b><small>использовано ${i.Uses} из ${i.MaxUses}, ${i.Expires * 1000 < Date.now() ? 'истекло' : 'действует до ' + new Date(i.Expires * 1000).toLocaleDateString('ru-RU')}</small></div>
-  <div class="chipsRow">${accessChips(i.Quota)}<span class="muted">${[i.Quota.Access.some((x) => x !== 'storage') ? `${lim(i.Quota.CPU)} CPU, ${lim(i.Quota.MiB, mib)}` : '', i.Quota.Access.includes('storage') ? `файлы ${lim(i.Quota.StorageMiB, gib)}` : ''].filter(Boolean).join(', ')}</span></div>
+  <div class="chipsRow">${roleChips(i.Roles)}${accessChips(i.Quota)}<span class="muted">${[i.Quota.Access.some((x) => x === 'hosting' || x === 'compute') ? `${lim(i.Quota.CPU)} CPU, ${lim(i.Quota.MiB, mib)}` : '', i.Quota.Access.includes('storage') ? `файлы ${lim(i.Quota.StorageMiB, gib)}` : ''].filter(Boolean).join(', ')}</span></div>
   <div class="ops"><button class="ghost danger" data-invite-revoke="${i.ID}">Отозвать</button></div>
 </div>`,
         )
@@ -191,11 +199,19 @@ ${usageMeters(t.Quota, t.Usage)}
     : '<p class="quiet">Действующих приглашений нет.</p>';
   put(
     $('usersBody'),
-    `${ts.length && !shared.length ? '<p class="fit wait">Ни одно устройство не открыто для пользователей: их задачи и проекты не будут запущены. Отметьте устройства на вкладке «Устройства».</p>' : ''}
+    `${tabs}${may('devices.view') && ts.some((t) => t.Quota.Access?.some((x) => x === 'hosting' || x === 'compute')) && !shared.length ? '<p class="fit wait">Ни одно устройство не открыто для пользователей: их задачи и проекты не будут запущены. Отметьте устройства на вкладке «Устройства».</p>' : ''}
 <div class="block"><div class="head"><h2>Пользователи</h2><button class="primary" data-invite>${icon('plus', 16)}Пригласить</button></div>${users}</div>
 <div class="block"><div class="head"><h2>Приглашения</h2></div>${invites}</div>`,
   );
-  $('navUsers').textContent = ts.length || '';
+}
+// userOps offers only what the viewer may do with a person of that rank.
+function userOps(t) {
+  if (!belowMe(rankOf(t))) return `<span class="muted">${t.ID === me().ID ? 'это вы' : 'роль не ниже вашей'}</span>`;
+  return `${may('roles.manage') ? `<button data-user-roles="${t.ID}">${icon('key', 16)}Роли</button>` : ''}${
+    may('users.manage')
+      ? `<button data-tenant-edit="${t.ID}">${icon('settings', 16)}Лимиты</button><button class="ghost" data-tenant-toggle="${t.ID}">${t.Suspended ? 'Возобновить' : 'Приостановить'}</button><button class="ghost danger" data-tenant-delete="${t.ID}" aria-label="Удалить ${esc(t.Name)}">${icon('trash', 16)}</button>`
+      : ''
+  }`;
 }
 
 /* User: own limits */
@@ -203,15 +219,16 @@ function accountLede() {
   const a = data.Account;
   if (!a) return 'Загрузка…';
   if (a.Suspended) return '<b class="badText">Учётная запись приостановлена администратором.</b> Проекты остановлены, новые задачи не запускаются.';
-  return `${esc(a.Name)}: доступ — ${(a.Quota.Access || []).map((x) => accessNames[x].toLowerCase()).join(', ')}.`;
+  const own = accessOf().map((x) => accessNames[x].toLowerCase());
+  return `${esc(a.Name)}${own.length ? `: доступ — ${own.join(', ')}` : ': своих ресурсов нет, доступ определяют роли'}.`;
 }
 function renderAccount() {
   const a = data.Account;
   if (!a) return;
-  const nodes = data.Nodes;
+  const nodes = data.Nodes.filter((n) => n.Shared);
   put(
     $('accountBody'),
-    `<article class="user solo">${usageMeters(a.Quota, a.Usage)}</article>
+    `${myRoles()}${accessOf().length ? `<article class="user solo">${usageMeters(a.Quota, a.Usage)}</article>` : ''}
 ${
   a.Quota.Access?.includes('compute')
     ? `<div class="block"><div class="head"><h2>Доступные устройства</h2></div>${
@@ -226,7 +243,7 @@ ${
       }</div>`
     : ''
 }
-<p class="legend">Лимиты устанавливает администратор кластера. При исчерпании лимита новые задачи ожидают в очереди, а создание проектов отклоняется с указанием причины.</p>`,
+<p class="legend" ${accessOf().length ? '' : 'hidden'}>Лимиты устанавливает администратор кластера. При исчерпании лимита новые задачи ожидают в очереди, а создание проектов отклоняется с указанием причины.</p>`,
   );
 }
 
@@ -234,15 +251,18 @@ ${
 function invite() {
   modal(
     'Пригласить пользователя',
-    `<form id="invForm" class="grid"><label>Для кого<input id="invNote" maxlength="200" placeholder="Например: лаборатория анализа данных"></label>${quotaForm({})}
+    `<form id="invForm" class="grid"><label>Для кого<input id="invNote" maxlength="200" placeholder="Например: лаборатория анализа данных"></label>${may('roles.manage') ? `<section class="qgroup"><h4>Роли</h4>${allRoles().length ? `<div class="rolePicks">${rolePicker()}</div><p class="hint">Права в кластере. Если человек только управляет, разделы ниже можно снять: своих ресурсов у него не будет.</p>` : '<p class="hint">Чтобы пригласить администратора или помощника, сначала создайте роль на вкладке «Роли».</p>'}</section>` : ''}${quotaForm({})}
 <div class="cols"><label>Действует, дней<input id="invDays" type="number" min="1" max="365" value="7"></label><label>Регистраций по ссылке<input id="invUses" type="number" min="1" max="1000" value="1"></label></div>
 <div class="actions"><button class="primary">Создать ссылку</button></div></form>`,
   );
+  quotaStaff = false;
   syncQuotaForm();
   $('invForm').onsubmit = async (e) => {
     e.preventDefault();
     try {
-      const r = await hostApi('admin', { Action: 'invite', Note: $('invNote').value.trim(), ...readQuota(), Days: +$('invDays').value, MaxUses: +$('invUses').value });
+      const Roles = pickedRoles();
+      if (allRoles().some((x) => Roles.includes(x.ID) && x.Perms?.includes('administrator')) && +$('invUses').value > 1) throw Error('Ссылка с полным доступом должна быть на одну регистрацию');
+      const r = await hostApi('admin', { Action: 'invite', Roles, Note: $('invNote').value.trim(), ...readQuota(), Days: +$('invDays').value, MaxUses: +$('invUses').value });
       const link = location.origin + '/#join=' + r.Code;
       modal(
         'Ссылка-приглашение',
@@ -258,8 +278,9 @@ function editTenant(id) {
   if (!t) return;
   modal(
     'Пользователь ' + t.Name,
-    `<form id="tenForm" class="grid"><label>Имя<input id="tenName" value="${esc(t.Name)}" minlength="2" maxlength="64"></label>${quotaForm(t.Quota, t.Usage)}<div class="actions"><button class="primary">Сохранить</button></div></form>`,
+    `<form id="tenForm" class="grid"><label>Имя<input id="tenName" value="${esc(t.Name)}" minlength="2" maxlength="64"></label>${quotaForm(t.Quota, t.Usage)}<div class="actions">${t.TwoFactor ? `<button type="button" class="ghost danger" data-tenant-2fa="${id}" title="Если потеряны телефон и резервные коды">Отключить вход с кодом</button><span class="grow"></span>` : ''}<button class="primary">Сохранить</button></div></form>`,
   );
+  quotaStaff = !!(t.Roles || []).length;
   syncQuotaForm();
   $('tenForm').onsubmit = async (e) => {
     e.preventDefault();
@@ -274,7 +295,7 @@ function editTenant(id) {
 }
 
 document.addEventListener('click', async (e) => {
-  const b = e.target.closest('[data-preset],[data-invite],[data-invite-revoke],[data-tenant-edit],[data-tenant-toggle],[data-tenant-delete],[data-go]');
+  const b = e.target.closest('[data-preset],[data-invite],[data-invite-revoke],[data-tenant-edit],[data-tenant-toggle],[data-tenant-delete],[data-tenant-2fa],[data-go]');
   if (!b) return;
   const d = b.dataset;
   try {
@@ -282,6 +303,14 @@ document.addEventListener('click', async (e) => {
     if (d.go) return go(d.go);
     if (d.invite !== undefined) return invite();
     if (d.tenantEdit) return editTenant(d.tenantEdit);
+    if (b.matches('[data-tenant-2fa]')) {
+      const id = b.getAttribute('data-tenant-2fa');
+      const x = data.Hosting?.Tenants?.find((y) => y.ID === id);
+      if (!(await ask(`Отключить вход с кодом у «${x?.Name}»?`, 'Убедитесь, что просит именно этот человек. Войти можно будет одним ключом, открытые сеансы завершатся.', 'Отключить'))) return;
+      await hostApi('admin', { Action: 'tenant-2fa-off', ID: id });
+      closeLayer($('modal'));
+      return toast('Вход с кодом отключён, его можно настроить заново');
+    }
     if (d.inviteRevoke) {
       if (!(await ask('Отозвать приглашение?', 'По этой ссылке больше нельзя будет зарегистрироваться. Уже созданные учётные записи сохранятся.', 'Отозвать'))) return;
       await hostApi('admin', { Action: 'revoke-invite', ID: d.inviteRevoke });

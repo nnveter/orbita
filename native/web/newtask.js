@@ -239,6 +239,7 @@ function placement() {
   return data.Nodes.map((n) => {
     const no = (why) => ({ n, slots: 0, max: 0, why });
     if (draft.target && draft.target !== n.Name) return no('выбрано другое');
+    if (role === 'tenant' && !n.Shared) return no('не для пользователей');
     if (n.Paused) return no('на паузе');
     if (code && !n.Code) return no('свой код запрещён');
     if (newAgent() && (n.Level || 0) < 11) return no('агент устарел');

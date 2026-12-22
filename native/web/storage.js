@@ -26,7 +26,8 @@ function storageLede() {
   const files = (st.Files || []).filter((f) => !f.Deleted && !f.Shared);
   const total = files.reduce((s, f) => s + f.Size, 0);
   const n = count(files.length, 'файл', 'файла', 'файлов');
-  if (role === 'tenant' && data.Account) {
+  if (role === 'tenant' && !may('storage.files') && data.Account) {
+    if (!can('storage')) return 'Устройства и бакеты, на которых хранятся данные кластера.';
     const q = data.Account.Quota,
       used = data.Account.Usage?.StorageMiB || 0;
     if (q.StorageMiB === -1) return `Занято <b>${gib(used)}</b>; лимит хранилища не ограничен. ${n}.`;
@@ -39,7 +40,7 @@ function storageLede() {
 
 // usageBar shows the user's limit as a meter above the files.
 function usageBar() {
-  if (role !== 'tenant' || !data.Account) return '';
+  if (role !== 'tenant' || may('storage.files') || !data.Account) return '';
   const q = data.Account.Quota,
     used = data.Account.Usage?.StorageMiB || 0;
   if (!(q.StorageMiB > 0)) return '';
@@ -98,6 +99,8 @@ function listing() {
 /* Rendering */
 function renderStorage() {
   const st = data.Storage || {};
+  const files = can('storage') || may('storage.files');
+  if (!files) fsState.section = 'place';
   const sec = fsState.section;
   const trashCount = (st.Files || []).filter((f) => f.Deleted).length;
   const sections = [
@@ -105,10 +108,10 @@ function renderStorage() {
     ...(role === 'tenant' || (st.Files || []).some((f) => f.Shared) ? [['shared', 'Доступные мне']] : []),
     ['trash', `Корзина${trashCount ? ` <em>${trashCount}</em>` : ''}`],
     ['access', 'Доступ и подключение'],
-    ['place', role === 'admin' ? 'Место и устройства' : 'Занятое место'],
-  ];
+    ['place', may('storage.manage') ? 'Место и устройства' : 'Занятое место'],
+  ].filter(([k]) => files || k === 'place');
   const nav = `<nav class="tabsBar" aria-label="Разделы хранилища">${sections.map(([k, t]) => `<button data-fsec="${k}" aria-pressed="${sec === k}">${t}</button>`).join('')}</nav>`;
-  const body = sec === 'access' ? `${connectBlock()}${linksSection()}` : sec === 'place' ? `${role === 'admin' ? devicesSection() : ''}${usageSection()}` : filesSection();
+  const body = sec === 'access' ? `${connectBlock()}${linksSection()}` : sec === 'place' ? `${may('storage.manage') ? devicesSection() : ''}${files ? usageSection() : ''}` : filesSection();
   const focused = document.activeElement?.id;
   put($('storageBody'), `${usageBar()}<div class="fsPage" data-drop>${nav}<div class="fsmain${sec === 'access' || sec === 'place' ? ' sections' : ''}">${body}</div></div>`);
   const qi = $('fsQuery');
@@ -273,10 +276,10 @@ function usageSection() {
   const total = groups.reduce((s, [k]) => s + u[k].Stored, 0) + lost;
   const all = [...groups.map(([k, t, h, d]) => ({ t, h, d, k, n: u[k].Count, size: u[k].Size, stored: u[k].Stored })), ...(lost ? [{ t: 'Лишнее на устройствах', h: 0, d: 'Части, о которых Main ничего не знает: остались от прерванной загрузки или прежней установки.', k: 'Unknown', n: u.Unknown.reduce((s, x) => s + x.Count, 0), size: lost, stored: lost }] : [])];
   const items = (k, title, head, row, action = '') => (u[k].Items?.length ? `<details class="more fgroup usageGroup" ${usageState.open?.[k] ? 'open' : ''} data-ugroup="${k}"><summary>${title}<small>${count(u[k].Count, 'запись', 'записи', 'записей')}, ${size(u[k].Size)}</small></summary>${head}${action ? `<div class="row">${action}</div>` : ''}<div class="tableWrap"><table class="files"><tbody>${u[k].Items.map(row).join('')}</tbody></table></div>${u[k].Count > u[k].Items.length ? `<p class="hint">Показаны самые большие: ${u[k].Items.length} из ${u[k].Count}.</p>` : ''}</details>` : '');
-  const who = (x) => (x.Owner && role === 'admin' ? ` <span class="ownerTag">${esc(x.Owner)}</span>` : '');
-  return `<div class="block"><div class="head"><h2>${role === 'admin' ? 'Чем занято место' : 'Занято'}: ${size(total)}</h2><button class="ghost" data-fusage>${icon('repeat', 16)}Пересчитать</button></div>
+  const who = (x) => (x.Owner && may('storage.files') ? ` <span class="ownerTag">${esc(x.Owner)}</span>` : '');
+  return `<div class="block"><div class="head"><h2>${may('storage.files') ? 'Чем занято место' : 'Занято'}: ${size(total)}</h2><button class="ghost" data-fusage>${icon('repeat', 16)}Пересчитать</button></div>
 <div class="usageBar" role="img" aria-label="Состав хранилища">${all.map((x) => `<i style="flex:${Math.max(x.stored, total / 200)};--h:${x.h}" title="${x.t}: ${size(x.stored)}"></i>`).join('')}</div>
-<ul class="usageList">${all.map((x) => `<li><i style="--h:${x.h}"></i><span><b>${x.t}</b><small>${x.d}</small></span><span class="num"><b>${size(x.size)}</b><small>${x.stored !== x.size ? `с копиями ${size(x.stored)}` : count(x.n, 'запись', 'записи', 'записей')}</small></span></li>`).join('') || '<li>Хранилище пусто.</li>'}</ul></div>
+<ul class="usageList">${all.map((x) => `<li><i style="--h:${x.h}"></i><span><b>${x.t}</b><small>${x.d}</small></span><span class="num"><b>${size(x.size)}</b><small>${x.stored !== x.size ? `с копиями ${size(x.stored)}` : count(x.n, 'запись', 'записи', 'записей')}</small></span></li>`).join('') || '<li><span style="grid-column: 1 / -1">Хранилище пусто.</span></li>'}</ul></div>
 ${items('Versions', 'Прежние версии', '<p class="hint">«Без файла» означает, что самого файла уже нет, а версия осталась: её можно вернуть или удалить.</p>', (x) => `<tr><td><b>${esc(x.Name)}</b>${x.Lost ? ' <span class="warnTag">без файла</span>' : ''}${who(x)}</td><td>${size(x.Size)}</td><td class="muted">заменена ${ago(x.Time)}</td><td><div class="ops"><button class="ghost" data-fver="${x.ID}">Вернуть</button><button class="ghost danger" data-fverdel="${x.ID}">Удалить</button></div></td></tr>`, '<button class="ghost danger" data-fverdel="">Удалить все версии</button>')}
 ${items('Uploads', 'Незавершённые загрузки', '', (x) => `<tr><td><b>${esc(x.Name)}</b>${who(x)}</td><td>${size(x.Size)}</td><td class="muted">начата ${ago(x.Time)}</td><td><div class="ops"><button class="ghost danger" data-fupdel="${x.ID}">Удалить</button></div></td></tr>`)}
 ${items('Code', 'Код и сборки', '', (x) => `<tr><td><b>${esc(x.Name || 'Без названия')}</b>${who(x)}</td><td>${size(x.Size)}</td><td class="muted">${{ source: 'исходники проекта', build: 'сборка проекта', task: 'программа задачи' }[x.Kind]}, ${ago(x.Time)}</td><td><div class="ops">${x.Kind === 'task' ? `<button class="ghost" data-open="${x.ID}">Открыть задачу</button>` : `<a class="button ghost" href="#hosting/${x.ID}/deployments">Открыть проект</a>`}</div></td></tr>`)}
@@ -289,12 +292,16 @@ function devicesSection() {
   const targets = st.S3Targets || [];
   const sc = st.Scrub || {};
   const repair = st.Repair || {};
+  const groups = machineGroups();
+  const place = (d) => (groups.findIndex((g) => g.nodes.some((n) => n.Name === d.Name)) + 1 || groups.length + 1);
   const rows = devices
+    .toSorted((a, b) => place(a) - place(b))
     .map((d) => {
       const node = data.Nodes.find((n) => n.Name === d.Name);
+      const tag = node ? groupTag(node, groups) : '';
       const pct = Math.min(100, (100 * d.StoredMiB) / Math.max(1, d.DiskMiB));
-      return `<div class="hostrow"><div class="who"><b><i class="dot ${d.Draining || d.Maintenance ? 'paused' : 'idle'}"></i><span>${esc(d.Name)}</span></b><small>${node ? esc(machineText(node)) : ''}${d.Shared ? ', для пользователей' : ''}</small></div>
-<div class="meters"><div class="track thin"><span class="seg" style="left:0;width:${pct}%;--h:200"></span></div><small class="muted">${gib(d.StoredMiB)} из ${gib(d.DiskMiB)}, файлов ${d.Files}${holderState(d.Draining, d.Maintenance, d.MaintenanceUntil, d.StoredMiB, false, d.UnknownMiB)}</small>${d.Blocked ? '<small class="badText">Перенести данные некуда: подключите другой компьютер или бакет S3. Единственные копии с устройства не удаляются.</small>' : ''}${!d.Draining && d.Unknown ? `<small class="warnText">лишних данных ${gib(d.UnknownMiB)}, список ниже</small>` : ''}</div>
+      return `<div class="hostrow"><div class="who"><b><i class="dot ${d.Draining || d.Maintenance ? 'paused' : 'idle'}"></i><span title="${esc(d.Name)}">${esc(d.Name)}</span></b><div class="sub">${tag}<small>${[!tag && node ? esc(machineText(node)) : '', d.Shared ? 'для пользователей' : ''].filter(Boolean).join(', ')}</small></div></div>
+<div class="meters"><div class="track thin"><span class="seg" style="left:0;width:${pct}%;--h:200"></span></div><small class="muted">${gib(d.StoredMiB)} из ${gib(d.DiskMiB)}, файлов ${d.Files}</small>${storeState(d) ? statusTag(storeState(d)) : ''}${d.Blocked ? '<small class="badText">Перенести данные некуда: подключите другой компьютер или бакет S3. Единственные копии с устройства не удаляются.</small>' : ''}${!d.Draining && d.Unknown ? `<small class="warnText">лишних данных ${gib(d.UnknownMiB)}, список ниже</small>` : ''}</div>
 <div class="ops"><button class="ghost" data-fdevset="${esc(d.Name)}">${icon('settings', 16)}Настроить</button>${holderButton(d.Name, d.Draining, d.Maintenance)}</div></div>`;
     })
     .join('');
@@ -313,7 +320,7 @@ ${repair.Unavailable ? `<p class="fit wait">${count(repair.Unavailable, 'час�
 ${repair.WaitingForDevice ? `<p class="fit wait">${count(repair.WaitingForDevice, 'часть', 'части', 'частей')} данных ${plural(repair.WaitingForDevice, 'хранится', 'хранятся', 'хранятся')} в меньшем числе копий, чем задано. Подключите ещё один компьютер или бакет S3.</p>` : ''}
 ${repair.Grace ? `<p class="quiet">Недавно отключилось устройств: ${repair.Grace}. Через 5 минут их данные начнут восстанавливаться на других.</p>` : ''}
 ${repair.Checking || repair.Queued ? `<p class="quiet">Сверяется устройств: ${repair.Checking}, в очереди на перенос и очистку: ${count(repair.Queued, 'часть', 'части', 'частей')}.</p>` : ''}
-${devices.length ? `<div class="hostlist">${rows}</div>` : '<p class="fit wait">Устройства хранения не подключены. Пока их нет, загружаемые данные временно хранит Main.</p>'}
+${devices.length ? `<div class="hostlist stores">${rows}</div>` : '<p class="fit wait">Устройства хранения не подключены. Пока их нет, загружаемые данные временно хранит Main.</p>'}
 </div>
 <div class="block"><div class="head"><h2>Внешние хранилища S3</h2><button class="ghost" data-fs3edit="">${icon('plus', 16)}Подключить</button></div>
 ${buckets ? `<div class="hostlist">${buckets}</div>` : '<p class="quiet">Бакет S3 (AWS, Yandex Object Storage, MinIO, Cloudflare R2 и др.) хранит копии данных наравне с устройствами. Данные зашифрованы, прочитать их провайдер не может.</p>'}
@@ -334,10 +341,11 @@ function holderButton(holder, drain, maint, bucket = '') {
 }
 // outDialog takes a device or bucket out: for a while, keeping its data,
 // or for good, moving the data away.
-function outDialog(holder, bucket) {
+// group is a computer with several agents: all of them are taken out.
+function outDialog(holder, bucket, group = null) {
   const name = holder.replace(/^s3:/, '');
   formModal(
-    'Приостановить ' + name,
+    group ? 'Приостановить хранение: ' + name : 'Приостановить ' + name,
     `<form class="grid">
 <label class="choice"><input type="radio" name="outMode" value="maint" checked><span><b>На время</b><small>Данные остаются на месте и пригодятся после возвращения. Новое сюда не записывается.</small>
 <select id="outHours" aria-label="Срок"><option value="1">на 1 час</option><option value="4" selected>на 4 часа</option><option value="12">на 12 часов</option><option value="24">на сутки</option><option value="72">на 3 суток</option><option value="168">на неделю</option><option value="720">на месяц</option></select></span></label>
@@ -345,7 +353,10 @@ function outDialog(holder, bucket) {
 <div class="actions"><button class="primary">Приостановить</button></div></form>`,
     async () => {
       const mode = $('modal').querySelector('input[name=outMode]:checked').value;
-      if (mode === 'maint') {
+      if (group) {
+        await groupAct(group, mode === 'maint' ? 'maintenance' : 'drain', { Hours: mode === 'maint' ? +$('outHours').value : 0 });
+        toast(mode === 'maint' ? 'Хранение на компьютере приостановлено' : 'Данные переносятся, компьютер очищается');
+      } else if (mode === 'maint') {
         await api('storage/maintenance', { Name: holder, Replicas: +$('outHours').value });
         toast('Устройство приостановлено');
       } else if (bucket) {

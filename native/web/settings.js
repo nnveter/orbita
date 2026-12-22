@@ -24,11 +24,35 @@ const unitInput = (id, value, unit, attrs = '') => `<span class="unitInput"><inp
 const options = (id, list, value) => `<select id="${id}">${list.map(([v, t]) => `<option value="${v}" ${String(v) === String(value) ? 'selected' : ''}>${t}</option>`).join('')}</select>`;
 const toggle = (id, on, label) => `<label class="switch"><input type="checkbox" id="${id}" ${on ? 'checked' : ''}><span aria-hidden="true"></span><b class="sr">${label}</b></label>`;
 
+// securityRows is the viewer's own login security: two-step login, access
+// tokens and sessions. The owner sees it in the settings, others also on
+// their account page.
+const securityRows = (sec) =>
+  setRow(
+    'Вход с кодом подтверждения',
+    sec.TwoFactor
+      ? `Включён ${new Date(sec.Since * 1000).toLocaleDateString('ru-RU')}. Резервных кодов осталось: ${sec.RecoveryLeft}.`
+      : 'Кроме ключа вход требует шестизначный код из приложения-аутентификатора. Ключ без кода перестаёт действовать в панели, API, WebDAV и командной строке.',
+    sec.TwoFactor
+      ? `<span class="btnRow"><span class="badgeState ok">включён</span><button type="button" data-tfa-codes>Новые резервные коды</button><button type="button" class="danger" data-tfa-off>Отключить</button></span>`
+      : `<span class="btnRow"><span class="badgeState warn">выключен</span><button type="button" class="primary" data-tfa-on>${icon('key', 16)}Включить</button></span>`,
+  ) +
+    `<div class="setRow tokRow"><div class="setText"><label>Токены доступа</label><small>Для командной строки, скриптов, Prometheus и WebDAV, когда включён вход с кодом. Токен действует как ваш ключ, но не управляет безопасностью.</small></div><div class="setControl"><button type="button" data-tok-new>${icon('plus', 16)}Создать токен</button></div>${
+      sec.Tokens?.length
+        ? `<ul class="tokList">${sec.Tokens.map((t) => `<li>${icon('key', 16)}<b>${esc(t.Name)}</b><span class="muted">создан ${new Date(t.Created * 1000).toLocaleDateString('ru-RU')}</span><button type="button" class="ghost danger" data-tok-del="${esc(t.ID)}" data-name="${esc(t.Name)}">Отозвать</button></li>`).join('')}</ul>`
+        : ''
+    }</div>` +
+    setRow(
+      'Сеансы панели',
+      'Сеанс после входа с кодом действует 12 часов. Выход на всех устройствах завершает остальные сеансы.',
+      `<button type="button" data-logout-all>${icon('exit', 16)}Выйти на всех устройствах</button>`,
+    );
+
 function renderSettings() {
   // The form is not rebuilt under the administrator's hands.
   if (settingsDirty && $('clusterForm')) return;
   const s = data.Settings || {};
-  const sec = s.Security || {};
+  const sec = mySecurity();
   const md = data.MainDisk;
   const scrub = s.ScrubMinutes || 0;
   const section = (id, title, intro, rows) =>
@@ -121,25 +145,7 @@ ${section(
   'security',
   'Безопасность',
   'Файлы и код в хранилище зашифрованы всегда, у каждого куска свой ключ.',
-  setRow(
-    'Вход с кодом подтверждения',
-    sec.TwoFactor
-      ? `Включён ${new Date(sec.Since * 1000).toLocaleDateString('ru-RU')}. Резервных кодов осталось: ${sec.RecoveryLeft}.`
-      : 'Кроме ключа администратора вход требует шестизначный код из приложения-аутентификатора. Ключ без кода перестаёт действовать в панели, API, WebDAV и командной строке.',
-    sec.TwoFactor
-      ? `<span class="btnRow"><span class="badgeState ok">включён</span><button type="button" data-tfa-codes>Новые резервные коды</button><button type="button" class="danger" data-tfa-off>Отключить</button></span>`
-      : `<span class="btnRow"><span class="badgeState warn">выключен</span><button type="button" class="primary" data-tfa-on>${icon('key', 16)}Включить</button></span>`,
-  ) +
-    `<div class="setRow tokRow"><div class="setText"><label>Токены доступа</label><small>Для командной строки, скриптов, Prometheus и WebDAV, когда включён вход с кодом. Токен действует как ключ администратора, но не управляет безопасностью.</small></div><div class="setControl"><button type="button" data-tok-new>${icon('plus', 16)}Создать токен</button></div>${
-      sec.Tokens?.length
-        ? `<ul class="tokList">${sec.Tokens.map((t) => `<li>${icon('key', 16)}<b>${esc(t.Name)}</b><span class="muted">создан ${new Date(t.Created * 1000).toLocaleDateString('ru-RU')}</span><button type="button" class="ghost danger" data-tok-del="${esc(t.ID)}" data-name="${esc(t.Name)}">Отозвать</button></li>`).join('')}</ul>`
-        : ''
-    }</div>` +
-    setRow(
-      'Сеансы панели',
-      'Сеанс после входа с кодом действует 12 часов. Выход на всех устройствах завершает остальные сеансы.',
-      `<button type="button" data-logout-all>${icon('exit', 16)}Выйти на всех устройствах</button>`,
-    ) +
+  (role === 'admin' ? securityRows(sec) : '') +
     setRow(
     'Только зашифрованные диски',
     'Код задач, сборки и проекты выполняются только на устройствах с BitLocker, FileVault или LUKS: пока код работает, он лежит на диске устройства в открытом виде.',
@@ -277,7 +283,7 @@ async function tfaSetup() {
 <ol class="tfaSteps"><li><b>Отсканируйте QR-код</b><span>в приложении-аутентификаторе: Google Authenticator, Яндекс Ключ, Microsoft Authenticator, Aegis и других.</span></li>
 <li><b>Или введите ключ вручную</b><span class="keyline"><pre id="tfaSecret" class="secret">${esc(s.Secret)}</pre><button type="button" class="ghost icon" data-copy="tfaSecret" title="Скопировать ключ" aria-label="Скопировать ключ">${icon('copy', 16)}</button></span></li>
 <li><b>Подтвердите кодом</b>${codeInput('tfaCode', '<span class="sr">Код из приложения</span>')}</li></ol></div>
-<p class="hint">После включения ключ администратора без кода не принимается. Для скриптов и командной строки создайте токены доступа.</p>
+<p class="hint">После включения ваш ключ без кода не принимается. Для скриптов и командной строки создайте токены доступа.</p>
 <div class="actions"><button type="button" class="ghost" data-close-modal>Отмена</button><button class="primary">Включить</button></div></form>`,
     async () => {
       const out = await api('auth/enable', { Code: $('tfaCode').value });
@@ -294,7 +300,7 @@ const securityActions = {
   tfaOff: () =>
     formModal(
       'Отключить вход с кодом?',
-      `<form class="grid"><p>Ключ администратора снова будет действовать без кода. Токены доступа сохранятся.</p>${codeInput('tfaOffCode', 'Код из приложения или резервный код')}<div class="actions"><button type="button" class="ghost" data-close-modal>Отмена</button><button class="danger">Отключить</button></div></form>`,
+      `<form class="grid"><p>Ваш ключ снова будет действовать без кода. Токены доступа сохранятся.</p>${codeInput('tfaOffCode', 'Код из приложения или резервный код')}<div class="actions"><button type="button" class="ghost" data-close-modal>Отмена</button><button class="danger">Отключить</button></div></form>`,
       async () => {
         await api('auth/disable', { Code: $('tfaOffCode').value });
         closeLayer($('modal'));
@@ -318,7 +324,7 @@ const securityActions = {
         const t = await api('auth/token-create', { Name: $('tokName').value.trim() });
         modal(
           'Токен создан',
-          `<p class="hint">Сохраните токен: он показывается один раз. Указывайте его вместо ключа администратора.</p><div class="keyline"><pre id="tokValue" class="secret">${esc(t.Token)}</pre><button type="button" class="ghost icon" data-copy="tokValue" title="Скопировать токен" aria-label="Скопировать токен">${icon('copy', 16)}</button></div>
+          `<p class="hint">Сохраните токен: он показывается один раз. Указывайте его вместо своего ключа.</p><div class="keyline"><pre id="tokValue" class="secret">${esc(t.Token)}</pre><button type="button" class="ghost icon" data-copy="tokValue" title="Скопировать токен" aria-label="Скопировать токен">${icon('copy', 16)}</button></div>
 <h3>Командная строка</h3><pre class="secret">${esc(`CLUSTER_ADMIN_TOKEN=${t.Token} cluster storage ls -server ${location.origin}`)}</pre>
 <div class="actions"><button type="button" class="primary" data-close-modal>Готово</button></div>`,
         );
@@ -446,7 +452,8 @@ function setupWizard(step) {
 
 // maybeWizard opens the wizard once on a Main that was not set up yet.
 function maybeWizard() {
-  if (role !== 'admin' || !data.Settings || data.Settings.SetupDone || sessionStorage.getItem('wizard')) return;
+  // Never over another window, e.g. recovery codes that are shown once.
+  if (!me().Owner || $('modal').open || !data.Settings || data.Settings.SetupDone || sessionStorage.getItem('wizard')) return;
   sessionStorage.setItem('wizard', '1');
   setupWizard(1);
 }

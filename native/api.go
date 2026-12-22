@@ -26,6 +26,7 @@ func (e bad) Error() string { return string(e) }
 
 type request struct {
 	Agent    *AgentSettings `json:",omitempty"`
+	Group    *groupRequest  `json:",omitempty"`
 	Settings *Settings      `json:",omitempty"`
 	Cron     string         `json:",omitempty"`
 	Plan
@@ -153,6 +154,8 @@ func (q *queue) action(a request, now time.Time) (any, error) {
 		return true, nil
 	case "cluster-settings":
 		return q.clusterSettings(a.Settings)
+	case "group":
+		return q.groupAction(a.Group, now)
 	case "configure", "configure-reset", "reload-profiles":
 		if !safeName.MatchString(a.Name) {
 			return nil, bad("Некорректное имя устройства")
@@ -165,23 +168,13 @@ func (q *queue) action(a request, now time.Time) (any, error) {
 		next := AgentSettings{Rev: old.Rev + 1, Updated: now.Unix(), Profiles: old.Profiles, Machine: old.Machine, Labels: old.Labels, Drain: old.Drain, Maintenance: old.Maintenance, MaintenanceUntil: old.MaintenanceUntil}
 		switch a.Action {
 		case "configure":
-			s := a.Agent
-			if s == nil || s.CPU < 0 || s.CPU > 4096 || s.MiB != 0 && (s.MiB < 128 || s.MiB > 1<<30) || s.DiskMiB < 0 || s.DiskMiB > 1<<30 {
-				return nil, bad("Допустимы значения CPU от 1, памяти от 128 МиБ и неотрицательный объём диска")
+			if a.Agent == nil {
+				return nil, bad("Укажите настройки устройства")
 			}
-			for _, v := range []string{s.Code, s.Hosting, s.GPU} {
-				if v != "" && v != "on" && v != "off" {
-					return nil, bad("Переключатели: on, off или пусто")
-				}
+			var err error
+			if next, err = old.configure(*a.Agent, now); err != nil {
+				return nil, err
 			}
-			if len(s.Machine) > 64 || strings.ContainsAny(s.Machine, "<>\"'&\x00\n\r") {
-				return nil, bad("Название компьютера — до 64 символов")
-			}
-			if !validLabels(s.Labels) {
-				return nil, bad("Метки: до 16 меток из букв, цифр, точек, дефисов и подчёркиваний")
-			}
-			next.CPU, next.MiB, next.DiskMiB, next.Code, next.Hosting, next.GPU = s.CPU, s.MiB, s.DiskMiB, s.Code, s.Hosting, s.GPU
-			next.Machine, next.Labels = strings.TrimSpace(s.Machine), s.Labels
 		case "reload-profiles":
 			next = old
 			next.Rev, next.Updated = old.Rev+1, now.Unix()
@@ -352,10 +345,10 @@ func (q *queue) find(id string) (Job, bool) {
 	return Job{}, false
 }
 
-var mimes = map[string]string{"/": "text/html; charset=utf-8", "/app.js": "text/javascript; charset=utf-8", "/style.css": "text/css; charset=utf-8", "/latin.woff2": "font/woff2", "/cyrillic.woff2": "font/woff2", "/art.js": "text/javascript; charset=utf-8", "/favicon.svg": "image/svg+xml", "/theme.js": "text/javascript; charset=utf-8", "/hosting.js": "text/javascript; charset=utf-8", "/users.js": "text/javascript; charset=utf-8", "/storage.js": "text/javascript; charset=utf-8", "/project.js": "text/javascript; charset=utf-8", "/newtask.js": "text/javascript; charset=utf-8", "/settings.js": "text/javascript; charset=utf-8"}
+var mimes = map[string]string{"/": "text/html; charset=utf-8", "/app.js": "text/javascript; charset=utf-8", "/style.css": "text/css; charset=utf-8", "/latin.woff2": "font/woff2", "/cyrillic.woff2": "font/woff2", "/art.js": "text/javascript; charset=utf-8", "/favicon.svg": "image/svg+xml", "/theme.js": "text/javascript; charset=utf-8", "/hosting.js": "text/javascript; charset=utf-8", "/users.js": "text/javascript; charset=utf-8", "/roles.js": "text/javascript; charset=utf-8", "/storage.js": "text/javascript; charset=utf-8", "/project.js": "text/javascript; charset=utf-8", "/newtask.js": "text/javascript; charset=utf-8", "/settings.js": "text/javascript; charset=utf-8"}
 
 func (q *queue) api(admin, worker string) http.Handler {
-	isAdmin := func(r *http.Request) bool { return q.admits(bearer(r), admin) }
+	allows := func(r *http.Request, perm string) bool { return q.permits(r, admin, perm) }
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Hosted services first: their responses must not carry the panel's headers.
 		if id, prefix, ok := q.resolve(r); ok {
@@ -370,6 +363,7 @@ func (q *queue) api(admin, worker string) http.Handler {
 			q.proxy(w, r, id, prefix)
 			return
 		}
+		r = withActor(r)
 		if isS3(r) {
 			q.s3API(w, r)
 			return
@@ -383,7 +377,7 @@ func (q *queue) api(admin, worker string) http.Handler {
 		}
 		if r.URL.Path == "/backup" {
 			w.Header().Set("Cache-Control", "no-store")
-			if r.Method != "GET" || !isAdmin(r) {
+			if r.Method != "GET" || !allows(r, permBackup) {
 				q.refuse(w, r, admin, "Только для администратора")
 				return
 			}
@@ -443,7 +437,7 @@ func (q *queue) api(admin, worker string) http.Handler {
 		w.Header().Set("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
 		path := r.URL.Path
 		if r.Method == "GET" && path == "/metrics" {
-			if !isAdmin(r) {
+			if !allows(r, permDevicesView) {
 				q.refuse(w, r, admin, "Неверный ключ")
 				return
 			}
@@ -459,7 +453,7 @@ func (q *queue) api(admin, worker string) http.Handler {
 		if platform, ok := strings.CutPrefix(path, "/agent/"); ok && r.Method == "GET" {
 			// The admin downloads from the panel; a device fetches its own copy with its key.
 			key, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-			allowed := isAdmin(r)
+			allowed := allows(r, permDevicesConnect)
 			if !allowed && len(key) >= 32 && len(key) <= 256 {
 				h := digest([]byte(key))
 				q.Lock()
@@ -497,11 +491,14 @@ func (q *queue) api(admin, worker string) http.Handler {
 		isWorker := path == "/poll" || path == "/module" || path == "/input" || path == "/config" || path == "/storage/blob"
 		key, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 		// An invited user reaches the task API for own tasks only.
-		var user string
+		// An administrator by role (boss) acts as the owner does.
+		var user, boss string
 		if ok && !isWorker && r.Method == "POST" && len(key) <= 256 && !q.admits(key, admin) {
 			q.Lock()
 			if who := q.who(r, admin); who.tenant != nil {
 				user = who.tenant.ID
+			} else if who.admin {
+				boss = who.actor.ID
 			}
 			q.Unlock()
 			if user != "" && path != "/status" && path != "/events" && path != "/submit" && path != "/action" && path != "/download" {
@@ -509,7 +506,7 @@ func (q *queue) api(admin, worker string) http.Handler {
 				return
 			}
 		}
-		if !ok || r.Method != "POST" || len(key) > 256 || (!isWorker && user == "" && !q.admits(key, admin)) {
+		if !ok || r.Method != "POST" || len(key) > 256 || (!isWorker && user == "" && boss == "" && !q.admits(key, admin)) {
 			if !isWorker {
 				q.refuse(w, r, admin, "Неверный ключ")
 				return
@@ -570,7 +567,9 @@ func (q *queue) api(admin, worker string) http.Handler {
 			a.Owner = ""
 			var e error
 			var who *Tenant
-			if user != "" {
+			if boss != "" && q.boss(boss) == nil {
+				e = errNoPerm // the role was taken away during the upload
+			} else if user != "" {
 				if who = tenant(); who == nil {
 					e = bad("Учётная запись не найдена")
 				} else {
@@ -594,16 +593,13 @@ func (q *queue) api(admin, worker string) http.Handler {
 				if j.Plan != nil {
 					detail += fmt.Sprintf(", частей: %d", j.Plan.Parts)
 				}
-				if user != "" {
-					detail += ", пользователь " + q.tenantName(user)
-				}
 				q.record(r, "submit", j.ID, j.Name, detail)
 			}
 			writeReply(w, out, e)
 			return
 		}
 		if path == "/events" {
-			q.events(w, r, user)
+			q.events(w, r, user+boss)
 			return
 		}
 		if path != "/status" && json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<20)).Decode(input) != nil {
@@ -697,14 +693,22 @@ func (q *queue) api(admin, worker string) http.Handler {
 			}
 		} else {
 			t := tenant()
-			if user != "" && (t == nil || path != "/status" && (t.Suspended || !t.can(accessCompute))) {
+			perms := q.permsOf(t)
+			if boss != "" && q.boss(boss) == nil {
+				q.Unlock()
+				http.Error(w, errNoPerm.Error(), http.StatusForbidden)
+				return
+			}
+			if user != "" && (t == nil || path != "/status" && (t.Suspended || !t.can(accessCompute) && len(perms) == 0)) {
 				q.Unlock()
 				http.Error(w, "Распределённые вычисления недоступны для учётной записи", http.StatusForbidden)
 				return
 			}
 			switch path {
 			case "/status":
-				if t != nil {
+				if boss != "" {
+					out = q.bossStatus(q.boss(boss))
+				} else if t != nil {
 					out = q.tenantStatus(t)
 				} else {
 					out = q.status()
@@ -713,6 +717,21 @@ func (q *queue) api(admin, worker string) http.Handler {
 				switch {
 				case t == nil:
 					out, err = q.action(a, now)
+					if s, ok := out.(map[string]any); ok && boss != "" {
+						delete(s, "Security") // the owner's own
+					}
+				case actionPerm(a) != "":
+					if !perms.may(actionPerm(a)) {
+						err = errNoPerm
+					} else if out, err = q.action(a, now); err == nil && a.Action == "cluster-settings" {
+						delete(out.(map[string]any), "Security")
+					}
+				case perms.may(permTasksManage) && (a.Action == "purge" || !q.owns(t, a.ID)):
+					out, err = q.action(a, now)
+				case perms.may(permTasksView) && a.Action == "detail":
+					out, err = q.action(a, now)
+				case !t.can(accessCompute):
+					err = errNoPerm
 				case a.Action == "purge":
 					out, err = q.purgeOwned(t.ID)
 				case strings.HasPrefix(a.Action, "schedule"):
@@ -735,7 +754,7 @@ func (q *queue) api(admin, worker string) http.Handler {
 				}
 			case "/download":
 				j, ok := q.find(a.ID)
-				if ok && t != nil && (j.Owner != t.ID || j.Parent != "") {
+				if ok && t != nil && !perms.may(permTasksView) && (j.Owner != t.ID || j.Parent != "") {
 					ok = false
 				}
 				if !ok {
@@ -771,8 +790,8 @@ func (q *queue) api(admin, worker string) http.Handler {
 			if a.Action == "priority" {
 				detail = fmt.Sprint(a.Priority)
 			}
-			if user != "" {
-				detail = strings.TrimSpace("пользователь " + q.tenantName(user) + " " + detail)
+			if a.Action == "group" && a.Group != nil {
+				a.Action, target = "group-"+a.Group.Op, strings.Join(a.Group.Names, ", ")
 			}
 			q.record(r, a.Action, target, "", detail)
 		}
@@ -834,6 +853,8 @@ func (q *queue) snapshot(user string) ([]byte, chan struct{}, time.Duration) {
 	var state any
 	if user == "" {
 		state = q.status()
+	} else if t := q.boss(user); t != nil {
+		state = q.bossStatus(t)
 	} else if t := q.tenant(user); t != nil {
 		state = q.tenantStatus(t)
 	}

@@ -54,6 +54,8 @@ function renderProjectPage() {
     if (cur) cur.parentElement.scrollLeft = cur.offsetLeft - 16;
   }
   put($('pHead'), projectHead(p));
+  // Someone else's project with a role that only lets look.
+  box.classList.toggle('readonly', role === 'tenant' && p.Owner !== me().ID && !may('hosting.manage'));
   drawSection(p);
 }
 function drawSection(p, force = false) {

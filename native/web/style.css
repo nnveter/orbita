@@ -565,7 +565,7 @@ main {
 }
 .lane {
   display: grid;
-  grid-template-columns: minmax(140px, 200px) 1fr minmax(150px, 190px);
+  grid-template-columns: minmax(140px, 270px) 1fr minmax(150px, 190px);
   align-items: center;
   gap: 8px 24px;
   padding: 16px 4px;
@@ -2283,15 +2283,9 @@ label.button {
   text-decoration: none;
   font-weight: 600;
 }
-/* Sections by role: the administrator never sees «Лимиты», a user sees
-   only the sections of the account. */
-body:not(.tenant) .rail nav a[href='#account'],
-body.tenant .rail nav a:is([href='#settings'], [href='#home'], [href='#nodes'], [href='#users'], [href='#log']),
-body.tenant:not(.can-compute) .rail nav a[href='#jobs'],
-body.tenant:not(.can-storage) .rail nav a[href='#storage'],
-body.tenant:not(.can-hosting) .rail nav a[href='#hosting'],
-body.tenant #add,
-body.tenant #purge[hidden] {
+/* roles.js hides the sections a person may not open. */
+.rail nav > [hidden],
+#purge[hidden] {
   display: none !important;
 }
 @container (width < 760px) {
@@ -4226,14 +4220,303 @@ input.otp::placeholder {
   grid-template-columns: minmax(0, 1fr) auto;
 }
 
+/* Roles */
+.codeRule {
+  margin-bottom: 28px;
+  padding: 0 18px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+}
+.codeWait {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 20px;
+  margin-bottom: 24px;
+}
+.mySecurity {
+  margin-top: 28px;
+}
+@media (width < 720px) {
+  .setSection .setRow:has(.btnRow) {
+    grid-template-columns: minmax(0, 1fr);
+    & .btnRow {
+      justify-content: flex-start;
+    }
+  }
+}
+.actions .grow {
+  flex: 1;
+}
+.userTabs {
+  display: flex;
+  gap: 4px;
+  margin-bottom: 20px;
+}
+#usersBody h3,
+#accountBody h3 {
+  margin: 28px 0 12px;
+  font-size: 14px;
+}
+@media (width < 860px) {
+  #usersBody .hostrow .ops {
+    grid-column: 1 / -1;
+    justify-content: flex-start;
+    margin-left: -14px;
+  }
+}
+.roleChip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 10px;
+  border: 1px solid hsl(var(--h) 55% 55% / 0.45);
+  border-radius: 999px;
+  background: hsl(var(--h) 70% 50% / 0.1);
+  color: var(--ink);
+  font-size: 12.5px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.roleChip i,
+.roleTemplates i,
+.swatches i {
+  flex: none;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: hsl(var(--h) 65% 55%);
+}
+.roleList {
+  border-top: 1px solid var(--line);
+}
+.roleRow {
+  display: grid;
+  grid-template-columns: 24px minmax(0, 1fr) 90px 272px;
+  align-items: center;
+  gap: 8px 16px;
+  padding: 12px 4px;
+  border-bottom: 1px solid var(--line);
+  & .rank {
+    color: var(--faint);
+    font-weight: 600;
+    text-align: center;
+  }
+  & .who {
+    gap: 5px;
+  }
+  & .people {
+    font-size: 13px;
+  }
+  & .ops {
+    display: flex;
+    justify-content: flex-end;
+    gap: 2px;
+  }
+}
+@media (width < 860px) {
+  .roleRow {
+    grid-template-columns: 24px minmax(0, 1fr) auto;
+    & .ops {
+      grid-column: 2 / -1;
+      justify-content: flex-start;
+      margin-left: -10px;
+    }
+  }
+}
+.roleEmpty {
+  display: grid;
+  gap: 4px;
+  padding: 24px;
+  border: 1px dashed var(--line);
+  border-radius: 12px;
+  text-align: center;
+  & span {
+    color: var(--muted);
+  }
+}
+.roleTemplates {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(240px, 100%), 1fr));
+  gap: 10px;
+  & button {
+    display: grid;
+    gap: 3px;
+    place-content: start;
+    justify-items: start;
+    height: auto;
+    padding: 12px 14px;
+    text-align: left;
+    white-space: normal;
+  }
+  & b {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  & small {
+    color: var(--muted);
+    font-weight: 400;
+  }
+}
+#modal:has(.roleForm) {
+  width: min(680px, calc(100vw - 24px));
+}
+.roleForm {
+  display: grid;
+  gap: 18px;
+}
+.roleTop {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 12px 24px;
+  align-items: end;
+  & > label {
+    display: grid;
+    gap: 6px;
+    font-size: 13px;
+    font-weight: 600;
+  }
+  & fieldset {
+    margin: 0;
+    padding: 0;
+    border: 0;
+  }
+  & legend {
+    padding: 0 0 6px;
+    font-size: 13px;
+    font-weight: 600;
+  }
+}
+@media (width < 560px) {
+  .roleTop {
+    grid-template-columns: 1fr;
+  }
+}
+.swatches {
+  display: flex;
+  gap: 4px;
+  height: 36px;
+  align-items: center;
+  & label {
+    position: relative;
+    display: grid;
+    place-items: center;
+    width: 28px;
+    height: 28px;
+    border-radius: 50%;
+    cursor: pointer;
+    &:has(:checked) {
+      box-shadow: inset 0 0 0 2px var(--ink);
+    }
+    &:has(:focus-visible) {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+    }
+  }
+  & input {
+    position: absolute;
+    opacity: 0 !important;
+  }
+  & i {
+    width: 18px;
+    height: 18px;
+  }
+}
+.permGroup {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 4px 16px;
+  & h4 {
+    margin: 10px 0 2px;
+    color: var(--muted);
+    font-size: 12px;
+  }
+}
+.permRow {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 16px;
+  align-items: center;
+  padding: 10px 0;
+  cursor: pointer;
+  & + .permRow {
+    border-top: 1px solid var(--line);
+  }
+  & > span:first-child {
+    display: grid;
+    gap: 2px;
+  }
+  & b {
+    color: var(--ink);
+    font-size: 14px;
+    font-weight: 600;
+  }
+  & em {
+    margin-left: 8px;
+    color: var(--warn);
+    font-size: 12px;
+    font-style: normal;
+  }
+  & small {
+    color: var(--muted);
+    font-size: 12.5px;
+    line-height: 1.45;
+  }
+  &:has(:disabled) {
+    cursor: default;
+  }
+  /* Comes with another permission: shown as on. */
+  &.implied .switch input:not(:checked) + span {
+    background: color-mix(in srgb, var(--accent) 45%, transparent);
+  }
+  &.implied small::after {
+    content: ' Входит в другое выбранное право.';
+  }
+}
+.roleForm.all .permGroup:not(:has([value='administrator'])) {
+  opacity: 0.5;
+}
+.rolePicks {
+  display: grid;
+  gap: 8px;
+}
+.rolePick {
+  display: flex !important;
+  align-items: center;
+  gap: 10px !important;
+  padding: 9px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  cursor: pointer;
+  &:has(:checked) {
+    border-color: var(--accent);
+  }
+  &:has(:disabled) {
+    opacity: 0.55;
+    cursor: not-allowed;
+  }
+  & small {
+    margin-left: auto;
+    color: var(--muted);
+    font-weight: 400;
+  }
+}
+.foreign :is([data-do], [data-prio], [data-sched], form:has(#schedCron)) {
+  display: none !important;
+}
+.readonly :is(form button, button.primary, button.danger, input, select, textarea) {
+  pointer-events: none;
+  opacity: 0.55;
+}
+
 /* Navigation groups */
 .navGroup {
   padding: 14px 10px 4px;
   font-size: 12px;
   color: var(--faint);
-}
-body.tenant .navGroup {
-  display: none;
 }
 
 /* New task: scenarios, form, and the plan of the run */
@@ -4766,7 +5049,7 @@ label.button.ghost {
 /* Devices */
 .devCards {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(380px, 100%), 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(430px, 100%), 1fr));
   gap: 16px;
   & > .empty {
     grid-column: 1 / -1;
@@ -4806,6 +5089,177 @@ label.button.ghost {
       font-size: 13px;
     }
   }
+}
+.devGroup {
+  grid-column: 1 / -1;
+  display: grid;
+  gap: 14px;
+  /* The frame hangs outside the column, so cards line up with the others. */
+  margin-inline: -17px;
+  padding: 14px 16px 16px;
+  border: 1px solid hsl(var(--h) 45% 55% / 0.4);
+  border-radius: 20px;
+  background: hsl(var(--h) 60% 50% / 0.05);
+  & > header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px 16px;
+    & > div:first-child {
+      min-width: 0;
+    }
+    & h2 {
+      margin: 0;
+      font-size: 16px;
+      font-weight: 650;
+      overflow-wrap: anywhere;
+    }
+    & small {
+      color: var(--muted);
+    }
+  }
+}
+/* The state of a device or a group: colour and words together */
+.statusTag {
+  display: inline-flex;
+  justify-self: start;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--tone) 13%, transparent);
+  color: var(--tone);
+  font-size: 12px;
+  font-weight: 600;
+  &::before {
+    content: '';
+    flex: none;
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: currentColor;
+  }
+  --tone: var(--ok);
+  &.warn {
+    --tone: var(--warn);
+  }
+  &.bad {
+    --tone: var(--bad);
+  }
+  &.busy {
+    --tone: var(--accent);
+  }
+}
+.titleRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  margin-bottom: 3px;
+  & h2 {
+    margin-right: 4px;
+  }
+}
+.groupOps {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  & .check {
+    margin-right: 10px;
+    font-size: 13px;
+  }
+}
+@media (width < 720px) {
+  .devGroup {
+    margin-inline: -16px;
+    border-inline: 0;
+    border-radius: 0;
+  }
+  .groupOps {
+    width: 100%;
+    & button {
+      padding-inline: 8px;
+    }
+    & .check {
+      width: 100%;
+      margin: 0;
+    }
+  }
+}
+/* One line per name keeps the bars of neighbouring cards level. */
+@media (width >= 720px) {
+  .devCard h2 {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+}
+@media (width < 480px) {
+  .devCard footer .check {
+    width: 100%;
+    margin-left: 0;
+  }
+}
+:is(.lanes, .quiet, .hostlist) + p.legend {
+  margin-top: 10px;
+}
+/* One set of columns for all storage devices, whatever buttons a row has. */
+@media (width >= 860px) {
+  .fsmain .hostlist.stores {
+    display: grid;
+    grid-template-columns: minmax(180px, 1fr) minmax(0, 1.2fr) auto;
+    column-gap: 24px;
+    & .hostrow {
+      grid-column: 1 / -1;
+      grid-template-columns: subgrid;
+    }
+  }
+}
+.stores .who b > span {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+@media (width < 480px) {
+  .groupOps {
+    gap: 4px 0;
+    margin-left: -8px;
+    & .check {
+      margin-left: 8px;
+    }
+    & button svg {
+      display: none;
+    }
+  }
+}
+.who .sub small {
+  min-width: 0;
+  white-space: normal;
+}
+.who .sub {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 3px 8px;
+}
+.groupTag {
+  display: inline-block;
+  flex: none;
+  max-width: 140px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: middle;
+  padding: 1px 8px;
+  border: 1px solid hsl(var(--h) 45% 55% / 0.5);
+  border-radius: 999px;
+  background: hsl(var(--h) 60% 50% / 0.14);
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 600;
 }
 .caps {
   display: flex;

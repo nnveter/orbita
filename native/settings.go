@@ -117,7 +117,7 @@ func (q *queue) settingsView() map[string]any {
 		"DomainSetting": q.Settings.Domain, "EnvDomain": q.envDomain, "ChunkMiB": q.Settings.ChunkMiB, "Versions": q.maxVersions(),
 		"ScrubMinutes": q.scrubEvery(), "ScrubCopies": q.scrubCopies(), "SleepMinutes": int(q.sleepAfter().Minutes()), "HistoryDays": q.Settings.HistoryDays,
 		"SharedKey": q.sharedKey, "Onboarded": q.Settings.Onboarded, "Notify": q.Settings.Notify, "AgentUpdates": !q.Settings.NoAgentUpdates,
-		"Raw": q.Settings, "Security": q.securityView(),
+		"Raw": q.Settings, "Security": securityView(q.Security),
 	}
 }
 
@@ -168,6 +168,7 @@ func (q *queue) clusterSettings(s *Settings) (any, error) {
 	if err := validNotify(s.Notify, true); err != nil {
 		return nil, err
 	}
+	s.StaffTwoFactor = q.Settings.StaffTwoFactor // only the owner changes it
 	s.Onboarded = s.Onboarded || q.Settings.Onboarded
 	db := q.database
 	db.Settings = *s

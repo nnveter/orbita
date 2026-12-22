@@ -12,6 +12,7 @@
     <script defer src="/art.js"></script>
     <script defer src="/app.js"></script>
     <script defer src="/users.js"></script>
+    <script defer src="/roles.js"></script>
     <script defer src="/storage.js"></script>
     <script defer src="/settings.js"></script>
     <script defer src="/newtask.js"></script>
@@ -54,7 +55,7 @@
           <small class="navGroup admin">Кластер</small>
           <a href="#nodes"><span data-icon="devices"></span><b>Устройства</b><em id="navNodes"></em></a>
           <a href="#users"><span data-icon="users"></span><b>Пользователи</b><em id="navUsers"></em></a>
-          <a href="#account"><span data-icon="users"></span><b>Лимиты</b></a>
+          <a href="#account"><span data-icon="users"></span><b>Мой доступ</b></a>
           <a href="#log"><span data-icon="journal"></span><b>Журнал</b></a>
           <a href="#settings"><span data-icon="settings"></span><b>Настройки</b></a>
         </nav>
@@ -159,7 +160,7 @@
 
         <section id="view-log" class="view" hidden>
           <div class="tableWrap" role="region" aria-label="Журнал действий" tabindex="0">
-            <table class="audit"><thead><tr><th>Время</th><th>Действие</th><th>Объект</th><th>Адрес</th></tr></thead><tbody id="auditList"></tbody></table>
+            <table class="audit"><thead><tr><th>Время</th><th>Кто</th><th>Действие</th><th>Объект</th><th>Адрес</th></tr></thead><tbody id="auditList"></tbody></table>
           </div>
         </section>
       </main>

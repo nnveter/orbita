@@ -21,6 +21,14 @@ const audits = {
   configure: 'Настройки устройства',
   'configure-reset': 'Сброс настроек устройства',
   'reload-profiles': 'Перечитывание профилей',
+  'group-pause': 'Пауза группы устройств',
+  'group-resume': 'Возобновление группы устройств',
+  'group-share': 'Доступ группы для пользователей',
+  'group-unshare': 'Закрытие группы для пользователей',
+  'group-configure': 'Настройки группы устройств',
+  'group-maintenance': 'Обслуживание хранилища группы',
+  'group-drain': 'Очистка хранилища группы',
+  'group-return': 'Возврат хранилища группы',
   'schedule-pause': 'Пауза расписания',
   'schedule-resume': 'Возобновление расписания',
   'schedule-delete': 'Удаление расписания',
@@ -31,6 +39,12 @@ const audits = {
   'hosting-tenant': 'Изменение пользователя',
   'hosting-delete-tenant': 'Удаление пользователя',
   'hosting-share': 'Доступ устройства для пользователей',
+  'hosting-role-save': 'Изменение роли',
+  'hosting-tenant-2fa-off': 'Отключение входа с кодом у пользователя',
+  'hosting-require-staff-2fa': 'Правило входа с кодом для ролей',
+  'hosting-role-delete': 'Удаление роли',
+  'hosting-role-move': 'Порядок ролей',
+  'hosting-tenant-roles': 'Выдача ролей',
   'hosting-require-disk-crypt': 'Правило шифрования дисков',
   'hosting-settings': 'Настройки хостинга',
   'service-scale': 'Число копий сервиса',
@@ -207,6 +221,7 @@ function show(el, title, html) {
   if (!el.open) el.showModal();
 }
 const sheet = (title, html, state) => {
+  if (state?.type !== 'job') $('sheet').classList.remove('foreign');
   sheetState = state;
   show($('sheet'), title, html);
   markSelected();
@@ -312,6 +327,7 @@ async function connect() {
     delay = Math.min(delay * 2, 10000);
   }
 }
+let rightsKey = '';
 function apply(d) {
   const first = !seen;
   skew = d.Now - Date.now();
@@ -324,13 +340,17 @@ function apply(d) {
     seen = new Set(d.Jobs.map((j) => j.ID));
   }
   setLive(true, 'Данные актуальны');
-  if (role === 'tenant' && d.Account) {
-    const access = JSON.stringify(d.Account.Quota.Access || []);
-    if (access !== sessionStorage.getItem('access')) {
-      sessionStorage.setItem('access', access);
-      syncAccess();
-      return route();
-    }
+  // Rights may change while the panel is open: a role given, taken or edited.
+  const rights = JSON.stringify([d.Me?.Role, d.Me?.Perms, d.Account?.Quota?.Access, d.Me?.Owner]);
+  if (rights !== rightsKey) {
+    rightsKey = rights;
+    if (d.Me) role = d.Me.Role;
+    sessionStorage.setItem('role', role);
+    if (d.Account) sessionStorage.setItem('access', JSON.stringify(d.Account.Quota.Access || []));
+    document.body.classList.toggle('tenant', role === 'tenant');
+    syncAccess();
+    for (const j of d.Jobs) seen.add(j.ID);
+    return route();
   }
   render();
   for (const j of d.Jobs) seen.add(j.ID);
@@ -408,6 +428,7 @@ $('auth').onsubmit = async (e) => {
 };
 function logout() {
   key = '';
+  rightsKey = '';
   codeStep(false);
   seen = null;
   stream?.abort();
@@ -426,11 +447,23 @@ document.querySelectorAll('.host').forEach((n) => (n.textContent = location.host
 
 /* Navigation */
 let settingsDirty = false;
-const titles = { new: 'Новая задача', home: 'Обзор', jobs: 'Задачи', hosting: 'Хостинг', storage: 'Хранилище', nodes: 'Устройства', users: 'Пользователи', log: 'Журнал', account: 'Лимиты', settings: 'Настройки' };
+const titles = { new: 'Новая задача', home: 'Обзор', jobs: 'Задачи', hosting: 'Хостинг', storage: 'Хранилище', nodes: 'Устройства', users: 'Пользователи', log: 'Журнал', account: 'Мой доступ', settings: 'Настройки' };
 // views returns the sections the current role may open.
 const views = () =>
   role === 'tenant'
-    ? [...(can('compute') ? ['jobs', 'new'] : []), ...(can('hosting') ? ['hosting'] : []), ...(can('storage') ? ['storage'] : []), 'account']
+    ? [
+        ['jobs', can('compute') || may('tasks.view')],
+        ['new', can('compute')],
+        ['hosting', can('hosting') || may('hosting.view')],
+        ['storage', can('storage') || may('storage.files') || may('storage.manage')],
+        ['nodes', may('devices.view')],
+        ['users', may('users.view')],
+        ['log', may('audit.view')],
+        ['settings', may('settings.manage')],
+        ['account', true],
+      ]
+        .filter(([, open]) => open)
+        .map(([v]) => v)
     : ['home', 'jobs', 'hosting', 'storage', 'nodes', 'users', 'log', 'settings', 'new'];
 function route() {
   const allowed = views();
@@ -442,7 +475,7 @@ function route() {
   const inner = location.hash.includes('/') && location.hash !== '#hosting/devices';
   $('new').hidden = !(view === 'home' || view === 'jobs') || (role === 'tenant' && !can('compute'));
   $('newProject').hidden = view !== 'hosting' || inner;
-  $('add').hidden = role === 'tenant' || !(view === 'home' || view === 'nodes');
+  $('add').hidden = !may('devices.connect') || !(view === 'home' || view === 'nodes');
   $('add').classList.toggle('primary', view === 'nodes');
   $('titleRow').hidden = view === 'hosting' && inner;
   settingsDirty = false;
@@ -535,6 +568,11 @@ function render() {
     if (view === 'hosting') renderHosting();
     if (view === 'storage') renderStorage();
     if (view === 'account') renderAccount();
+    if (view === 'nodes') renderNodes();
+    if (view === 'users') renderUsers();
+    if (view === 'settings') renderSettings();
+    $('navNodes').textContent = may('devices.view') ? data.Nodes.length || '' : '';
+    $('navUsers').textContent = may('users.view') ? data.Hosting?.Tenants?.length || '' : '';
     markSelected();
     return;
   }
@@ -558,7 +596,6 @@ const rank = (j) => ({ running: 0, pending: 1 })[j.State] ?? 2;
 // ownerName0 names a user by ID, or returns '' when the ID is no user's.
 const ownerName0 = (id) => data.Hosting?.Tenants?.find((t) => t.ID === id)?.Name || '';
 const ownerName = (id) => data.Hosting?.Tenants?.find((t) => t.ID === id)?.Name || 'пользователь';
-// machineText names a device's physical computer and the agents sharing it.
 document.addEventListener('change', async (e) => {
   const c = e.target.closest('[data-diskcrypt]');
   if (!c) return;
@@ -570,6 +607,27 @@ document.addEventListener('change', async (e) => {
     fail(err);
   }
 });
+// machineGroups lists computers with two or more agents online. A group is
+// called by the administrator's name for the computer, else by its number.
+const groupHues = [222, 300, 182, 325, 268, 196];
+function machineGroups() {
+  const by = Map.groupBy(
+    data.Nodes.filter((n) => n.Machine),
+    (n) => n.Machine,
+  );
+  let i = 0;
+  return [...by]
+    .filter(([, nodes]) => nodes.length > 1)
+    .map(([key, nodes]) => ({ key, nodes: nodes.toSorted((a, b) => a.Name.localeCompare(b.Name)) }))
+    .sort((a, b) => a.nodes[0].Name.localeCompare(b.nodes[0].Name))
+    .map((g, at) => ({ ...g, hue: groupHues[at % groupHues.length], name: g.key.startsWith('label:') ? g.key.slice(6) : `Группа ${++i}` }));
+}
+// groupTag marks a device that shares its computer with other agents.
+function groupTag(n, groups = machineGroups()) {
+  const g = groups.find((x) => x.key === n.Machine);
+  return g ? `<span class="groupTag" style="--h:${g.hue}" title="На одном компьютере: ${esc(g.nodes.map((x) => x.Name).join(', '))}">${esc(g.name)}</span>` : '';
+}
+// machineText names a device's physical computer and the agents sharing it.
 function machineText(n) {
   const label = n.Machine?.startsWith('label:') ? n.Machine.slice(6) : '';
   const peers = data.Nodes.filter((x) => x.Name !== n.Name && x.Machine && x.Machine === n.Machine).map((x) => x.Name);
@@ -601,9 +659,12 @@ function track(total, parts, used, unit, ticks) {
   const tick = ticks && total > 1 && total <= 96;
   return `<div class="track${tick ? ' ticks' : ''}${unit === 'mem' ? ' thin' : ''}" style="--n:${total}">${segs}${used != null ? `<span class="use" style="width:${Math.min(100, total ? (used / total) * 100 : 0)}%"></span>` : ''}</div>`;
 }
+const lowerFirst = (s) => s[0].toLowerCase() + s.slice(1);
 const nodeState = (n) => (n.Paused ? 'paused' : n.Running ? 'busy' : 'idle');
 const nodeLabel = (n) =>
   n.Paused ? 'Пауза' : n.Running ? count(n.Tasks?.length || 0, 'задача', 'задачи', 'задач') : 'Свободно';
+// stateText is the state inside a line of text; a pause stands out.
+const stateText = (n) => (n.Paused ? '<span class="warnTag">пауза</span>' + (n.Tasks?.length ? `, завершает ${count(n.Tasks.length, 'задачу', 'задачи', 'задач')}` : '') : nodeLabel(n).toLowerCase());
 // outdated tells an agent built before Main; it lacks newer abilities.
 const outdated = (n) => {
   const build = data.AgentBuilds?.[`${n.OS}-${n.Arch || 'amd64'}`];
@@ -621,10 +682,13 @@ function meters(n) {
 function lanes(ns) {
   if (!ns.length)
     return `<div class="empty"><p>Устройств пока нет.</p><p><button class="link" data-pair>Подключить устройство</button></p></div>`;
+  const groups = machineGroups();
+  const place = (n) => (groups.findIndex((g) => g.key === n.Machine) + 1 || groups.length + 1);
   return ns
+    .toSorted((a, b) => place(a) - place(b))
     .map(
       (n) => `<div class="lane" data-node="${esc(n.Name)}" role="button" tabindex="0" data-focus="lane-${esc(n.Name)}" aria-label="${esc(n.Name)}">
-  <div class="who" title="${esc(n.Name)}"><b><i class="dot ${nodeState(n)}"></i><span>${esc(n.Name)}</span></b><small>${esc(osName(n.OS))}, ${nodeLabel(n).toLowerCase()}</small></div>
+  <div class="who" title="${esc(n.Name)}"><b><i class="dot ${nodeState(n)}"></i><span>${esc(n.Name)}</span></b><div class="sub"><small>${esc(osName(n.OS))}, ${stateText(n)}</small>${groupTag(n, groups)}</div></div>
   ${meters(n)}
   <div class="nums"><b>${nf(n.UsedCPU)} / ${n.Total.CPU} CPU</b><span>${mib(n.UsedMiB)} / ${mib(n.Total.MiB)}</span>${n.GPUMiB ? `<span title="Видеопамять">видео ${mib(n.GPUUsedMiB)} / ${mib(n.GPUMiB)}</span>` : ''}</div>
 </div>`,
@@ -740,7 +804,26 @@ function attentionItems() {
     add('bad', 'На Main заканчивается место', `Свободно ${gib(md.Free)} из ${gib(md.Total)}. Удалите старые задачи и результаты, иначе Main перестанет принимать данные.`, 'data-go="jobs"', 'Задачи');
   for (const n of data.Nodes.filter((n) => n.DiskMiB && n.FreeDiskMiB < Math.max(2048, n.DiskMiB / 20)))
     add('warn', `На ${n.Name} недостаточно места на диске`, `Свободно ${gib(n.FreeDiskMiB)}. Задачи, требующие дискового пространства, на это устройство не направляются.`, `data-agent-settings="${esc(n.Name)}"`, 'Настройки');
-  for (const n of data.Nodes.filter((n) => n.Paused))
+  // A computer whose agents are all in one state takes one line.
+  const groups = machineGroups();
+  const whole = (f) => groups.filter((g) => g.nodes.every(f));
+  const rest = (gs) => data.Nodes.filter((n) => !gs.some((g) => g.nodes.includes(n)));
+  const pausedGroups = whole((n) => n.Paused);
+  for (const g of pausedGroups)
+    add('warn', `${g.name} на паузе`, `Новые задачи не направляются ни одному из ${count(g.nodes.length, 'агента', 'агентов', 'агентов')} этого компьютера.`, `data-gop="resume" data-gkey="${esc(g.key)}"`, 'Возобновить');
+  // Storage moved away for good is a finished job, not a problem.
+  const out = (n) => {
+    const s = storeState(storeOf(n.Name));
+    return s?.kind === 'empty' ? null : s;
+  };
+  const outGroups = whole(out);
+  for (const g of outGroups)
+    for (const s of groupStatuses(g).filter((s) => s.kind && s.kind !== 'empty')) add(s.tone === 'bad' ? 'bad' : s.kind === 'rest' ? 'warn' : 'info', `${g.name}: ${lowerFirst(s.text)}`, s.title + '.', `data-gop="return" data-gkey="${esc(g.key)}"`, 'Вернуть');
+  for (const n of rest(outGroups).filter(out)) {
+    const s = out(n);
+    add(s.tone === 'bad' ? 'bad' : s.kind === 'rest' ? 'warn' : 'info', `${n.Name}: ${lowerFirst(s.text)}`, s.title + '.', 'data-go="nodes"', 'Устройства');
+  }
+  for (const n of rest(pausedGroups).filter((n) => n.Paused))
     add('warn', `${n.Name} на паузе`, 'Новые задачи на это устройство не направляются.', `data-do="resume" data-name="${esc(n.Name)}"`, 'Возобновить');
   for (const n of data.Nodes.filter((x) => outdated(x) && !autoUpdates(x)))
     add('info', `Агент ${n.Name} устарел`, `Агент собран раньше Main и не поддерживает часть возможностей, например хранение данных. Запустите установщик устройства ещё раз.`, `data-node="${esc(n.Name)}"`, 'Подробнее');
@@ -856,7 +939,7 @@ function rows(list, full) {
       const running = j.State === 'running';
       const fresh = seen && !seen.has(j.ID) ? ' fresh' : '';
       return `<tr data-job="${j.ID}" class="${fresh}" tabindex="0" data-focus="job-${j.ID}">
-<td><div class="task"><span class="kind${running ? ' tint' : ''}" ${running ? `style="--h:${hue(j.ID)};color:#fff"` : ''}>${icon(kindIcon(j), 16)}</span><div><b>${esc(jobName(j))}</b><small>${j.Owner && role === 'admin' ? `<span class="ownerTag">${esc(ownerName(j.Owner))}</span> ` : ''}${esc(j.Profile || kinds[j.Kind] || '')}${j.Plan ? ', ' + count(j.Plan.Parts, 'часть', 'части', 'частей') : ''}</small></div></div></td>
+<td><div class="task"><span class="kind${running ? ' tint' : ''}" ${running ? `style="--h:${hue(j.ID)};color:#fff"` : ''}>${icon(kindIcon(j), 16)}</span><div><b>${esc(jobName(j))}</b><small>${j.Owner && j.Owner !== me().ID && may('tasks.view') ? `<span class="ownerTag">${esc(ownerName(j.Owner))}</span> ` : ''}${esc(j.Profile || kinds[j.Kind] || '')}${j.Plan ? ', ' + count(j.Plan.Parts, 'часть', 'части', 'частей') : ''}</small></div></div></td>
 <td>${stateCell(j)}</td>
 <td data-label="Устройство:">${where(j)}</td>
 <td data-label="Ресурсы:">${jobSize(j)}${j.DiskMiB ? ', диск ' + gib(j.DiskMiB) : ''}</td>
@@ -908,33 +991,170 @@ const canDo = (n) =>
     [n.Builders?.length, 'Docker'],
     [n.GPU, 'Видеокарта'],
     [n.Hosting, 'Хостинг'],
-    [n.DiskMiB, 'Хранение'],
+    [n.DiskMiB && !storeState(storeOf(n.Name)), 'Хранение'],
     [n.Profiles?.length, 'Готовые программы'],
   ]
     .filter(([on]) => on)
     .map(([, t]) => `<span class="chipTag">${t}</span>`)
-    .join('');
+    .join('') + [storeState(storeOf(n.Name))].filter(Boolean).map(statusTag).join('');
 function renderNodes() {
-  put(
-    $('nodeList'),
-    data.Nodes.length
-      ? data.Nodes.map(
-          (n) => `<article class="devCard">
-  <header><i class="dot ${nodeState(n)}"></i><div><h2>${esc(n.Name)}</h2><small>${esc(osName(n.OS))}, ${nodeLabel(n).toLowerCase()}${outdated(n) ? (autoUpdates(n) ? ', <span class="muted" title="Когда на нём не будет задач">агент обновится сам</span>' : ` <span class="warnTag" title="${esc(n.NoUpdate || 'Запустите установщик устройства ещё раз')}">обновите агент</span>`) : ''}</small></div>
+  const groups = machineGroups();
+  const card = (n) => `<article class="devCard">
+  <header><i class="dot ${nodeState(n)}"></i><div><h2 title="${esc(n.Name)}">${esc(n.Name)}</h2><small>${esc(osName(n.OS))}, ${stateText(n)}${outdated(n) ? (autoUpdates(n) ? ', <span class="muted" title="Когда на нём не будет задач">агент обновится сам</span>' : ` <span class="warnTag" title="${esc(n.NoUpdate || 'Запустите установщик устройства ещё раз')}">обновите агент</span>`) : ''}</small></div>
   <button class="ghost icon" data-do="${n.Paused ? 'resume' : 'pause'}" data-name="${esc(n.Name)}" data-focus="p-${esc(n.Name)}" title="${n.Paused ? 'Снова выдавать задачи' : 'Пауза: не выдавать новые задачи, текущие доработают'}" aria-label="${n.Paused ? 'Возобновить' : 'Пауза'}">${icon(n.Paused ? 'play' : 'pause', 16)}</button></header>
   ${deviceResources(n)}
   <div class="caps">${canDo(n)}</div>
   <footer><button data-node="${esc(n.Name)}">Подробнее</button><button class="ghost" data-agent-settings="${esc(n.Name)}">${icon('settings', 16)}Настроить</button><label class="check" title="Выполнять задачи и проекты приглашённых пользователей"><input type="checkbox" data-share="${esc(n.Name)}" ${n.Shared ? 'checked' : ''}>Для пользователей</label></footer>
-</article>`,
-        ).join('')
+</article>`;
+  const grouped = groups
+    .map(
+      (g) => `<section class="devGroup" style="--h:${g.hue}" aria-label="${esc(g.name)}">
+<header><div><div class="titleRow"><h2>${esc(g.name)}</h2>${groupStatuses(g).map(statusTag).join('')}</div><small>${groupSummary(g)}</small></div>${groupOps(g)}</header>
+<div class="devCards">${g.nodes.map(card).join('')}</div></section>`,
+    )
+    .join('');
+  const single = data.Nodes.filter((n) => !groups.some((g) => g.key === n.Machine));
+  put(
+    $('nodeList'),
+    data.Nodes.length
+      ? grouped + single.map(card).join('')
       : lanes([]),
   );
+  for (const c of document.querySelectorAll('[data-gshare]')) c.indeterminate = c.dataset.mixed === '1';
   put(
     $('keyList'),
     data.Keys.map((k) => {
       const online = data.Nodes.some((n) => n.Name === k);
       return `<div class="key">${icon('key')}<b>${esc(k)}</b><span>${online ? 'В сети' : 'Не в сети'}</span><button class="ghost danger" data-do="revoke" data-name="${esc(k)}">Отозвать</button></div>`;
     }).join('') || '<p class="empty">Ключей пока нет: они появляются при подключении устройств.</p>',
+  );
+}
+// Managing all agents of one computer together
+// storeState tells what the storage of a device does when it is not simply on.
+const untilText = (t) => {
+  const d = new Date(t * 1000);
+  const today = d.toDateString() === new Date().toDateString();
+  return 'до ' + d.toLocaleString('ru-RU', today ? { hour: '2-digit', minute: '2-digit' } : { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+};
+const storeOf = (name) => (data.Storage?.Devices || []).find((d) => d.Name === name);
+function storeState(d) {
+  if (!d) return null;
+  if (d.Maintenance)
+    return { kind: 'rest', tone: 'warn', text: 'Хранение приостановлено' + (d.MaintenanceUntil ? ' ' + untilText(d.MaintenanceUntil) : ''), title: 'Данные остаются на месте, новые сюда не записываются' };
+  if (!d.Draining) return null;
+  if (d.Blocked) return { kind: 'blocked', tone: 'bad', text: 'Некуда перенести данные', title: 'Подключите другой компьютер или бакет S3. Единственные копии не удаляются' };
+  const left = d.StoredMiB + d.UnknownMiB;
+  if (left || d.Files || d.Unknown) return { kind: 'drain', tone: 'busy', text: 'Данные переносятся' + (left ? ', осталось ' + gib(left) : ''), title: 'Не отключайте устройство, пока перенос не закончится' };
+  return { kind: 'empty', tone: 'ok', text: 'Выведено из хранения', title: 'Данных хранилища здесь не осталось. Если нет задач и сайтов, устройство можно отключать' };
+}
+const statusTag = (s) => `<span class="statusTag ${s.tone}" title="${esc(s.title || '')}">${esc(s.text)}</span>`;
+// groupStatuses sums up the agents: a state all of them share is named as is,
+// otherwise with the number of agents in it.
+function groupStatuses(g) {
+  const total = g.nodes.length,
+    paused = g.nodes.filter((n) => n.Paused).length,
+    tasks = g.nodes.reduce((s, n) => s + (n.Tasks?.length || 0), 0);
+  const list = [];
+  if (tasks) list.push({ tone: 'busy', text: count(tasks, 'задача', 'задачи', 'задач') + ' в работе', title: 'Задачи и сайты на всех агентах группы' });
+  if (paused) list.push({ tone: 'warn', text: paused === total ? 'Пауза' : `На паузе ${paused} из ${total}`, title: 'Новые задачи не выдаются: ' + g.nodes.filter((n) => n.Paused).map((n) => n.Name).join(', ') });
+  if (!list.length) list.push({ tone: 'ok', text: 'Свободно', title: 'Готово принимать задачи' });
+  const stores = groupStores(g);
+  const by = Map.groupBy(stores.map((d) => ({ d, s: storeState(d) })).filter((x) => x.s), (x) => x.s.kind);
+  for (const [kind, xs] of by) {
+    const left = xs.reduce((s, x) => s + x.d.StoredMiB + x.d.UnknownMiB, 0);
+    const same = xs.every((x) => x.s.text === xs[0].s.text);
+    const text = kind === 'drain' ? 'Данные переносятся' + (left ? ', осталось ' + gib(left) : '') : same ? xs[0].s.text : 'Хранение приостановлено';
+    const part = xs.length < stores.length ? ` (${xs.length} из ${stores.length})` : '';
+    list.push({ ...xs[0].s, text: text + part, title: xs[0].s.title + '. Агенты: ' + xs.map((x) => x.d.Name).join(', ') });
+  }
+  return list;
+}
+function groupSummary(g) {
+  const sum = (f) => g.nodes.reduce((s, n) => s + f(n), 0);
+  return `${count(g.nodes.length, 'агент', 'агента', 'агентов')} на одном компьютере, ${nf(sum((n) => n.UsedCPU))} из ${sum((n) => n.Total.CPU)} CPU, ${mib(sum((n) => n.UsedMiB))} из ${mib(sum((n) => n.Total.MiB))}`;
+}
+const groupStores = (g) => (data.Storage?.Devices || []).filter((d) => g.nodes.some((n) => n.Name === d.Name));
+function groupOps(g) {
+  const paused = g.nodes.filter((n) => n.Paused).length,
+    shared = g.nodes.filter((n) => n.Shared).length;
+  const stores = groupStores(g),
+    resting = stores.filter((d) => d.Draining || d.Maintenance).length;
+  const btn = (op, ic, text, title) => `<button class="ghost" data-gop="${op}" data-gkey="${esc(g.key)}" data-focus="g-${op}-${esc(g.key)}" title="${title}">${icon(ic, 16)}${text}</button>`;
+  return `<div class="groupOps"><label class="check" title="Выполнять на всей группе задачи и проекты приглашённых пользователей"><input type="checkbox" data-gshare="${esc(g.key)}" data-focus="gs-${esc(g.key)}" data-mixed="${shared && shared < g.nodes.length ? 1 : 0}" ${shared === g.nodes.length ? 'checked' : ''}>Для пользователей</label>
+${paused ? btn('resume', 'play', 'Возобновить', 'Снова выдавать задачи всем агентам группы') : ''}${paused === g.nodes.length ? '' : btn('pause', 'pause', 'Пауза', 'Не выдавать новые задачи всей группе, текущие доработают')}
+${resting ? btn('return', 'repeat', 'Вернуть хранение', 'Снова хранить данные на этом компьютере') : ''}${resting === stores.length ? '' : btn('store', 'storage', 'Хранение…', 'Приостановить хранение данных на этом компьютере или очистить его')}
+${btn('settings', 'settings', 'Настроить', 'Название, метки и возможности всей группы')}</div>`;
+}
+const groupByKey = (key) => {
+  const g = machineGroups().find((x) => x.key === key);
+  if (!g) throw Error('Состав группы изменился. Повторите действие.');
+  return g;
+};
+const groupAct = (g, Op, props = {}) => act('group', { Group: { Names: g.nodes.map((n) => n.Name), Op, ...props } });
+async function groupClick(op, key) {
+  const g = groupByKey(key);
+  if (op === 'settings') return groupSettings(g);
+  if (op === 'store') return outDialog(g.name, '', g);
+  await groupAct(g, op);
+  toast({ pause: 'Выдача задач группе приостановлена', resume: 'Выдача задач группе возобновлена', return: 'Компьютер снова хранит данные' }[op]);
+}
+document.addEventListener('change', async (e) => {
+  const c = e.target.closest('[data-gshare]');
+  if (!c) return;
+  const on = c.checked;
+  try {
+    await groupAct(groupByKey(c.dataset.gshare), on ? 'share' : 'unshare');
+    toast(on ? 'Группа открыта для пользователей' : 'Группа закрыта для пользователей, их проекты будут перенесены');
+  } catch (err) {
+    c.checked = !on;
+    fail(err);
+  }
+});
+function groupSettings(g) {
+  const names = g.nodes.map((n) => n.Name);
+  const set = g.nodes.map((n) => data.Agents?.[n.Name] || {});
+  const label = g.key.startsWith('label:') ? g.key.slice(6) : '';
+  const common = (set[0].Labels || []).filter((l) => set.every((s) => (s.Labels || []).includes(l)));
+  // A switch with different values stays empty and changes nothing.
+  const row = (id, field, title, hint, can) => {
+    const able = g.nodes.filter(can);
+    const values = new Set(set.filter((_, i) => can(g.nodes[i])).map((s) => s[field] || ''));
+    const cur = values.size === 1 ? [...values][0] : null;
+    const note = !able.length
+      ? '<span class="warnText">Недоступно: не разрешено при запуске агентов</span>'
+      : hint + (able.length < g.nodes.length ? ` Доступно: ${esc(able.map((n) => n.Name).join(', '))}.` : '') + (cur === null ? ' <span class="warnText">Сейчас у агентов по-разному; без выбора так и останется.</span>' : '');
+    return setRow(title, note, triSwitch(id, cur, able.length > 0));
+  };
+  formModal(
+    label ? `Группа «${label}»` : g.name,
+    `<form class="devSet">
+<div class="devHead"><span>${icon('devices', 16)}${esc(names.join(', '))}</span></div>
+<section class="setSection"><header><h2>Группа</h2></header><div class="setRows">
+${setRow('Название', 'Видно на теге у каждого агента. Пустое поле — группа определяется по оборудованию. Агенты не в сети название не получат.', `<input id="gName" maxlength="64" value="${esc(label)}" placeholder="${label ? 'Автоматически' : esc(g.name)}" autocomplete="off">`, 'gName')}
+${setRow('Метки', 'Общие для всех агентов: задачу с такой меткой можно направить на этот компьютер. Собственные метки агентов не меняются.', `<input id="gLabels" value="${esc(common.join(', '))}" placeholder="ssd, fast-net" autocomplete="off">`, 'gLabels')}
+</div></section>
+<section class="setSection"><header><h2>Возможности</h2><p>Процессор, память и диск задаются у каждого агента отдельно.</p></header><div class="setRows">
+${row('gCode', 'Code', 'Собственный код', 'Программы, скрипты и сборки проектов.', (n) => n.CanCode)}
+${row('gHosting', 'Hosting', 'Хостинг', 'Копии сайтов и приложений.', (n) => n.CanHosting)}
+${row('gGPU', 'GPU', 'Видеокарта', 'Задачи с видеокартой.', (n) => !!n.GPUName)}
+</div></section>
+<div class="devActions"><span class="grow"></span><button class="primary">Сохранить для ${count(names.length, 'агента', 'агентов', 'агентов')}</button></div></form>`,
+    async () => {
+      const name = $('gName').value.trim();
+      if (name && name !== label && data.Nodes.some((n) => n.Machine === 'label:' + name && !names.includes(n.Name))) throw Error('Так уже назван другой компьютер. Выберите другое название.');
+      const labels = $('gLabels').value.split(',').map((x) => x.trim()).filter(Boolean);
+      const pick = (id) => $('modal').querySelector(`input[name=${id}]:checked:not(:disabled)`)?.value;
+      await groupAct(g, 'configure', {
+        Machine: name === label ? undefined : name,
+        Code: pick('gCode'),
+        Hosting: pick('gHosting'),
+        GPU: pick('gGPU'),
+        AddLabels: labels.filter((l) => !common.includes(l)),
+        DropLabels: common.filter((l) => !labels.includes(l)),
+      });
+      toast('Настройки отправлены всем агентам группы');
+      closeLayer($('modal'));
+    },
   );
 }
 function markSelected() {
@@ -960,9 +1180,9 @@ async function loadAudit() {
       list
         .map(
           (e) =>
-            `<tr><td class="nowrap">${stamp(e.Time)}</td><td>${esc(audits[e.Action] || e.Action)}</td><td>${auditTarget(e)}${e.Detail ? `<span class="muted"> ${esc(auditDetail(e.Detail))}</span>` : ''}</td><td class="muted">${esc(e.From || '')}</td></tr>`,
+            `<tr><td class="nowrap">${stamp(e.Time)}</td><td>${e.By ? esc(e.By) : ['denied', 'join', 'join-denied'].includes(e.Action) ? '<span class="muted">—</span>' : 'владелец'}</td><td>${esc(audits[e.Action] || e.Action)}</td><td>${auditTarget(e)}${e.Detail ? `<span class="muted"> ${esc(auditDetail(e.Detail))}</span>` : ''}</td><td class="muted">${esc(e.From || '')}</td></tr>`,
         )
-        .join('') || '<tr><td colspan="4" class="empty">Записи отсутствуют.</td></tr>',
+        .join('') || '<tr><td colspan="5" class="empty">Записи отсутствуют.</td></tr>',
     );
   } catch (e) {
     fail(e);
@@ -1030,6 +1250,8 @@ async function openJob(id, keep = false) {
   try {
     const j = await act('detail', { ID: id });
     if (keep && sheetState?.id !== id) return;
+    // Someone else's task with a role that only lets look.
+    $('sheet').classList.toggle('foreign', role === 'tenant' && j.Owner !== me().ID && !may('tasks.manage'));
     const s = summary || j;
     const state = s.State;
     const active = state === 'pending' || state === 'running';
@@ -1153,9 +1375,10 @@ function openNode(name, keep = false) {
 ${deviceResources(n)}
 <dl class="facts" style="margin-top:20px">
 <dt>Свободно для задач</dt><dd>${n.Free.CPU} CPU, ${mib(n.Free.MiB)}</dd>
-<dt>Компьютер</dt><dd>${esc(machineText(n))}</dd>
+<dt>Компьютер</dt><dd>${groupTag(n)} ${esc(machineText(n))}</dd>
 <dt>Шифрование диска</dt><dd>${{ on: 'включено', off: '<span class="warnText">выключено</span>' }[n.DiskCrypt] || 'не определено'}</dd>
 <dt>Диск</dt><dd>${n.DiskMiB ? `для задач ${gib(n.DiskMiB)}, занято ${gib(n.DiskHeld || 0)}, свободно на томе ${gib(n.FreeDiskMiB || 0)}` : 'агент не передаёт сведения; требуется обновление агента'}</dd>
+${storeOf(n.Name) ? `<dt>Хранение</dt><dd>${storeState(storeOf(n.Name)) ? statusTag(storeState(storeOf(n.Name))) : 'включено'}</dd>` : ''}
 <dt>Настройки</dt><dd>${settingsState(n)}</dd>
 <dt>Видеокарта</dt><dd>${n.GPU ? `${esc(n.GPU)}${n.GPUMiB ? `, память ${mib(n.GPUMiB)}, свободно ${mib(Math.max(0, n.GPUMiB - Math.max(n.GPUUsedMiB, n.GPUHeldMiB)))}` : ''}` : n.GPUFound ? `${esc(n.GPUFound)}: задачи её не используют, агент запущен без <code>-gpu</code>` : 'нет'}</dd>
 <dt>Профили</dt><dd>${esc((n.Profiles || []).join(', ')) || 'нет'}</dd>
@@ -1174,6 +1397,15 @@ ${deviceResources(n)}
 }
 
 /* Device settings changed live from the panel */
+// triSwitch is a three-way choice: as launched, on or off; null picks none.
+const triSwitch = (id, cur, can) =>
+  `<span class="tri" role="radiogroup">${[
+    ['', 'Как при запуске'],
+    ['on', 'Вкл.'],
+    ['off', 'Выкл.'],
+  ]
+    .map(([v, t]) => `<label><input type="radio" name="${id}" value="${v}" ${cur === v ? 'checked' : ''} ${can ? '' : 'disabled'}>${t}</label>`)
+    .join('')}</span>`;
 function settingsState(n) {
   const s = data.Agents?.[n.Name];
   if (!s || !s.Rev) return 'как при запуске';
@@ -1186,15 +1418,7 @@ function agentSettings(name) {
   const cap = n.Capacity || n.Total;
   const capDisk = n.CapacityDiskMiB ? Math.floor(n.CapacityDiskMiB / 1024) : 0;
   const gb = (m) => Math.round((m / 1024) * 100) / 100;
-  // tri is a three-way choice: as launched, on or off.
-  const tri = (id, cur, can) =>
-    `<span class="tri" role="radiogroup">${[
-      ['', 'Как при запуске'],
-      ['on', 'Вкл.'],
-      ['off', 'Выкл.'],
-    ]
-      .map(([v, t]) => `<label><input type="radio" name="${id}" value="${v}" ${(cur || '') === v ? 'checked' : ''} ${can ? '' : 'disabled'}>${t}</label>`)
-      .join('')}</span>`;
+  const tri = (id, cur, can) => triSwitch(id, cur || '', can);
   const ability = (id, label, can, cur, ok, why) => setRow(label, can ? ok : `<span class="warnText">Недоступно: ${why}</span>`, tri(id, cur, can));
   const state = settingsState(n);
   modal(
@@ -1602,6 +1826,14 @@ document.addEventListener('click', async (e) => {
     }
     if (d.go) return go(d.go);
     if (d.agentSettings) return agentSettings(d.agentSettings);
+    if (d.gop) {
+      b.disabled = true;
+      try {
+        return await groupClick(d.gop, d.gkey);
+      } finally {
+        b.disabled = false;
+      }
+    }
     if (d.job && b.tagName === 'TR') return await openJob(d.job);
     if (d.node && !d.do) return openNode(d.node);
     if (d.status !== undefined) {

@@ -155,7 +155,9 @@ type Route struct {
 
 // Settings of the cluster made in the panel.
 type Settings struct {
-	PublicURL string `json:",omitempty"`
+	// StaffTwoFactor: roles give rights only to users with two-step login.
+	StaffTwoFactor bool   `json:",omitempty"`
+	PublicURL      string `json:",omitempty"`
 	// Name of the cluster shown in the panel.
 	Name string `json:",omitempty"`
 	// Copies of stored files unless a folder says otherwise; 0 means 2.
@@ -535,6 +537,20 @@ func (q *queue) projectAPI(w http.ResponseWriter, r *http.Request, who role) {
 	if who.tenant != nil {
 		owner = who.tenant.ID
 	}
+	quiet := []string{"detect", "branches", "stats", "requests", "runtime-logs", "logs"}
+	if who.tenant != nil && a.Action != "settings" {
+		// Projects of others need a permission, own ones hosting access.
+		q.Lock()
+		p := q.project(a.ID)
+		foreign := p != nil && p.Owner != owner
+		q.Unlock()
+		if foreign && (who.may(permHostingManage) || who.may(permHostingView) && slices.Contains(quiet, a.Action)) {
+			who, owner = who.elevated(), ""
+		} else if !who.tenant.can(accessHosting) {
+			writeReply(w, nil, errNoPerm)
+			return
+		}
+	}
 	var out any
 	var err error
 	switch a.Action {
@@ -543,8 +559,8 @@ func (q *queue) projectAPI(w http.ResponseWriter, r *http.Request, who role) {
 	case "create":
 		out, err = q.createProject(r, who, owner, a)
 	case "settings":
-		if !who.admin {
-			err = bad("Только для администратора")
+		if !who.may(permSettings) {
+			err = errNoPerm
 			break
 		}
 		u, e := url.Parse(strings.TrimRight(a.PublicURL, "/"))
@@ -561,7 +577,6 @@ func (q *queue) projectAPI(w http.ResponseWriter, r *http.Request, who role) {
 	default:
 		out, err = q.changeProject(r, who, owner, a)
 	}
-	quiet := []string{"detect", "branches", "stats", "requests", "runtime-logs", "logs"}
 	if err == nil && !slices.Contains(quiet, a.Action) {
 		q.record(r, "project-"+a.Action, a.ID, a.Name+a.Domain, a.Deployment)
 	}

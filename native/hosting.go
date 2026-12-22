@@ -149,6 +149,10 @@ type Tenant struct {
 	Suspended bool
 	Created   int64
 	Invite    string `json:",omitempty"`
+	// Roles are IDs of the user's roles.
+	Roles []string `json:",omitempty"`
+	// Security: the user's own second factor and access tokens.
+	Security AdminSecurity `json:",omitzero"`
 }
 
 type Invite struct {
@@ -156,6 +160,7 @@ type Invite struct {
 	Quota
 	Expires, Created int64
 	Uses, MaxUses    int
+	Roles            []string `json:",omitempty"`
 }
 
 type replica struct {
@@ -1165,11 +1170,6 @@ func keepNewest(pool chan net.Conn, conn net.Conn) {
 
 // Tenants, invites and service management.
 
-type role struct {
-	admin  bool
-	tenant *Tenant
-}
-
 func (q *queue) who(r *http.Request, admin string) role {
 	key, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 	if !ok || len(key) > 256 || key == "" {
@@ -1178,13 +1178,20 @@ func (q *queue) who(r *http.Request, admin string) role {
 	if q.admits(key, admin) {
 		return role{admin: true}
 	}
-	h := digest([]byte(key))
-	for i := range q.Tenants {
-		if subtle.ConstantTimeCompare([]byte(q.Tenants[i].Key), []byte(h)) == 1 {
-			return role{tenant: &q.Tenants[i]}
-		}
+	t, how := q.userBy(key, admin, time.Now())
+	if t == nil {
+		return role{}
 	}
-	return role{}
+	setActor(r, t.Name)
+	if how == byBareKey {
+		markCode(r, true)
+		return role{}
+	}
+	who := role{tenant: t, actor: t, perms: q.permsOf(t)}
+	if who.perms[permAdmin] {
+		who.admin, who.tenant = true, nil
+	}
+	return who
 }
 
 type serviceRequest struct {
@@ -1330,6 +1337,10 @@ type hostingAdmin struct {
 	Days, MaxUses int
 	Suspended     bool
 	Shared        bool
+	// Roles of the user or invite; Role and Index for changes of a role.
+	Roles []string
+	Role  *Role
+	Index int
 }
 
 func (q *queue) hostingAdmin(a hostingAdmin, now time.Time) (any, error) {
@@ -1341,7 +1352,7 @@ func (q *queue) hostingAdmin(a hostingAdmin, now time.Time) (any, error) {
 		}
 		code := rand.Text() + rand.Text()
 		inv := Invite{ID: rand.Text(), Hash: digest([]byte(code)), Note: clip(a.Note, 200), Quota: a.Quota,
-			Created: now.Unix(), Expires: now.Add(time.Duration(a.Days) * 24 * time.Hour).Unix(), MaxUses: a.MaxUses}
+			Created: now.Unix(), Expires: now.Add(time.Duration(a.Days) * 24 * time.Hour).Unix(), MaxUses: a.MaxUses, Roles: a.Roles}
 		db.Invites = append(slices.Clone(q.Invites), inv)
 		return map[string]string{"Code": code, "ID": inv.ID}, q.save(db)
 	case "revoke-invite":
@@ -1453,6 +1464,9 @@ func validQuota(u Quota) bool {
 	if len(u.Access) == 0 || len(u.Access) > 3 {
 		return false
 	}
+	if len(u.Access) == 1 && u.Access[0] == accessNone {
+		u.Access = nil // only what the roles allow
+	}
 	for i, a := range u.Access {
 		if a != accessHosting && a != accessCompute && a != accessStorage || slices.Contains(u.Access[:i], a) {
 			return false
@@ -1480,7 +1494,7 @@ func (q *queue) join(code, name string, now time.Time) (any, error) {
 	}
 	db.Invites[i].Uses++
 	key := rand.Text() + rand.Text()
-	t := Tenant{ID: rand.Text(), Name: name, Key: digest([]byte(key)), Quota: db.Invites[i].Quota, Created: now.Unix(), Invite: db.Invites[i].ID}
+	t := Tenant{ID: rand.Text(), Name: name, Key: digest([]byte(key)), Quota: db.Invites[i].Quota, Created: now.Unix(), Invite: db.Invites[i].ID, Roles: slices.Clone(db.Invites[i].Roles)}
 	db.Tenants = append(slices.Clone(q.Tenants), t)
 	return map[string]string{"Token": key, "Name": name}, q.save(db)
 }
@@ -1518,12 +1532,15 @@ type tenantView struct {
 	Usage     accountUsage
 	Suspended bool
 	Created   int64
+	Roles     []string `json:",omitempty"`
+	TwoFactor bool     `json:",omitempty"`
 }
 type inviteView struct {
 	ID, Note         string
 	Quota            Quota
 	Expires, Created int64
 	Uses, MaxUses    int
+	Roles            []string `json:",omitempty"`
 }
 type hostingView struct {
 	Domain   string
@@ -1678,10 +1695,10 @@ func (q *queue) hostingView(t *Tenant) hostingView {
 	for _, tn := range q.Tenants {
 		u := q.account(&tn, compute, time.Now())
 		u.BuildMinutes = q.buildMinutes(tn.ID, time.Now())
-		v.Tenants = append(v.Tenants, tenantView{ID: tn.ID, Name: tn.Name, Quota: tn.Quota, Usage: u, Suspended: tn.Suspended, Created: tn.Created})
+		v.Tenants = append(v.Tenants, tenantView{ID: tn.ID, Name: tn.Name, Quota: tn.Quota, Usage: u, Suspended: tn.Suspended, Created: tn.Created, Roles: tn.Roles, TwoFactor: tn.Security.TOTP != ""})
 	}
 	for _, inv := range q.Invites {
-		v.Invites = append(v.Invites, inviteView{ID: inv.ID, Note: inv.Note, Quota: inv.Quota, Expires: inv.Expires, Created: inv.Created, Uses: inv.Uses, MaxUses: inv.MaxUses})
+		v.Invites = append(v.Invites, inviteView{ID: inv.ID, Note: inv.Note, Quota: inv.Quota, Expires: inv.Expires, Created: inv.Created, Uses: inv.Uses, MaxUses: inv.MaxUses, Roles: inv.Roles})
 	}
 	return v
 }
@@ -1747,7 +1764,7 @@ func (q *queue) hostingAPI(w http.ResponseWriter, r *http.Request, admin, worker
 		q.refuse(w, r, admin, "Неверный ключ")
 		return
 	}
-	if who.tenant != nil && path != "whoami" && !who.tenant.can(accessHosting) {
+	if who.tenant != nil && path != "whoami" && path != "admin" && !who.tenant.can(accessHosting) && !who.may(permHostingView) {
 		q.Unlock()
 		http.Error(w, "Хостинг не входит в доступ учётной записи", http.StatusForbidden)
 		return
@@ -1763,9 +1780,9 @@ func (q *queue) hostingAPI(w http.ResponseWriter, r *http.Request, admin, worker
 	switch path {
 	case "whoami":
 		if who.admin {
-			out = map[string]string{"Role": "admin"}
+			out = q.me(who.actor)
 		} else {
-			out = map[string]any{"Role": "tenant", "Name": who.tenant.Name, "Suspended": who.tenant.Suspended, "Access": who.tenant.Access}
+			out = map[string]any{"Role": "tenant", "Name": who.tenant.Name, "Suspended": who.tenant.Suspended, "Access": who.tenant.Access, "Perms": who.perms.list()}
 		}
 	case "replicalog":
 		// Live output of one copy, for its owner or the administrator.
@@ -1779,7 +1796,7 @@ func (q *queue) hostingAPI(w http.ResponseWriter, r *http.Request, admin, worker
 		if rep != nil {
 			s = q.service(rep.Service)
 		}
-		if s == nil || !who.admin && s.Owner != who.tenant.ID {
+		if s == nil || !who.may(permHostingView) && s.Owner != who.tenant.ID {
 			err = bad("Копия не найдена; возможно, она уже перенесена на другое устройство")
 			break
 		}
@@ -1801,6 +1818,14 @@ func (q *queue) hostingAPI(w http.ResponseWriter, r *http.Request, admin, worker
 			err = bad("Некорректный запрос")
 			break
 		}
+		if who.tenant != nil {
+			if s := q.service(a.ID); s != nil && s.Owner != who.tenant.ID && who.may(permHostingManage) {
+				who = who.elevated()
+			} else if !who.tenant.can(accessHosting) {
+				err = errNoPerm
+				break
+			}
+		}
 		out, err = q.changeService(who, a, now)
 		if err == nil {
 			name := a.Name
@@ -1810,16 +1835,22 @@ func (q *queue) hostingAPI(w http.ResponseWriter, r *http.Request, admin, worker
 			defer q.record(r, "service-"+a.Action, a.ID, name, fmt.Sprintf("реплик %d", a.Replicas))
 		}
 	case "admin":
-		if !who.admin {
-			err = bad("Только для администратора")
-			break
-		}
 		var a hostingAdmin
 		if err = json.NewDecoder(body).Decode(&a); err != nil {
 			err = bad("Некорректный запрос")
 			break
 		}
-		out, err = q.hostingAdmin(a, now)
+		if who.actor != nil {
+			// The record may be replaced while it is being changed.
+			c := *who.actor
+			who.actor = &c
+		}
+		if a.Action == "role-delete" || a.Action == "role-move" || a.Action == "tenant-roles" || a.Action == "tenant-2fa-off" {
+			a.Name = q.nameOf(a.ID)
+		} else if a.Role != nil {
+			a.Name = a.Role.Name
+		}
+		out, err = q.adminRequest(who, a, now)
 		if err == nil {
 			defer q.record(r, "hosting-"+a.Action, a.ID, a.Name, a.Note)
 		}
@@ -1966,4 +1997,14 @@ func hostingDomain() string {
 		log.Fatal("ORBITA_HOSTING_DOMAIN must be a domain name such as apps.example.com")
 	}
 	return d
+}
+
+// nameOf names a role or a user for the audit log. Called with q locked.
+func (q *queue) nameOf(id string) string {
+	for _, r := range q.Roles {
+		if r.ID == id {
+			return r.Name
+		}
+	}
+	return q.tenantName0(id)
 }
