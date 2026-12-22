@@ -75,7 +75,7 @@ func runBuild(ctx context.Context, m *cachedModule, j Job, out io.Writer, base, 
 	cmd.Dir, cmd.Env, cmd.Stdout, cmd.Stderr = dir, env, log, log
 	cmd.WaitDelay = 5 * time.Second
 	start := time.Now()
-	if err := cmd.Run(); err != nil {
+	if err := runLow(cmd); err != nil {
 		return fmt.Errorf("команда сборки завершилась с ошибкой: %w", err)
 	}
 	fmt.Fprintf(log, "\nСборка заняла %s\n", time.Since(start).Round(time.Second))

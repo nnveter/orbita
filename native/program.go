@@ -13,7 +13,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -218,8 +221,12 @@ func extractFiles(files []*zip.File, dir string, strip bool) error {
 }
 
 // runProgram starts uploaded code with stdin and the task budget in the env.
-func runProgram(ctx context.Context, m *cachedModule, j Job, stdin io.Reader, out io.Writer, outDir string) error {
+func runProgram(ctx context.Context, m *cachedModule, j Job, stdin io.Reader, out io.Writer, outDir, files string) error {
 	dir, err := unpack(m, j.File)
+	if err != nil {
+		return err
+	}
+	packages, err := preparePackages(ctx, j.Packages, dir, out)
 	if err != nil {
 		return err
 	}
@@ -229,6 +236,12 @@ func runProgram(ctx context.Context, m *cachedModule, j Job, stdin io.Reader, ou
 	}
 	if len(args) == 0 {
 		args = defaultCommand(j.File)
+	}
+	if args[0] == "python" || args[0] == "python3" {
+		args[0] = python() // the name differs between systems
+	}
+	if stdin, err = fillInput(args, stdin); err != nil {
+		return err
 	}
 	// A relative program name refers to the project first, then to PATH.
 	if local := filepath.Join(dir, args[0]); !filepath.IsAbs(args[0]) {
@@ -243,6 +256,15 @@ func runProgram(ctx context.Context, m *cachedModule, j Job, stdin io.Reader, ou
 	defer os.RemoveAll(tmp)
 	cmd := exec.CommandContext(ctx, args[0], args[1:]...)
 	cmd.Dir = dir
+	if files != "" && !strings.EqualFold(filepath.Ext(j.File), ".zip") {
+		// A lone script finds its files right where it runs.
+		cmd.Dir = files
+		for i := range cmd.Args {
+			if i > 0 && cmd.Args[i] == j.File {
+				cmd.Args[i] = filepath.Join(dir, j.File)
+			}
+		}
+	}
 	cmd.Stdin = stdin
 	cmd.Stdout = out
 	cmd.Stderr = out
@@ -253,7 +275,58 @@ func runProgram(ctx context.Context, m *cachedModule, j Job, stdin io.Reader, ou
 	}
 	cmd.Env = append(baseEnv(j), "CUDA_VISIBLE_DEVICES="+visible, "CLUSTER_TMP="+tmp, "TMP="+tmp, "TEMP="+tmp, "TMPDIR="+tmp,
 		"CLUSTER_PART="+fmt.Sprint(j.Index), "CLUSTER_TASK="+j.ID, "HOME="+tmp, "CLUSTER_OUTPUT="+outDir)
-	return cmd.Run()
+	cmd.Env = append(append(cmd.Env, gpuEnv(j)...), fileEnv(j, files)...)
+	if packages != "" {
+		cmd.Env = append(cmd.Env, "PYTHONPATH="+packages, "PATH="+filepath.Join(packages, "bin")+string(os.PathListSeparator)+os.Getenv("PATH"))
+	}
+	return runLow(cmd)
+}
+
+// inputMark in a command stands for the run's input, so programs that take
+// parameters as arguments need no wrapper. {1}, {2}… are its columns: the
+// input "0.1; 32" gives {1} = 0.1 and {2} = 32.
+const inputMark = "{input}"
+
+var columnMark = regexp.MustCompile(`\{([1-9][0-9]?)\}`)
+
+func fillInput(args []string, stdin io.Reader) (io.Reader, error) {
+	if !slices.ContainsFunc(args, func(a string) bool { return strings.Contains(a, inputMark) || columnMark.MatchString(a) }) {
+		return stdin, nil
+	}
+	b, err := io.ReadAll(io.LimitReader(stdin, 8<<10+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(b) > 8<<10 {
+		return nil, errors.New("{input} в команде: входные данные больше 8 КиБ, читайте их из stdin")
+	}
+	text := strings.TrimSpace(string(b))
+	columns := inputColumns(text)
+	for i := range args {
+		args[i] = columnMark.ReplaceAllStringFunc(args[i], func(m string) string {
+			n, _ := strconv.Atoi(m[1 : len(m)-1])
+			if n > len(columns) {
+				return m // not a column: perhaps meant literally
+			}
+			return columns[n-1]
+		})
+		args[i] = strings.ReplaceAll(args[i], inputMark, text)
+	}
+	return bytes.NewReader(b), nil
+}
+
+// inputColumns splits a line at tabs, else semicolons, commas or spaces.
+func inputColumns(text string) []string {
+	for _, sep := range []string{"\t", ";", ","} {
+		if strings.Contains(text, sep) {
+			out := strings.Split(text, sep)
+			for i := range out {
+				out[i] = strings.TrimSpace(out[i])
+			}
+			return out
+		}
+	}
+	return strings.Fields(text)
 }
 
 func baseEnv(j Job) []string {
@@ -264,7 +337,9 @@ func baseEnv(j Job) []string {
 		env = append(env, k+"="+v)
 	}
 	if runtime.GOOS == "windows" {
-		for _, k := range []string{"SystemRoot", "SystemDrive", "PATHEXT", "COMSPEC", "USERPROFILE", "LOCALAPPDATA", "APPDATA", "NUMBER_OF_PROCESSORS"} {
+		for _, k := range []string{"SystemRoot", "SystemDrive", "PATHEXT", "COMSPEC", "USERPROFILE", "LOCALAPPDATA", "APPDATA", "NUMBER_OF_PROCESSORS",
+			// Drivers and libraries look here: without ProgramFiles, NVIDIA's do not start.
+			"ProgramFiles", "ProgramFiles(x86)", "ProgramW6432", "ProgramData", "PROCESSOR_ARCHITECTURE"} {
 			if v := os.Getenv(k); v != "" {
 				env = append(env, k+"="+v)
 			}
@@ -335,17 +410,20 @@ func saveStream(file string, r io.Reader) (string, string, int64, error) {
 	return f.Name(), hex.EncodeToString(h.Sum(nil)), n, nil
 }
 
+// agentFiles names the agent of each platform in the bundle.
+var agentFiles = map[string]string{"windows-amd64": "cluster.exe", "linux-amd64": "cluster", "linux-arm64": "cluster-linux-arm64",
+	"darwin-arm64": "cluster-darwin-arm64", "darwin-amd64": "cluster-darwin-amd64", "android-arm64": "cluster-android-arm64"}
+
 // agentBinary finds the agent executable Main offers for download.
 func agentBinary(platform string) string {
 	exe, _ := os.Executable()
-	want := map[string]string{"windows-amd64": "windows", "linux-amd64": "linux"}[platform]
-	if want == "" {
+	name := agentFiles[platform]
+	if name == "" {
 		return ""
 	}
-	if want == runtime.GOOS && runtime.GOARCH == "amd64" && exe != "" {
+	if platform == runtime.GOOS+"-"+runtime.GOARCH && exe != "" {
 		return exe
 	}
-	name := map[string]string{"windows": "cluster.exe", "linux": "cluster"}[want]
 	dirs := []string{os.Getenv("ORBITA_AGENT_DIR"), "/opt/orbita", "bin"}
 	if exe != "" {
 		dirs = append(dirs, filepath.Dir(exe), filepath.Join(filepath.Dir(exe), "bin"))
@@ -374,7 +452,7 @@ func serveAgent(w http.ResponseWriter, platform string) {
 		return
 	}
 	defer f.Close()
-	name := map[string]string{"windows-amd64": "cluster.exe", "linux-amd64": "cluster"}[platform]
+	name := agentFiles[platform]
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("Content-Disposition", `attachment; filename="`+name+`"`)
 	http.ServeContent(w, &http.Request{Method: "GET", Header: http.Header{}}, name, time.Time{}, f)

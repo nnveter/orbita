@@ -1,21 +1,22 @@
 /* Users and their limits.
    The administrator manages invited users on the «Пользователи» tab; a user
-   sees own limits and usage on the «Лимиты» tab. Limits cover hosting and
-   computation; CPU, memory and disk form one pool shared by project copies
+   sees own limits and usage on the «Лимиты» tab. Limits cover hosting,
+   computation and storage; CPU, memory and disk form one pool shared by project copies
    and running tasks. */
 
 const unlimited = -1;
 const lim = (v, f = (x) => x) => (v === unlimited ? '∞' : f(v));
-const accessNames = { hosting: 'Хостинг', compute: 'Вычисления' };
-const accessOf = () => (role === 'tenant' ? data.Account?.Quota?.Access || JSON.parse(sessionStorage.getItem('access') || '[]') : ['hosting', 'compute']);
+const accessNames = { hosting: 'Хостинг', compute: 'Вычисления', storage: 'Хранилище' };
+const accessOf = () => (role === 'tenant' ? data.Account?.Quota?.Access || JSON.parse(sessionStorage.getItem('access') || '[]') : ['hosting', 'compute', 'storage']);
 const can = (section) => accessOf().includes(section);
 
 /* Limit form */
 const presets = {
   site: { Access: ['hosting'], CPU: 1, MiB: 512, DiskMiB: 2048, Services: 2, Replicas: 4, Domains: 2, BuildMinutes: 60, Tasks: 0, CPUHours: 0, StorageMiB: 0, Programs: false, GPU: false },
-  compute: { Access: ['compute'], CPU: 8, MiB: 16384, DiskMiB: 20480, Services: 0, Replicas: 0, Domains: 0, BuildMinutes: 0, Tasks: 20, CPUHours: 48, StorageMiB: 102400, Programs: true, GPU: false },
-  both: { Access: ['hosting', 'compute'], CPU: 8, MiB: 16384, DiskMiB: 20480, Services: 3, Replicas: 6, Domains: 3, BuildMinutes: 120, Tasks: 20, CPUHours: 48, StorageMiB: 102400, Programs: true, GPU: false },
-  free: { Access: ['hosting', 'compute'], CPU: -1, MiB: -1, DiskMiB: -1, Services: -1, Replicas: -1, Domains: -1, BuildMinutes: -1, Tasks: -1, CPUHours: -1, StorageMiB: -1, Programs: true, GPU: true },
+  storage: { Access: ['storage'], CPU: 0, MiB: 0, DiskMiB: 0, Services: 0, Replicas: 0, Domains: 0, BuildMinutes: 0, Tasks: 0, CPUHours: 0, StorageMiB: 102400, Programs: false, GPU: false },
+  compute: { Access: ['compute', 'storage'], CPU: 8, MiB: 16384, DiskMiB: 20480, Services: 0, Replicas: 0, Domains: 0, BuildMinutes: 0, Tasks: 20, CPUHours: 48, StorageMiB: 102400, Programs: true, GPU: false },
+  both: { Access: ['hosting', 'compute', 'storage'], CPU: 8, MiB: 16384, DiskMiB: 20480, Services: 3, Replicas: 6, Domains: 3, BuildMinutes: 120, Tasks: 20, CPUHours: 48, StorageMiB: 102400, Programs: true, GPU: false },
+  free: { Access: ['hosting', 'compute', 'storage'], CPU: -1, MiB: -1, DiskMiB: -1, Services: -1, Replicas: -1, Domains: -1, BuildMinutes: -1, Tasks: -1, CPUHours: -1, StorageMiB: -1, Programs: true, GPU: true },
 };
 // quotaField is a number with its unit and a toggle that lifts the limit;
 // used, when known, shows the current consumption under the field.
@@ -33,19 +34,20 @@ function quotaForm(q, u) {
   const acc = (v, ic, t, d) =>
     `<label class="accessCard"><input type="checkbox" name="access" value="${v}" ${q.Access?.includes(v) ? 'checked' : ''}><span class="ic">${icon(ic, 18)}</span><span><b>${t}</b><small>${d}</small></span></label>`;
   return `<div class="quotaForm">
-<div class="presetBar" role="group" aria-label="Шаблон лимитов"><span>Шаблон</span><button type="button" data-preset="site">Сайты</button><button type="button" data-preset="compute">Вычисления</button><button type="button" data-preset="both">Сайты и вычисления</button><button type="button" data-preset="free">Без ограничений</button></div>
-<div class="cols">${acc('hosting', 'globe', 'Хостинг', 'Сайты, API и приложения')}${acc('compute', 'tasks', 'Вычисления', 'Задачи и хранилище')}</div>
-<section class="qgroup"><h4>Общий пул</h4><div class="qgrid">${quotaField('qCPU', 'Процессор', q.CPU, { unit: 'CPU', used: now(u?.PoolCPU) })}${quotaField('qMiB', 'Память', q.MiB, { step: 0.25, scale: 1024, unit: 'ГиБ', used: now(u?.PoolMiB, mib) })}${quotaField('qDisk', 'Диск', q.DiskMiB, { step: 0.5, scale: 1024, unit: 'ГиБ', used: now(u?.PoolDiskMiB, gib) })}</div>
+<div class="presetBar" role="group" aria-label="Шаблон лимитов"><span>Шаблон</span><button type="button" data-preset="site">Сайты</button><button type="button" data-preset="compute">Вычисления</button><button type="button" data-preset="storage">Только файлы</button><button type="button" data-preset="both">Всё понемногу</button><button type="button" data-preset="free">Без ограничений</button></div>
+<div class="cols">${acc('hosting', 'globe', 'Хостинг', 'Сайты, API и приложения')}${acc('compute', 'tasks', 'Вычисления', 'Запуск задач')}${acc('storage', 'storage', 'Хранилище', 'Свои файлы, диск и S3')}</div>
+<section class="qgroup" data-for="hosting compute"><h4>Процессор, память и диск</h4><div class="qgrid">${quotaField('qCPU', 'Процессор', q.CPU, { unit: 'CPU', used: now(u?.PoolCPU) })}${quotaField('qMiB', 'Память', q.MiB, { step: 0.25, scale: 1024, unit: 'ГиБ', used: now(u?.PoolMiB, mib) })}${quotaField('qDisk', 'Диск', q.DiskMiB, { step: 0.5, scale: 1024, unit: 'ГиБ', used: now(u?.PoolDiskMiB, gib) })}</div>
 <p class="hint">Общий для копий проектов и выполняющихся задач.</p></section>
 <section class="qgroup" data-for="hosting"><h4>Хостинг</h4><div class="qgrid">${quotaField('qServices', 'Проекты', q.Services, { used: now(u?.Services) })}${quotaField('qReplicas', 'Копии', q.Replicas, { used: now(u?.Replicas) })}${quotaField('qDomains', 'Домены', q.Domains, { used: now(u?.Domains) })}${quotaField('qBuild', 'Сборка в сутки', q.BuildMinutes, { unit: 'мин', used: now(u?.BuildMinutes) })}</div></section>
-<section class="qgroup" data-for="compute"><h4>Вычисления</h4><div class="qgrid">${quotaField('qTasks', 'Задачи', q.Tasks, { used: now(u?.Tasks) })}${quotaField('qHours', 'Процессорное время', q.CPUHours, { unit: 'ч/сут', used: now(u?.ComputeHours, (x) => nf(x)) })}${quotaField('qStore', 'Хранилище', q.StorageMiB ?? 0, { scale: 1024, unit: 'ГиБ', used: now(u?.StorageMiB, gib) })}</div>
+<section class="qgroup" data-for="compute"><h4>Вычисления</h4><div class="qgrid">${quotaField('qTasks', 'Задачи', q.Tasks, { used: now(u?.Tasks) })}${quotaField('qHours', 'Процессорное время', q.CPUHours, { unit: 'ч/сут', used: now(u?.ComputeHours, (x) => nf(x)) })}</div>
 <div class="qswitches"><label class="check"><input type="checkbox" id="qPrograms" ${q.Programs ? 'checked' : ''}>Собственные программы и WebAssembly</label><label class="check"><input type="checkbox" id="qGPU" ${q.GPU ? 'checked' : ''}>Видеокарта</label></div></section>
+<section class="qgroup" data-for="storage"><h4>Хранилище</h4><div class="qgrid">${quotaField('qStore', 'Место для файлов', q.StorageMiB || 102400, { scale: 1024, unit: 'ГиБ', used: now(u?.StorageMiB, gib) })}</div><p class="hint">Считается размер файлов без резервных копий. Прежние версии и корзина тоже занимают место.</p></section>
 <p class="hint">∞ — без ограничения, 0 — запрещено. Задачи пользователей выполняются только на устройствах с отметкой «Для пользователей».</p>
 </div>`;
 }
 function syncQuotaForm() {
   const on = [...document.querySelectorAll('input[name=access]:checked')].map((x) => x.value);
-  document.querySelectorAll('.qgroup[data-for]').forEach((g) => (g.hidden = !on.includes(g.dataset.for)));
+  document.querySelectorAll('.qgroup[data-for]').forEach((g) => (g.hidden = !g.dataset.for.split(' ').some((x) => on.includes(x))));
   // The preset matching the form is marked.
   const cur = JSON.stringify(readQuotaLoose());
   document.querySelectorAll('[data-preset]').forEach((b) => b.setAttribute('aria-pressed', JSON.stringify(presetLoose(presets[b.dataset.preset])) === cur));
@@ -83,7 +85,7 @@ function readQuotaLoose() {
 }
 function readQuota() {
   const access = [...document.querySelectorAll('input[name=access]:checked')].map((x) => x.value);
-  if (!access.length) throw Error('Отметьте хотя бы один раздел: хостинг или вычисления');
+  if (!access.length) throw Error('Отметьте хотя бы один раздел');
   return {
     Access: access,
     CPU: quotaValue('qCPU'),
@@ -95,7 +97,7 @@ function readQuota() {
     BuildMinutes: quotaValue('qBuild'),
     Tasks: quotaValue('qTasks'),
     CPUHours: quotaValue('qHours'),
-    StorageMiB: quotaValue('qStore'),
+    StorageMiB: access.includes('storage') ? quotaValue('qStore') : 0,
     Programs: $('qPrograms').checked,
     GPU: $('qGPU').checked,
   };
@@ -123,17 +125,17 @@ function meter(label, used, limit, fmt = (x) => nf(x, 0)) {
 }
 function usageMeters(q, u) {
   u = u || {};
-  const groups = [
-    [
-      'Общий пул',
+  const groups = [];
+  if (q.Access?.includes('hosting') || q.Access?.includes('compute'))
+    groups.push([
+      'Процессор, память и диск',
       [
         meter('CPU', u.PoolCPU || 0, q.CPU),
         meter('Память', u.PoolMiB || 0, q.MiB, mib),
         meter('Диск', u.PoolDiskMiB || 0, q.DiskMiB, gib),
       ],
       u.TaskCPU || u.TaskMiB ? `Задачи сейчас занимают ${u.TaskCPU} CPU и ${mib(u.TaskMiB)}, проекты резервируют ${u.CPU || 0} CPU и ${mib(u.MiB || 0)}.` : '',
-    ],
-  ];
+    ]);
   if (q.Access?.includes('hosting'))
     groups.push([
       'Хостинг',
@@ -142,18 +144,19 @@ function usageMeters(q, u) {
   if (q.Access?.includes('compute'))
     groups.push([
       'Вычисления',
-      [meter('Задачи', u.Tasks || 0, q.Tasks), meter('CPU-часы за 24 ч', u.ComputeHours || 0, q.CPUHours, (x) => nf(x)), meter('Хранилище', u.StorageMiB || 0, q.StorageMiB ?? 0, gib)],
+      [meter('Задачи', u.Tasks || 0, q.Tasks), meter('CPU-часы за 24 ч', u.ComputeHours || 0, q.CPUHours, (x) => nf(x))],
       `Собственные программы ${q.Programs ? 'разрешены' : 'не разрешены'}, видеокарта ${q.GPU ? 'разрешена' : 'не разрешена'}.${u.Running ? ` Выполняется частей задач: ${u.Running}.` : ''}`,
     ]);
+  if (q.Access?.includes('storage')) groups.push(['Хранилище', [meter('Файлы', u.StorageMiB || 0, q.StorageMiB ?? 0, gib)]]);
   return groups.map(([t, ms, note]) => `<div class="qblock"><h4>${t}</h4><div class="qmeters">${ms.join('')}</div>${note ? `<p class="hint">${note}</p>` : ''}</div>`).join('');
 }
-const accessChips = (q) => ['hosting', 'compute'].filter((a) => (q.Access || []).includes(a)).map((a) => `<span class="chipTag">${accessNames[a]}</span>`).join('');
+const accessChips = (q) => ['hosting', 'compute', 'storage'].filter((a) => (q.Access || []).includes(a)).map((a) => `<span class="chipTag">${accessNames[a]}</span>`).join('');
 
 /* Administrator: users tab */
 function usersLede() {
   const ts = data.Hosting?.Tenants || [],
     inv = (data.Hosting?.Invites || []).filter((i) => i.Expires * 1000 > Date.now() && i.Uses < i.MaxUses);
-  if (!ts.length) return 'Приглашённые пользователи получают доступ к хостингу и (или) вычислениям в пределах лимитов. Создайте приглашение и передайте ссылку пользователю.';
+  if (!ts.length) return 'Пригласите людей в кластер: каждому можно открыть хостинг, вычисления и хранилище со своими лимитами.';
   const paused = ts.filter((t) => t.Suspended).length;
   const shared = data.Nodes.filter((n) => n.Shared).length;
   return `${count(ts.length, 'пользователь', 'пользователя', 'пользователей')}${paused ? `, приостановлено ${paused}` : ''}; действующих приглашений ${inv.length}. Для пользователей открыто ${count(shared, 'устройство', 'устройства', 'устройств')}.`;
@@ -172,7 +175,7 @@ ${usageMeters(t.Quota, t.Usage)}
 </article>`,
         )
         .join('')}</div>`
-    : `<div class="start"><h2>Пользователи отсутствуют</h2><ol>
+    : `<div class="start"><h2>Как пригласить пользователя</h2><ol>
 <li><span class="n">1</span><div><b>Откройте устройства для пользователей</b><span>Задачи и проекты пользователей выполняются только на устройствах с отметкой «Для пользователей» на вкладке «Устройства».</span></div><button data-go="nodes">Устройства</button></li>
 <li><span class="n">2</span><div><b>Создайте приглашение</b><span>Выберите разделы и лимиты; пользователь зарегистрируется по ссылке и получит собственный ключ.</span></div><button class="primary" data-invite>Пригласить</button></li></ol></div>`;
   const invites = inv.length
@@ -180,12 +183,12 @@ ${usageMeters(t.Quota, t.Usage)}
         .map(
           (i) => `<div class="hostrow">
   <div class="who"><b><span>${esc(i.Note || 'Без описания')}</span></b><small>использовано ${i.Uses} из ${i.MaxUses}, ${i.Expires * 1000 < Date.now() ? 'истекло' : 'действует до ' + new Date(i.Expires * 1000).toLocaleDateString('ru-RU')}</small></div>
-  <div class="chipsRow">${accessChips(i.Quota)}<span class="muted">${lim(i.Quota.CPU)} CPU, ${lim(i.Quota.MiB, mib)}</span></div>
+  <div class="chipsRow">${accessChips(i.Quota)}<span class="muted">${[i.Quota.Access.some((x) => x !== 'storage') ? `${lim(i.Quota.CPU)} CPU, ${lim(i.Quota.MiB, mib)}` : '', i.Quota.Access.includes('storage') ? `файлы ${lim(i.Quota.StorageMiB, gib)}` : ''].filter(Boolean).join(', ')}</span></div>
   <div class="ops"><button class="ghost danger" data-invite-revoke="${i.ID}">Отозвать</button></div>
 </div>`,
         )
         .join('')}</div>`
-    : '<p class="quiet">Действующие приглашения отсутствуют.</p>';
+    : '<p class="quiet">Действующих приглашений нет.</p>';
   put(
     $('usersBody'),
     `${ts.length && !shared.length ? '<p class="fit wait">Ни одно устройство не открыто для пользователей: их задачи и проекты не будут запущены. Отметьте устройства на вкладке «Устройства».</p>' : ''}
@@ -200,7 +203,7 @@ function accountLede() {
   const a = data.Account;
   if (!a) return 'Загрузка…';
   if (a.Suspended) return '<b class="badText">Учётная запись приостановлена администратором.</b> Проекты остановлены, новые задачи не запускаются.';
-  return `${esc(a.Name)}: доступ — ${(a.Quota.Access || []).map((x) => accessNames[x].toLowerCase()).join(' и ')}.`;
+  return `${esc(a.Name)}: доступ — ${(a.Quota.Access || []).map((x) => accessNames[x].toLowerCase()).join(', ')}.`;
 }
 function renderAccount() {
   const a = data.Account;

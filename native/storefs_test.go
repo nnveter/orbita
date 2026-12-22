@@ -248,7 +248,7 @@ func TestShareLinksAndGrants(t *testing.T) {
 	}
 	// A folder shared with a user for reading.
 	e.q.Lock()
-	computeUser(e.q, "u1", "user-key-0123456789", Quota{Access: []string{accessCompute}, CPU: 1, MiB: 512, StorageMiB: 100})
+	computeUser(e.q, "u1", "user-key-0123456789", Quota{Access: []string{accessCompute, accessStorage}, CPU: 1, MiB: 512, StorageMiB: 100})
 	e.q.Unlock()
 	var views map[string]any
 	call(e.s.URL, "storage/files", "user-key-0123456789", fsRequest{}, &views)

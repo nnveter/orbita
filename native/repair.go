@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log"
 	"slices"
@@ -299,6 +300,12 @@ func (q *queue) planLocked(d string, now time.Time) repairPlan {
 					}
 				}
 				if !available {
+					// Nowhere to put one more copy. A device being cleared
+					// still gives up its copy when a good one stays elsewhere;
+					// the missing copy waits for another computer.
+					if len(drain) > 0 && len(live) > 0 && !checking {
+						return repairPlan{drop: drain, priority: 2}
+					}
 					return repairPlan{noTarget: true}
 				}
 			}
@@ -402,6 +409,28 @@ func (r *repairState) pop() string {
 	return ""
 }
 
+// drainedLocked lists copies on devices being cleared that may go because a
+// confirmed copy stays on a device in service.
+func (q *queue) drainedLocked(d string) []string {
+	var drain []string
+	safe := false
+	for _, h := range q.Blobs[d].Holders {
+		v := q.repair.devices[h]
+		if h == mainHolder || !v.online {
+			continue
+		}
+		if v.drain {
+			drain = append(drain, h)
+		} else if v.session == "" || !q.checking[v.session] && q.stores[v.session] != nil {
+			safe = true
+		}
+	}
+	if !safe || q.uploading[d] > 0 {
+		return nil
+	}
+	return drain
+}
+
 func (q *queue) executeRepair(d string, now time.Time) error {
 	q.Lock()
 	p := q.planLocked(d, now)
@@ -409,15 +438,29 @@ func (q *queue) executeRepair(d string, now time.Time) error {
 		q.repair.unplaced.add(d)
 	}
 	q.Unlock()
+	full := false
 	if p.copy {
-		return q.copyBlob(d, p.owner)
+		err := q.copyBlob(d, p.owner)
+		if !errors.Is(err, errNoPlace) {
+			return err
+		}
+		// The other devices are full: as above, a cleared device lets go.
+		q.Lock()
+		p = repairPlan{drop: q.drainedLocked(d)}
+		q.Unlock()
+		if full = len(p.drop) > 0; !full {
+			return err
+		}
 	}
 	var failure error
 	for _, h := range p.drop {
 		q.Lock()
-		current := q.planLocked(d, now)
+		current := q.planLocked(d, now).drop
+		if full {
+			current = q.drainedLocked(d)
+		}
 		q.Unlock()
-		if !slices.Contains(current.drop, h) {
+		if !slices.Contains(current, h) {
 			continue
 		}
 		if err := q.deleteOn(h, d); err != nil {
@@ -529,6 +572,12 @@ func (q *queue) runStorage(ctx context.Context) {
 			q.resealSome(4)
 			q.resealModules(4)
 			q.balanceOnce()
+			if q.surveying.CompareAndSwap(false, true) {
+				go func() {
+					defer q.surveying.Store(false)
+					q.surveyDevices(now)
+				}()
+			}
 		}
 		if q.bufferDirty.Swap(false) {
 			q.Lock()

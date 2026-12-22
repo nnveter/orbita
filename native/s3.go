@@ -172,7 +172,7 @@ func (q *queue) s3VerifyV2(r *http.Request, now time.Time) (s3Signed, error) {
 	}
 	key := q.S3Keys[i]
 	if key.Owner != "" {
-		if t := q.tenant(key.Owner); t == nil || t.Suspended {
+		if t := q.tenant(key.Owner); t == nil || t.Suspended || !t.can(accessStorage) {
 			return s3Signed{}, errS3Denied
 		}
 	}
@@ -248,7 +248,7 @@ func (q *queue) s3Verify(r *http.Request, now time.Time) (s3Signed, error) {
 	}
 	key := q.S3Keys[i]
 	if key.Owner != "" {
-		if t := q.tenant(key.Owner); t == nil || t.Suspended {
+		if t := q.tenant(key.Owner); t == nil || t.Suspended || !t.can(accessStorage) {
 			return s3Signed{}, errS3Denied
 		}
 	}
@@ -733,7 +733,7 @@ func (q *queue) s3Object(w http.ResponseWriter, r *http.Request, s s3Req, now ti
 		w.Header().Set("X-Amz-Server-Side-Encryption", "AES256")
 		rd := q.openFile(f)
 		defer rd.Close()
-		http.ServeContent(w, r, "", time.Unix(f.Created, 0), rd)
+		http.ServeContent(w, r, "", f.modTime(), rd)
 		return nil
 	case "PUT":
 		if s.query.Has("partNumber") && s.query.Has("uploadId") {
@@ -927,6 +927,7 @@ func (q *queue) s3Copy(w http.ResponseWriter, s s3Req, src string, now time.Time
 	}
 	f := from
 	f.ID, f.Name, f.Created, f.Deleted, f.Superseded = rand.Text(), s.path(), now.Unix(), 0, 0
+	f.Modified = 0
 	f.Chunks, f.Sizes = slices.Clone(from.Chunks), slices.Clone(from.Sizes)
 	f.Replicas = q.folderReplicas(s.owner, f.Name)
 	f.ETag = strings.Trim(s3ETag(from), `"`)

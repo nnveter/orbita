@@ -23,7 +23,7 @@ DATA=/var/lib/orbita
 OPT=/opt/orbita
 STATE=$ETC/install.state
 LOG=/var/log/orbita-install.log
-IMAGE=local/cluster-node:1.5
+IMAGE=local/cluster-node:1.6
 
 ARGS=("$@")
 DRY=0 YES=0 UNINSTALL=0 PURGE=0
@@ -508,7 +508,9 @@ remember AGENT "$AGENT"
 run mkdir -p "$ETC" "$DATA" "$OPT"
 run chmod 700 "$ETC"
 run install -m 755 "$BUNDLE/bin/cluster" "$OPT/cluster"
-[ -f "$BUNDLE/bin/cluster.exe" ] && run install -m 644 "$BUNDLE/bin/cluster.exe" "$OPT/cluster.exe"
+for f in cluster.exe cluster-linux-arm64 cluster-darwin-arm64 cluster-darwin-amd64 cluster-android-arm64; do
+	[ -f "$BUNDLE/bin/$f" ] && run install -m 644 "$BUNDLE/bin/$f" "$OPT/$f"
+done
 
 if [ ! -f "$ETC/main.env" ]; then
 	if [ "$DRY" = 1 ]; then
@@ -604,6 +606,8 @@ EOF
       - "127.0.0.1:$PORT:8080"
     env_file: [$ETC/main.env${database_file:+, $database_file}]
     volumes: [queue:/data]
+    cpu_shares: 4096
+    oom_score_adj: -500
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
 EOF
@@ -652,6 +656,9 @@ WorkingDirectory=$DATA
 ExecStart=/usr/local/bin/orbita main -listen 127.0.0.1:$PORT -state $DATA/jobs.json
 Restart=always
 RestartSec=3
+# Heavy tasks on this server must not starve Main.
+CPUWeight=1000
+OOMScoreAdjust=-500
 NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=true
@@ -801,6 +808,7 @@ server {
         proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
         proxy_set_header Upgrade \$http_upgrade;
         proxy_set_header Connection \$http_connection;
+        proxy_connect_timeout 30s;
         proxy_read_timeout 1h;
         proxy_send_timeout 1h;
     }

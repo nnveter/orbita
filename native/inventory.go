@@ -189,6 +189,7 @@ func (q *queue) checkInventory(s inventorySession, c net.Conn) error {
 		return err
 	}
 	seen := map[uint64]uint64{}
+	unknown := map[string]int64{}
 	err := readInventory(c, func(page []inventoryEntry) error {
 		// Renew the inactivity timeout as long as pages keep arriving.
 		c.SetReadDeadline(time.Now().Add(2 * time.Minute))
@@ -202,7 +203,11 @@ func (q *queue) checkInventory(s inventorySession, c net.Conn) error {
 			b, known := q.Blobs[e.digest]
 			if !known || b.Size != e.size {
 				// A PUT can already be on disk before its metadata commits.
-				// An inventory must never issue DEL for such a file.
+				// An inventory must never issue DEL for such a file: it is
+				// only noted (storeusage.go).
+				if !known && len(unknown) < 1<<20 {
+					unknown[e.digest] = e.size
+				}
 				continue
 			}
 			pos := q.holderPositionLocked(s.name, e.digest)
@@ -220,6 +225,7 @@ func (q *queue) checkInventory(s inventorySession, c net.Conn) error {
 	if err != nil {
 		return err
 	}
+	q.noteUnknown(s.name, unknown, time.Now())
 	// Only a complete response authorizes removing stale metadata. Walk
 	// this device's index a page per lock, never the global blob table.
 	var after uint64

@@ -184,21 +184,23 @@ func (q *queue) receiveOutput(w http.ResponseWriter, r *http.Request, key string
 	stored := folder + "/" + name
 	if j.Parent != "" {
 		stored = fmt.Sprintf("%s/part-%04d/%s", folder, j.Index, name)
+		if j.PerFile {
+			stored = folder + "/" + name // converted files lie together
+		}
 	}
+	stored = fixStorePath(stored) // a task may be named "a//b"
 	http.NewResponseController(w).SetReadDeadline(time.Time{})
 	q.Lock()
-	copies := q.folderReplicas(j.Owner, clip(stored, 200))
+	if j.PerFile {
+		stored = uniqueName(q.Files, j.Owner, stored)
+	}
+	copies := q.folderReplicas(j.Owner, stored)
 	q.Unlock()
-	f := StoredFile{ID: randomID(), Name: clip(stored, 200), Owner: j.Owner, Replicas: copies, Created: time.Now().Unix()}
+	f := StoredFile{ID: randomID(), Name: stored, Owner: j.Owner, Replicas: copies, Created: time.Now().Unix()}
 	out, err := q.upload(r.Context(), r.Body, f, chunkSize(r.ContentLength, 0), limit)
 	if err != nil {
-		if _, isBad := err.(bad); isBad && err.Error() == "Файл пуст" {
-			out, err = q.emptyFile(f)
-		}
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
-			return
-		}
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
 	}
 	q.Lock()
 	db := q.database
@@ -215,15 +217,6 @@ func (q *queue) receiveOutput(w http.ResponseWriter, r *http.Request, key string
 	}
 	q.kickStorage()
 	writeReply(w, map[string]string{"File": out.ID}, err)
-}
-
-// emptyFile records a file without chunks.
-func (q *queue) emptyFile(f StoredFile) (StoredFile, error) {
-	q.Lock()
-	defer q.Unlock()
-	db := q.database
-	q.commitFile(&db, f)
-	return f, q.save(db)
 }
 
 func randomID() string { return rand.Text() }

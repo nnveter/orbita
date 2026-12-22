@@ -112,11 +112,11 @@ func (q *queue) settingsView() map[string]any {
 	return map[string]any{
 		"Database": q.backendName(),
 		"Name":     q.Settings.Name, "PublicURL": q.Settings.PublicURL, "Copies": q.defaultCopies(), "TrashDays": int(q.trashKeep().Hours() / 24),
-		"SetupDone": q.Settings.SetupDone || len(q.Jobs) > 0 || len(q.Files) > 0 || len(q.Projects) > 0, "Domain": q.domain, "State": q.file,
+		"SetupDone": q.Settings.SetupDone || q.Settings.Onboarded || len(q.Jobs) > 0 || len(q.Files) > 0 || len(q.Projects) > 0, "Domain": q.domain, "State": q.file,
 		"Encrypted": q.StorageKey != "", "MaxCopies": maxCopies,
 		"DomainSetting": q.Settings.Domain, "EnvDomain": q.envDomain, "ChunkMiB": q.Settings.ChunkMiB, "Versions": q.maxVersions(),
 		"ScrubMinutes": q.scrubEvery(), "ScrubCopies": q.scrubCopies(), "SleepMinutes": int(q.sleepAfter().Minutes()), "HistoryDays": q.Settings.HistoryDays,
-		"SharedKey": q.sharedKey, "AgentUpdates": !q.Settings.NoAgentUpdates,
+		"SharedKey": q.sharedKey, "Onboarded": q.Settings.Onboarded, "Notify": q.Settings.Notify, "AgentUpdates": !q.Settings.NoAgentUpdates,
 		"Raw": q.Settings, "Security": q.securityView(),
 	}
 }
@@ -164,6 +164,11 @@ func (q *queue) clusterSettings(s *Settings) (any, error) {
 	case s.HistoryDays < 0 || s.HistoryDays > 3650:
 		return nil, bad("История задач — до 10 лет")
 	}
+	s.Notify = strings.TrimSpace(s.Notify)
+	if err := validNotify(s.Notify, true); err != nil {
+		return nil, err
+	}
+	s.Onboarded = s.Onboarded || q.Settings.Onboarded
 	db := q.database
 	db.Settings = *s
 	err := q.save(db)

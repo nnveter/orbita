@@ -7,13 +7,16 @@ services:
       - pgdata:/var/lib/postgresql/data
       - ./postgres-init.sql:/docker-entrypoint-initdb.d/orbita.sql:ro
     networks: [database]
+    # Heavy tasks on the same computer must not starve Main and its database.
+    cpu_shares: 4096
+    oom_score_adj: -500
     healthcheck:
       test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "orbita", "-d", "orbita"]
       interval: 3s
       timeout: 3s
       retries: 30
   main:
-    image: local/cluster-node:1.5
+    image: local/cluster-node:1.6
     container_name: orbita-main
     pull_policy: never
     restart: unless-stopped
@@ -26,6 +29,8 @@ services:
       postgres:
         condition: service_healthy
     volumes: [queue:/data]
+    cpu_shares: 4096
+    oom_score_adj: -500
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
 volumes:

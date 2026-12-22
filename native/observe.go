@@ -115,7 +115,7 @@ func (q *queue) metrics(w io.Writer) {
 	put("orbita_storage_waiting_for_device", "Chunks waiting for another computer or bucket.", "gauge", fmt.Sprintf(" %d", len(q.repair.unplaced.pos)))
 	put("orbita_storage_unavailable", "Referenced chunks with no reachable copy.", "gauge", fmt.Sprintf(" %d", len(q.repair.unavailable)))
 	put("orbita_storage_queued", "Chunks in the current repair and cleanup queue.", "gauge", fmt.Sprintf(" %d", len(q.repair.queued)))
-	var cpu, cpuUsed, mem, memUsed, paused []string
+	var cpu, cpuUsed, mem, memUsed, paused, gpu, gpuUsed []string
 	names := []string{}
 	byName := map[string]presence{}
 	for _, p := range q.nodes {
@@ -130,6 +130,10 @@ func (q *queue) metrics(w io.Writer) {
 		cpuUsed = append(cpuUsed, fmt.Sprintf("%s %g", l, p.UsedCPU))
 		mem = append(mem, fmt.Sprintf("%s %d", l, p.MiB))
 		memUsed = append(memUsed, fmt.Sprintf("%s %g", l, p.UsedMiB))
+		if p.GPUFound != "" {
+			gpu = append(gpu, fmt.Sprintf("%s %d", l, p.GPUMiB))
+			gpuUsed = append(gpuUsed, fmt.Sprintf("%s %d", l, p.GPUUsedMiB))
+		}
 		v := 0
 		if q.Paused[name] {
 			v = 1
@@ -140,6 +144,8 @@ func (q *queue) metrics(w io.Writer) {
 	put("orbita_node_cpu_used", "Measured CPU use of the agent.", "gauge", cpuUsed...)
 	put("orbita_node_memory_mib", "Memory offered by the agent.", "gauge", mem...)
 	put("orbita_node_memory_used_mib", "Measured memory of the agent.", "gauge", memUsed...)
+	put("orbita_node_gpu_memory_mib", "Memory of the video card.", "gauge", gpu...)
+	put("orbita_node_gpu_memory_used_mib", "Video memory in use.", "gauge", gpuUsed...)
 	put("orbita_node_paused", "1 when new work is paused for the agent.", "gauge", paused...)
 	states := map[string]int{"pending": 0, "running": 0, "done": 0, "failed": 0, "cancelled": 0}
 	for _, j := range q.Jobs {

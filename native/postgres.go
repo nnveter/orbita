@@ -46,7 +46,8 @@ CREATE TABLE orbita_files (
 	superseded bigint NOT NULL,
 	encrypted boolean NOT NULL,
 	raw boolean NOT NULL,
-	etag text NOT NULL
+	etag text NOT NULL,
+	modified bigint NOT NULL DEFAULT 0
 );
 CREATE TABLE orbita_blobs (
 	digest text PRIMARY KEY,
@@ -58,11 +59,11 @@ CREATE TABLE orbita_blobs (
 	freed boolean NOT NULL
 )`
 
-const fileColumns = "id,name,owner_id,size_bytes,chunks,sizes,replicas,created,deleted,superseded,encrypted,raw,etag"
+const fileColumns = "id,name,owner_id,size_bytes,chunks,sizes,replicas,created,deleted,superseded,encrypted,raw,etag,modified"
 const blobColumns = "digest,size_bytes,holders,created,iv,per_chunk,freed"
 
 func fileValues(f *StoredFile) []any {
-	return []any{f.ID, f.Name, f.Owner, f.Size, f.Chunks, f.Sizes, f.Replicas, f.Created, f.Deleted, f.Superseded, f.Encrypted, f.Raw, f.ETag}
+	return []any{f.ID, f.Name, f.Owner, f.Size, f.Chunks, f.Sizes, f.Replicas, f.Created, f.Deleted, f.Superseded, f.Encrypted, f.Raw, f.ETag, f.Modified}
 }
 
 func blobValues(d string, b *Blob) []any {
@@ -168,6 +169,10 @@ func importPostgres(ctx context.Context, tx pgx.Tx, db database) error {
 func readPostgres(ctx context.Context, tx pgx.Tx, db *database) error {
 	var version, fileCount, blobCount int
 	var core []byte
+	// Added in 1.6; Main 1.5 ignores the column.
+	if _, err := tx.Exec(ctx, "ALTER TABLE orbita_files ADD COLUMN IF NOT EXISTS modified bigint NOT NULL DEFAULT 0"); err != nil {
+		return err
+	}
 	err := tx.QueryRow(ctx, `SELECT version, payload, (SELECT count(*) FROM orbita_files),
 		(SELECT count(*) FROM orbita_blobs) FROM orbita_state WHERE singleton`).Scan(&version, &core, &fileCount, &blobCount)
 	if err != nil {
@@ -189,7 +194,7 @@ func readPostgres(ctx context.Context, tx pgx.Tx, db *database) error {
 	for rows.Next() {
 		var f StoredFile
 		if err := rows.Scan(&f.ID, &f.Name, &f.Owner, &f.Size, &f.Chunks, &f.Sizes, &f.Replicas, &f.Created,
-			&f.Deleted, &f.Superseded, &f.Encrypted, &f.Raw, &f.ETag); err != nil {
+			&f.Deleted, &f.Superseded, &f.Encrypted, &f.Raw, &f.ETag, &f.Modified); err != nil {
 			return err
 		}
 		db.Files = append(db.Files, f)
@@ -315,7 +320,9 @@ func (s *postgresStore) watch(ctx context.Context) error {
 			return ctx.Err()
 		case <-tick.C:
 			s.mu.Lock()
-			check, cancel := context.WithTimeout(ctx, 5*time.Second)
+			// A busy server answers late, and a timed out ping closes the
+			// session: Main must not restart because of load.
+			check, cancel := context.WithTimeout(ctx, time.Minute)
 			err := s.conn.Ping(check)
 			cancel()
 			s.mu.Unlock()

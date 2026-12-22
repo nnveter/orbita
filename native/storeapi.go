@@ -75,7 +75,7 @@ func (q *queue) storageView(owner *string) map[string]any {
 		if f.Superseded > 0 || !q.visible(f, owner) {
 			continue
 		}
-		v := fileView{ID: f.ID, Name: f.Name, Owner: f.Owner, Size: f.Size, Chunks: len(f.Chunks), Replicas: f.Replicas, Created: f.Created, Copies: 1 << 30,
+		v := fileView{ID: f.ID, Name: f.Name, Owner: f.Owner, Size: f.Size, Chunks: len(f.Chunks), Replicas: f.Replicas, Created: f.modTime().Unix(), Copies: 1 << 30,
 			Deleted: f.Deleted, Encrypted: f.Encrypted, Raw: f.Raw, Shared: owner != nil && f.Owner != *owner, Version: versions[f.Owner+"\x00"+f.Name]}
 		if t := q.tenant(f.Owner); t != nil {
 			v.OwnerName = t.Name
@@ -130,7 +130,11 @@ func (q *queue) storageView(owner *string) map[string]any {
 	if owner != nil {
 		me = *owner
 	}
-	out := map[string]any{"Files": files, "Folders": folders, "Grants": grants, "Shares": shares, "MaxCopies": maxCopies, "TrashDays": int(q.trashKeep().Hours() / 24), "S3Keys": q.s3Keys(me)}
+	free, used := q.davSpace(me)
+	if me != "" {
+		free = min(free, max(0, q.storageLimit(me)))
+	}
+	out := map[string]any{"Free": free, "Used": used, "Files": files, "Folders": folders, "Grants": grants, "Shares": shares, "MaxCopies": maxCopies, "TrashDays": int(q.trashKeep().Hours() / 24), "S3Keys": q.s3Keys(me)}
 	if owner == nil {
 		stored := q.storedBy()
 		perDevice := map[string]int{}
@@ -148,7 +152,8 @@ func (q *queue) storageView(owner *string) map[string]any {
 		devices := []map[string]any{}
 		for _, p := range q.nodes {
 			if p.Storage {
-				devices = append(devices, map[string]any{"Name": p.Name, "StoredMiB": stored[p.Name], "DiskMiB": p.DiskMiB, "Shared": q.Shared[p.Name],
+				lost, lostSize := q.unknownSize(p.Name)
+				devices = append(devices, map[string]any{"Unknown": lost, "UnknownMiB": int((lostSize + 1<<20 - 1) >> 20), "Blocked": q.drainBlocked(p.Name), "Name": p.Name, "StoredMiB": stored[p.Name], "DiskMiB": p.DiskMiB, "Shared": q.Shared[p.Name],
 					"Files": perDevice[p.Name], "Machine": q.machineOf(p.Name), "Draining": q.Agents[p.Name].Drain,
 					"Maintenance": q.resting(p.Name), "MaintenanceUntil": q.Agents[p.Name].MaintenanceUntil})
 			}
@@ -261,7 +266,7 @@ func (q *queue) storageAPI(w http.ResponseWriter, r *http.Request, admin string)
 		id := who.tenant.ID
 		owner = &id
 	}
-	allowed := who.admin || who.tenant != nil && !who.tenant.Suspended && who.tenant.can(accessCompute)
+	allowed := who.admin || who.tenant != nil && !who.tenant.Suspended && who.tenant.can(accessStorage)
 	q.Unlock()
 	if !allowed {
 		q.refuse(w, r, admin, "Хранилище недоступно для этого ключа")
@@ -274,6 +279,22 @@ func (q *queue) storageAPI(w http.ResponseWriter, r *http.Request, admin string)
 	var a fsRequest
 	if r.Method != "POST" || readJSON(r, &a) != nil {
 		http.Error(w, "Некорректный запрос", 400)
+		return
+	}
+	if route == "unknown-delete" {
+		// Talks to a device: without the lock.
+		if owner != nil {
+			writeReply(w, nil, bad("Только для администратора"))
+			return
+		}
+		n, size, err := q.dropUnknown(a.Name, time.Now())
+		q.Lock()
+		left, _ := q.unknownSize(a.Name)
+		q.Unlock()
+		if err == nil {
+			q.record(r, "storage-unknown-delete", a.Name, "", fmt.Sprintf("частей %d", n))
+		}
+		writeReply(w, map[string]any{"Deleted": n, "Size": size, "Left": left}, err)
 		return
 	}
 	if a.ID != "" && len(a.IDs) == 0 {
@@ -403,6 +424,10 @@ func (q *queue) storageAPI(w http.ResponseWriter, r *http.Request, admin string)
 			break
 		}
 		out = map[string]any{"ID": q.Uploads[i].ID, "Committed": q.Uploads[i].committed(), "Size": q.Uploads[i].Size}
+	case "usage":
+		out = q.usageView(owner)
+	case "uploads-delete":
+		out, err = true, q.dropUploads(a.IDs, owner)
 	case "session-cancel":
 		// The chunks sent so far lose their last reference and are freed.
 		db := q.database
@@ -596,7 +621,7 @@ func (q *queue) receiveUpload(w http.ResponseWriter, r *http.Request, viewer *st
 		q.Unlock()
 	}
 	if err == nil {
-		q.record(r, "storage-upload", out.ID, out.Name, fmt.Sprintf("%d МиБ, кусков %d", out.Size>>20, len(out.Chunks)))
+		q.record(r, "storage-upload", out.ID, out.Name, fmt.Sprintf("%d МиБ, частей %d", out.Size>>20, len(out.Chunks)))
 		q.kickStorage()
 	}
 	writeReply(w, out, err)

@@ -43,7 +43,7 @@ func (a *request) assignInput(t *Task, i int, data string) {
 // Stage outside the queue lock. The user-supplied filename is never used.
 func (a *request) stage(q *queue, r io.Reader) error {
 	if len(a.Batch) >= maxParts {
-		return bad("Слишком много частей. Максимум 512.")
+		return bad(fmt.Sprintf("Слишком много запусков: можно до %d", maxParts))
 	}
 	b, err := io.ReadAll(io.LimitReader(r, inlineInput+1))
 	if err != nil {
@@ -137,6 +137,11 @@ func (a *request) readSubmit(q *queue, r *http.Request) error {
 		if a.Input != "" || len(a.Batch) > 0 {
 			return bad("Расчёт числа π не принимает входных данных")
 		}
+		return nil
+	}
+	if a.Dataset != "" {
+		// The parts read a stored file: there is no input to split.
+		a.Input, a.Batch = "", nil
 		return nil
 	}
 	rows := a.Batch

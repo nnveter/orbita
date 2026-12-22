@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"net"
 	"net/http"
 	"net/url"
@@ -62,7 +63,20 @@ type Project struct {
 	BuildMiB              int
 	DiskMiB               int    `json:",omitempty"`
 	Production            string `json:",omitempty"`
-	Created, Updated      int64
+	// PreviewEnv replaces or adds variables in previews.
+	PreviewEnv map[string]string `json:",omitempty"`
+	Edge       Edge              `json:",omitzero"`
+	Crons      []ProjectCron     `json:",omitempty"`
+	// NoAutoDeploy and NoPreviews ignore pushes; WatchPaths deploys only
+	// pushes that touch these folders or files.
+	NoAutoDeploy bool     `json:",omitempty"`
+	NoPreviews   bool     `json:",omitempty"`
+	WatchPaths   []string `json:",omitempty"`
+	// DeployHook is the secret of an address that starts a deployment.
+	DeployHook string `json:",omitempty"`
+	// Notify receives deployments and outages of the project.
+	Notify           string `json:",omitempty"`
+	Created, Updated int64
 }
 
 type Deployment struct {
@@ -150,6 +164,8 @@ type Settings struct {
 	TrashDays int `json:",omitempty"`
 	// SetupDone: the first-run wizard was finished or skipped.
 	SetupDone bool `json:",omitempty"`
+	// Onboarded: a task has succeeded or the first steps were dismissed.
+	Onboarded bool `json:",omitempty"`
 	// Domain for project addresses NAME.Domain; empty: ORBITA_HOSTING_DOMAIN.
 	Domain string `json:",omitempty"`
 	// ChunkMiB: part size of uploads; 0 chooses by file size.
@@ -164,6 +180,8 @@ type Settings struct {
 	SleepMinutes int `json:",omitempty"`
 	// HistoryDays: finished tasks are deleted after them; 0 keeps them.
 	HistoryDays int `json:",omitempty"`
+	// Notify receives failed tasks and trouble with devices and data.
+	Notify string `json:",omitempty"`
 	// NoAgentUpdates: agents do not update themselves.
 	NoAgentUpdates bool `json:",omitempty"`
 }
@@ -374,6 +392,8 @@ type projectRequest struct {
 	WWW            bool // also connect the www twin as a redirect
 	Full           bool // the whole build log rather than its end
 	PublicURL      string
+	Patch          projectPatch
+	Limit          int
 }
 
 func (q *queue) quotaOf(owner string) *Quota {
@@ -461,8 +481,8 @@ func settingsFrom(p *Project, a projectRequest) error {
 	if a.Kind == "app" && strings.TrimSpace(a.Start) == "" {
 		return bad("Укажите команду запуска приложения, порт приходит в переменной PORT")
 	}
-	if a.OS != "" && a.OS != "linux" && a.OS != "windows" {
-		return bad("ОС: linux, windows или любая")
+	if a.OS != "" && a.OS != "linux" && a.OS != "windows" && a.OS != "darwin" {
+		return bad("ОС: linux, windows, darwin или любая")
 	}
 	if a.Replicas < 1 || a.Replicas > maxReplicas || a.MaxReplicas < 0 || a.MaxReplicas > maxReplicas || a.CPU < 0 || a.CPU > 64 || a.MiB < 16 || a.MiB > 1<<20 {
 		return bad("Допустимо от 1 до 16 копий, от 0 до 64 CPU и не менее 16 МиБ памяти")
@@ -483,18 +503,8 @@ func settingsFrom(p *Project, a projectRequest) error {
 	if !strings.HasPrefix(health, "/") || len(health) > 200 {
 		return bad("Путь проверки начинается с /")
 	}
-	if len(a.Env) > 64 {
-		return bad("Допускается не более 64 переменных окружения")
-	}
-	size := 0
-	for k, v := range a.Env {
-		size += len(k) + len(v)
-		if !envName.MatchString(k) || strings.ContainsRune(v, 0) {
-			return bad("Некорректная переменная окружения " + k)
-		}
-	}
-	if size > 32<<10 {
-		return bad("Объём переменных окружения превышает 32 КиБ")
+	if err := validEnv(a.Env); err != nil {
+		return err
 	}
 	p.Root, p.Output = strings.Trim(a.Root, "/"), strings.Trim(a.Output, "/")
 	p.Framework, p.Install, p.Build, p.Start = clip(a.Framework, 40), strings.TrimSpace(a.Install), strings.TrimSpace(a.Build), strings.TrimSpace(a.Start)
@@ -551,7 +561,8 @@ func (q *queue) projectAPI(w http.ResponseWriter, r *http.Request, who role) {
 	default:
 		out, err = q.changeProject(r, who, owner, a)
 	}
-	if err == nil && a.Action != "detect" {
+	quiet := []string{"detect", "branches", "stats", "requests", "runtime-logs", "logs"}
+	if err == nil && !slices.Contains(quiet, a.Action) {
 		q.record(r, "project-"+a.Action, a.ID, a.Name+a.Domain, a.Deployment)
 	}
 	writeReply(w, out, err)
@@ -804,6 +815,7 @@ func (q *queue) runDeployment(id string) {
 			log.Print(err)
 		}
 		go q.ghStatus(proj, *d, "success", "Опубликовано")
+		q.tellDeployment(proj, *d)
 		return
 	}
 	if proj.Owner != "" {
@@ -819,6 +831,11 @@ func (q *queue) runDeployment(id string) {
 	env := map[string]string{"CI": "1", "ORBITA": "1", "NODE_ENV": "production"}
 	for k, v := range proj.Env {
 		env[k] = v
+	}
+	if d.Target == "preview" {
+		for k, v := range proj.PreviewEnv {
+			env[k] = v
+		}
 	}
 	art := path.Join(proj.Root, proj.Output)
 	if art == "" {
@@ -842,6 +859,24 @@ func (q *queue) runDeployment(id string) {
 	go q.ghStatus(proj, *d, "pending", "Сборка")
 }
 
+// tellDeployment sends the outcome of a deployment to the project's address.
+// Called with q locked.
+func (q *queue) tellDeployment(p Project, d Deployment) {
+	what := "новая версия"
+	if d.Target == "preview" {
+		what = "предпросмотр ветки " + d.Branch
+	}
+	if d.Message != "" {
+		what += " «" + d.Message + "»"
+	}
+	switch d.State {
+	case "ready":
+		q.tell(p, "deployed", "опубликовано: "+what, absoluteURL(q, q.labelURL(d.Alias)))
+	case "error":
+		q.tell(p, "deploy-failed", "не удалось развернуть: "+what+". "+strings.SplitN(d.Error, "\n", 2)[0], "")
+	}
+}
+
 func (q *queue) failDeployment(id, msg string) {
 	q.Lock()
 	defer q.Unlock()
@@ -852,6 +887,7 @@ func (q *queue) failDeployment(id, msg string) {
 			db.Deployments[i].State, db.Deployments[i].Error = "error", clip(msg, 2000)
 			if p := q.project(db.Deployments[i].Project); p != nil {
 				go q.ghStatus(*p, db.Deployments[i], "failure", "Ошибка")
+				q.tellDeployment(*p, db.Deployments[i])
 			}
 		}
 	}
@@ -901,6 +937,7 @@ func (q *queue) reconcileBuilds() {
 				state, text = "failure", "Ошибка сборки"
 			}
 			go q.ghStatus(*p, *nd, state, text)
+			q.tellDeployment(*p, *nd)
 		}
 	}
 	if db != nil {
@@ -1004,6 +1041,13 @@ func (q *queue) syncServices(db *database, now time.Time) {
 			s.Replicas, s.MaxReplicas, s.Sleep, s.Preview = 1, 1, true, true
 			s.Resources.CPU = 0
 			s.Volume, s.Device = "", "" // previews never touch production data
+			if len(p.PreviewEnv) > 0 {
+				s.Env = maps.Clone(p.Env)
+				if s.Env == nil {
+					s.Env = map[string]string{}
+				}
+				maps.Copy(s.Env, p.PreviewEnv)
+			}
 			if p.Kind != "app" {
 				s.OS = ""
 			}
@@ -1030,18 +1074,28 @@ func (q *queue) changeProject(r *http.Request, who role, owner string, a project
 			d, err := q.newDeployment(proj.ID, "production", "", commitInfo{}, 0, "upload", a.Binary)
 			return d, err
 		}
-		if proj.Repo == "" && proj.Builder == "image" {
-			return q.newDeployment(proj.ID, "production", "", commitInfo{}, 0, "image", nil)
-		}
+		return q.deployLatest(proj, a.Branch)
+	case "branches":
 		if proj.Repo == "" {
-			return nil, bad("Загрузите новый архив проекта")
+			return []string{}, nil
 		}
-		c, err := q.gh.commit(proj.Repo, proj.Branch, token)
+		list, err := q.gh.branches(proj.Repo, token)
 		if err != nil {
 			return nil, bad(err.Error())
 		}
-		q.updateProject(proj.ID, func(x *Project) { x.LastSHA = c.SHA })
-		return q.newDeployment(proj.ID, "production", proj.Branch, c, 0, "github", nil)
+		return list, nil
+	case "patch":
+		if a.Patch.Notify != nil {
+			if err := validNotify(strings.TrimSpace(*a.Patch.Notify), who.admin); err != nil {
+				return nil, err
+			}
+		}
+	case "notify-test":
+		if proj.Notify == "" {
+			return nil, bad("Сначала укажите и сохраните адрес")
+		}
+		q.tell(proj, "test", "проверка уведомлений", "")
+		return true, nil
 	case "redeploy":
 		q.Lock()
 		d := q.deployment(a.Deployment)
@@ -1056,6 +1110,9 @@ func (q *queue) changeProject(r *http.Request, who role, owner string, a project
 		if old.Origin == "upload" {
 			nd, err := q.newDeploymentFromCode(proj.ID, old)
 			return nd, err
+		}
+		if old.Origin == "image" {
+			return q.newDeployment(proj.ID, old.Target, "", c, 0, "image", nil)
 		}
 		return q.newDeployment(proj.ID, old.Target, old.Branch, c, old.PR, "github", nil)
 	}
@@ -1083,6 +1140,60 @@ func (q *queue) changeProject(r *http.Request, who role, owner string, a project
 			return nil, err
 		}
 		q.syncServices(&db, now)
+	case "patch", "hook-create", "hook-delete":
+		db.Projects = slices.Clone(q.Projects)
+		i := slices.IndexFunc(db.Projects, func(x Project) bool { return x.ID == proj.ID })
+		np := db.Projects[i]
+		switch a.Action {
+		case "hook-create":
+			np.DeployHook = newDeployHook()
+		case "hook-delete":
+			np.DeployHook = ""
+		default:
+			if err := a.Patch.apply(&np, who.admin, q.seal.seal); err != nil {
+				return nil, err
+			}
+		}
+		np.Updated = now.Unix()
+		db.Projects[i] = np
+		q.syncServices(&db, now)
+	case "restart":
+		db.Services = slices.Clone(q.Services)
+		for i := range db.Services {
+			if db.Services[i].ID == "p-"+proj.ID {
+				db.Services[i].Revision++
+			}
+		}
+	case "stats", "requests", "runtime-logs":
+		id := "p-" + proj.ID
+		if a.Deployment != "" {
+			d := q.deployment(a.Deployment)
+			if d == nil || d.Project != proj.ID {
+				return nil, bad("Развёртывание не найдено")
+			}
+			if d.ID != proj.Production {
+				id = "d-" + d.ID
+			}
+		}
+		switch a.Action {
+		case "stats":
+			return q.statsView(id, now), nil
+		case "requests":
+			return slices.Clone(q.site(id).log), nil
+		}
+		out := []map[string]any{}
+		for _, rep := range q.replicas {
+			if rep.Service != id {
+				continue
+			}
+			text, size := q.liveLog("rep-" + rep.ID)
+			if text == "" {
+				text, size = rep.Log, len(rep.Log)
+			}
+			out = append(out, map[string]any{"Replica": rep.ID, "Device": q.nodes[rep.Session].Name, "State": rep.State, "Log": text, "Size": size, "Since": rep.Since.Unix()})
+		}
+		sort.Slice(out, func(i, j int) bool { return out[i]["Replica"].(string) < out[j]["Replica"].(string) })
+		return out, nil
 	case "promote":
 		d := q.deployment(a.Deployment)
 		if d == nil || d.Project != proj.ID || d.State != "ready" {
@@ -1498,6 +1609,7 @@ func (q *queue) githubHook(w http.ResponseWriter, r *http.Request, id string) {
 		Ref, After, Action string
 		Deleted            bool
 		Number             int
+		Commits            []struct{ Added, Modified, Removed []string }
 		HeadCommit         struct {
 			Message string
 			Author  struct{ Name string }
@@ -1514,6 +1626,10 @@ func (q *queue) githubHook(w http.ResponseWriter, r *http.Request, id string) {
 	}
 	var c commitInfo
 	target, branch, pr := "preview", "", 0
+	var files []string
+	for _, x := range ev.Commits {
+		files = append(append(append(files, x.Added...), x.Modified...), x.Removed...)
+	}
 	switch event {
 	case "ping":
 		w.WriteHeader(http.StatusNoContent)
@@ -1541,6 +1657,10 @@ func (q *queue) githubHook(w http.ResponseWriter, r *http.Request, id string) {
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
+	if target == "production" && proj.NoAutoDeploy || target == "preview" && proj.NoPreviews || event == "push" && !watched(proj.WatchPaths, files) {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
 	q.Lock()
 	dup := slices.ContainsFunc(q.Deployments, func(d Deployment) bool { return d.Project == id && d.SHA == c.SHA && d.Target == target })
 	q.Unlock()
@@ -1557,7 +1677,7 @@ func (q *queue) pollGitHub() {
 	q.Lock()
 	var list []Project
 	for _, p := range q.Projects {
-		if p.Repo != "" && p.HookID == 0 {
+		if p.Repo != "" && p.HookID == 0 && !p.NoAutoDeploy {
 			list = append(list, p)
 		}
 	}
@@ -1734,6 +1854,7 @@ type projectView struct {
 	Service     *serviceView `json:",omitempty"`
 	Deployments []deploymentView
 	Domains     []domainView
+	CronRuns    []cronRun `json:",omitempty"`
 }
 
 func (q *queue) labelURL(label string) string {
@@ -1746,6 +1867,16 @@ func (q *queue) labelURL(label string) string {
 func (q *queue) projectView(p Project) projectView {
 	v := projectView{Project: p, HasToken: p.Token != "", URL: q.labelURL(p.Name), State: "empty"}
 	v.Token, v.HookSecret = "", ""
+	if v.Edge.Password != "" {
+		v.Edge.Password = "set"
+	}
+	for _, c := range p.Crons {
+		run := cronRun{}
+		if r := q.cronRuns[cronID(p.ID, c)]; r != nil {
+			run = *r
+		}
+		v.CronRuns = append(v.CronRuns, run)
+	}
 	if t := q.tenant(p.Owner); t != nil {
 		v.OwnerName = t.Name
 	}

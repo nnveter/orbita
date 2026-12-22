@@ -30,14 +30,16 @@ type Program struct {
 
 func configure(n *Node, file string, gpu bool) (map[string]Program, error) {
 	programs := map[string]Program{}
-	if gpu {
-		// Without a usable GPU the agent still works, only without GPU tasks:
-		// a container restarted in a loop helps nobody.
-		if name, err := gpuName(); err != nil {
-			log.Printf("NVIDIA GPU 0 недоступна, агент работает без видеокарты: %v", err)
-		} else {
+	// Without a usable GPU the agent still works, only without GPU tasks: a
+	// container restarted in a loop helps nobody. A card the owner did not
+	// offer is only mentioned in the panel.
+	if name, total, used, err := queryGPU(); err == nil {
+		n.GPUFound, n.GPUMiB, n.GPUUsedMiB = name, total, used
+		if gpu {
 			n.GPU = name
 		}
+	} else if gpu {
+		log.Printf("NVIDIA GPU 0 недоступна, агент работает без видеокарты: %v", err)
 	}
 	if file != "" {
 		var err error
@@ -64,7 +66,16 @@ func (o *limitedOutput) Write(b []byte) (int, error) {
 	o.buf.Write(b[:min(left, len(b))])
 	return len(b), nil
 }
+
+// lastLine is the last line with text, where programs put the reason they
+// stopped.
+func lastLine(s string) string {
+	lines := strings.Split(strings.TrimSpace(strings.ToValidUTF8(s, "?")), "\n")
+	return clip(strings.TrimSpace(lines[len(lines)-1]), 500)
+}
+
 func execute(parent context.Context, j Job, programs map[string]Program, base, key string, node Node) (r Result) {
+	lowGoroutine()
 	start := time.Now()
 	ctx, cancel := context.WithTimeout(parent, time.Duration(max(1, j.Timeout))*time.Second)
 	defer cancel()
@@ -79,6 +90,11 @@ func execute(parent context.Context, j Job, programs map[string]Program, base, k
 		}
 		if err != nil {
 			r.Error = strings.ToValidUTF8(err.Error(), "?")
+			// "exit status 1" says nothing: the last line of the output does.
+			var exit *exec.ExitError
+			if last := lastLine(output.buf.String()); errors.As(err, &exit) && last != "" && ctx.Err() == nil {
+				r.Error = last + " (" + r.Error + ")"
+			}
 			if len(r.Error) > 2048 {
 				r.Error = r.Error[:2048]
 			}
@@ -129,6 +145,11 @@ func execute(parent context.Context, j Job, programs map[string]Program, base, k
 		defer live.Close()
 		sink = io.MultiWriter(output, live)
 	}
+	files, dropFiles, err := placeFiles(ctx, base, key, node, j)
+	if err != nil {
+		return
+	}
+	defer dropFiles()
 	switch j.Kind {
 	case "pi", "":
 		r.Pi = integrate(ctx, j.Task)
@@ -138,7 +159,7 @@ func execute(parent context.Context, j Job, programs map[string]Program, base, k
 			err = errors.New("агент не выполняет загружаемый код; требуется запуск с флагом -allow-code")
 			return
 		}
-		err = runImage(ctx, j, stdin, sink, node, outDir)
+		err = runImage(ctx, j, stdin, sink, node, outDir, files)
 	case "fetch":
 		err = fetchInto(ctx, j, base, key, node, sink)
 	case "grep":
@@ -169,9 +190,11 @@ func execute(parent context.Context, j Job, programs map[string]Program, base, k
 			}
 		}
 		if runtime.GOOS == "windows" {
-			cmd.Env = append(cmd.Env, "SystemRoot="+os.Getenv("SystemRoot"), "TEMP="+os.TempDir(), "TMP="+os.TempDir())
+			cmd.Env = append(cmd.Env, "SystemRoot="+os.Getenv("SystemRoot"), "ProgramFiles="+os.Getenv("ProgramFiles"), "ProgramData="+os.Getenv("ProgramData"), "TEMP="+os.TempDir(), "TMP="+os.TempDir())
 		}
-		err = cmd.Run()
+		cmd.Env = append(append(cmd.Env, gpuEnv(j)...), fileEnv(j, files)...)
+		cmd.Dir = files
+		err = runLow(cmd)
 	case "wasm":
 		var m *cachedModule
 		if m, err = acquireModule(ctx, base, key, node, j); err != nil {
@@ -189,7 +212,7 @@ func execute(parent context.Context, j Job, programs map[string]Program, base, k
 			return
 		}
 		defer releaseModule(m)
-		err = runProgram(ctx, m, j, stdin, sink, outDir)
+		err = runProgram(ctx, m, j, stdin, sink, outDir, files)
 	case "build":
 		if !node.Code {
 			err = errors.New("агент не выполняет сборку проектов; требуется запуск с флагом -allow-code")
@@ -357,24 +380,12 @@ func loadProfiles(file string) (map[string]Program, []string, error) {
 	return programs, names, nil
 }
 
-// gpuName asks nvidia-smi for the first GPU. Under Docker Desktop on Windows
-// (WSL 2) the tool is mounted in /usr/lib/wsl/lib rather than on PATH.
-func gpuName() (string, error) {
-	tool, err := exec.LookPath("nvidia-smi")
-	if err != nil {
-		if fileExists("/usr/lib/wsl/lib/nvidia-smi") {
-			tool, err = "/usr/lib/wsl/lib/nvidia-smi", nil
-		} else {
-			return "", errors.New("nvidia-smi не найден; для контейнера требуется запуск с --gpus all")
-		}
+// gpuEnv tells a program how much video memory it was given.
+func gpuEnv(j Job) []string {
+	if !j.GPU || j.GPUMiB == 0 {
+		return nil
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
-	defer cancel()
-	b, err := exec.CommandContext(ctx, tool, "-i", "0", "--query-gpu=name", "--format=csv,noheader").Output()
-	if err != nil {
-		return "", err
-	}
-	return strings.TrimSpace(string(b)), nil
+	return []string{fmt.Sprintf("CLUSTER_GPU_MIB=%d", j.GPUMiB)}
 }
 
 // search counts lines that contain pattern, or all its occurrences. It

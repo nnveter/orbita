@@ -15,6 +15,7 @@ func integrate(ctx context.Context, t Task) float64 {
 	partial := make(chan float64, t.CPU)
 	for index := 0; index < t.CPU; index++ {
 		go func(k int64) {
+			lowGoroutine()
 			n := t.Steps
 			sum := 0.0
 			for i, end := k*n/int64(t.CPU), (k+1)*n/int64(t.CPU); i < end; i++ {
@@ -33,6 +34,8 @@ func integrate(ctx context.Context, t Task) float64 {
 	}
 	return total / float64(t.Steps)
 }
+
+var gpuUse gpuMeter
 
 type computation struct {
 	stop   context.CancelFunc
@@ -82,6 +85,9 @@ func run(a *agent) {
 		node, programs := a.node, a.programs
 		node.UsedCPU, node.UsedMiB = usage()
 		node.FreeDiskMiB, _ = freeDiskMiB(workRoot)
+		if node.GPUFound != "" {
+			node.GPUUsedMiB = gpuUse.read()
+		}
 		ids := make([]string, 0, len(active))
 		for id := range active {
 			ids = append(ids, id)

@@ -167,6 +167,9 @@ type replica struct {
 	Draining bool
 	// Revision of the service this replica runs.
 	Revision int
+	// Served: the copy ran and has not restarted since. It still gets
+	// requests while its health checks fail and no other copy is up.
+	Served bool
 }
 
 type hostInfo struct {
@@ -185,6 +188,7 @@ type serviceTraffic struct {
 	Active, Peak int
 	// Smoothed requests per second and peak concurrency.
 	Rate, Load float64
+	served     time.Time // the last request a copy answered
 	// Desired copies under the load policy; 0 until the first sample.
 	Desired int
 	last    uint64
@@ -725,6 +729,12 @@ func (q *queue) sync(m hostSync, observed string, now time.Time) []replicaSpec {
 		if r.State != rep.State || r.Port != rep.Port || r.Restarts != rep.Restarts {
 			q.notify()
 		}
+		if r.Restarts != rep.Restarts || rep.State == "restarting" || rep.State == "failed" {
+			r.Served = false
+		}
+		if rep.State == "running" {
+			r.Served = true
+		}
 		r.State, r.Port, r.Restarts = rep.State, rep.Port, rep.Restarts
 		r.Error = clip(rep.Error, 1024)
 		r.Log = clip(rep.Log, 8192)
@@ -830,13 +840,16 @@ type route struct {
 
 func (q *queue) routes(s *Service) []route {
 	var out []route
-	fresh := false
+	fresh, running := false, false
+	for _, r := range q.replicas {
+		running = running || r.Service == s.ID && r.State == "running" && q.hosts[r.Session] != nil
+	}
 	for _, r := range q.replicas {
 		fresh = fresh || r.Service == s.ID && r.State == "running" && !r.Draining
 	}
 	for _, r := range q.replicas {
 		h := q.hosts[r.Session]
-		if r.Service != s.ID || r.State != "running" || h == nil {
+		if r.Service != s.ID || h == nil || r.State != "running" && (running || !r.Served) {
 			continue
 		}
 		if r.Draining && fresh {
@@ -937,8 +950,29 @@ func (q *queue) proxy(w http.ResponseWriter, r *http.Request, id, prefix string)
 	var routes []route
 	stopped, waking := false, false
 	owner := ""
+	var rules Edge
+	project, preview := "", false
 	if s != nil {
 		owner = s.Owner
+		if p := q.project(s.Project); p != nil {
+			rules, project, preview = p.Edge, p.ID, s.Preview
+		}
+	}
+	q.Unlock()
+	if s != nil {
+		// Main's own error pages count as answers too.
+		cw := &countWriter{ResponseWriter: w}
+		w = cw
+		method, asked := r.Method, strings.TrimPrefix(r.URL.Path, prefix)
+		defer func() {
+			q.countRequest(id, method, asked, remoteAddr(r), r.UserAgent(), r.Referer(), r.Host, r.Header.Get("Upgrade") != "", cw, time.Since(now))
+		}()
+	}
+	if project != "" && !q.edge(w, r, &rules, project, prefix, preview) {
+		return
+	}
+	q.Lock()
+	if s = q.service(id); s != nil {
 		routes = q.routes(s)
 		if q.traffic[id] == nil {
 			q.traffic[id] = &serviceTraffic{}
@@ -955,7 +989,10 @@ func (q *queue) proxy(w http.ResponseWriter, r *http.Request, id, prefix string)
 			// Wait only for replicas whose agent is syncing with Main.
 			starting = starting || rep.Service == id && rep.State != "running" && q.hosts[rep.Session] != nil
 		}
-		waking = len(routes) == 0 && !stopped && (asleep || starting)
+		// A device that just dropped out usually returns, or the copy starts
+		// elsewhere: visitors wait a little instead of seeing an error.
+		recent := now.Sub(q.traffic[id].served) < 5*time.Minute
+		waking = len(routes) == 0 && !stopped && (asleep || starting || recent)
 	}
 	q.Unlock()
 	if s == nil {
@@ -1025,6 +1062,12 @@ func (q *queue) proxy(w http.ResponseWriter, r *http.Request, id, prefix string)
 		Transport:     transport,
 		FlushInterval: -1,
 		ModifyResponse: func(resp *http.Response) error {
+			q.Lock()
+			if t := q.traffic[id]; t != nil {
+				t.served = time.Now()
+			}
+			q.Unlock()
+			rules.setHeaders(resp.Header, strings.TrimPrefix(r.URL.Path, prefix))
 			// Under /s/NAME/ a user's site shares the panel's origin. A CSP
 			// sandbox gives it an opaque origin, so it cannot read the
 			// panel's storage or call the API with the administrator's key.
@@ -1099,10 +1142,24 @@ func (q *queue) tunnel(w http.ResponseWriter, r *http.Request, keyHash string) {
 		conn.Close()
 		return
 	}
-	select {
-	case h.tunnels <- conn:
-	default:
-		conn.Close()
+	keepNewest(h.tunnels, conn)
+}
+
+// keepNewest adds an idle connection to a pool, dropping the oldest from a
+// full one. Agents renew idle connections every 50 seconds; refusing the new
+// ones for the dead would make both sides reconnect in a tight loop.
+func keepNewest(pool chan net.Conn, conn net.Conn) {
+	for {
+		select {
+		case pool <- conn:
+			return
+		default:
+		}
+		select {
+		case old := <-pool:
+			old.Close()
+		default:
+		}
 	}
 }
 
@@ -1393,11 +1450,11 @@ func (q *queue) hostingAdmin(a hostingAdmin, now time.Time) (any, error) {
 
 func validQuota(u Quota) bool {
 	ok := func(v, max int) bool { return v == Unlimited || v >= 0 && v <= max }
-	if len(u.Access) == 0 || len(u.Access) > 2 {
+	if len(u.Access) == 0 || len(u.Access) > 3 {
 		return false
 	}
 	for i, a := range u.Access {
-		if a != accessHosting && a != accessCompute || slices.Contains(u.Access[:i], a) {
+		if a != accessHosting && a != accessCompute && a != accessStorage || slices.Contains(u.Access[:i], a) {
 			return false
 		}
 	}
@@ -1450,6 +1507,7 @@ type hostView struct {
 	Name, Direct, Observed, Route string
 	DirectMS, TunnelMS, Listen    int
 	Shared, Probing               bool
+	Builders                      []string `json:",omitempty"`
 	Checked                       int64
 	Total, Free                   Resources
 	Replicas                      int
@@ -1599,7 +1657,7 @@ func (q *queue) hostingView(t *Tenant) hostingView {
 		if !p.Hosting {
 			continue
 		}
-		hv := hostView{Name: p.Name, Shared: q.Shared[p.Name], Total: p.Resources, Free: q.free(session)}
+		hv := hostView{Builders: p.Builders, Name: p.Name, Shared: q.Shared[p.Name], Total: p.Resources, Free: q.free(session)}
 		if h := q.hosts[session]; h != nil {
 			hv.Direct, hv.Observed, hv.Listen, hv.Probing = h.Direct, h.Observed, h.Listen, h.Probing
 			hv.DirectMS, hv.TunnelMS, hv.Checked = int(h.DirectRTT.Milliseconds()), int(h.TunnelRTT.Milliseconds()), h.Checked.Unix()
@@ -1646,6 +1704,10 @@ func (q *queue) hostingAPI(w http.ResponseWriter, r *http.Request, admin, worker
 		if !ok {
 			http.NotFound(w, r)
 		}
+		return
+	}
+	if token, ok := strings.CutPrefix(path, "deploy/"); ok && (r.Method == "POST" || r.Method == "GET") {
+		q.deployHook(w, r, token)
 		return
 	}
 	if id, ok := strings.CutPrefix(path, "github/"); ok && r.Method == "POST" {
@@ -1793,6 +1855,8 @@ func (q *queue) hostingAgent(w http.ResponseWriter, r *http.Request, path, worke
 		q.receiveOutput(w, r, h)
 	case "storage-imported":
 		q.receiveImported(w, r, h)
+	case "storage-attached":
+		q.serveAttached(w, r, h)
 	case "storage-chunk-key":
 		q.issueChunkKey(w, r, h)
 	case "buildlog":

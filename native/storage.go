@@ -82,6 +82,8 @@ type StoredFile struct {
 	Raw bool `json:",omitempty"`
 	// ETag of an object uploaded through the S3 API.
 	ETag string `json:",omitempty"`
+	// Modified is the time a client set (WebDAV); 0 means Created.
+	Modified int64 `json:",omitempty"`
 }
 
 func (q *queue) storedFile(id string) *StoredFile {
@@ -140,11 +142,7 @@ func (q *queue) storageTunnel(w http.ResponseWriter, r *http.Request, keyHash st
 		conn.Close()
 		return
 	}
-	select {
-	case pool <- conn:
-	default:
-		conn.Close()
-	}
+	keepNewest(pool, conn)
 }
 
 // storeConn takes an idle connection to a device and checks it is alive.
@@ -369,7 +367,7 @@ func chunkSize(total int64, requested int) int64 {
 		size = int64(requested) << 20
 	}
 	if total > 0 {
-		need := (total + maxParts - 12) / (maxParts - 11)
+		need := (total + maxChunks - 12) / (maxChunks - 11)
 		size = max(size, (need+1<<20-1)>>20<<20)
 	} else if requested == 0 {
 		size = 256 << 20
@@ -530,8 +528,8 @@ func (q *queue) uploadWith(ctx context.Context, body io.Reader, f StoredFile, ch
 		f.Chunks = append(f.Chunks, digest)
 		f.Sizes = append(f.Sizes, size)
 		f.Size += size
-		if len(f.Chunks) > maxParts {
-			return f, bad(fmt.Sprintf("Файл делится более чем на %d кусков; увеличьте размер куска", maxParts))
+		if len(f.Chunks) > maxChunks {
+			return f, bad(fmt.Sprintf("Файл делится больше чем на %d частей; увеличьте размер части", maxChunks))
 		}
 		if progress != nil {
 			if err := progress(f); err != nil {
@@ -541,9 +539,6 @@ func (q *queue) uploadWith(ctx context.Context, body io.Reader, f StoredFile, ch
 	}
 	if progress != nil {
 		return f, nil
-	}
-	if f.Size == 0 {
-		return f, bad("Файл пуст")
 	}
 	q.Lock()
 	defer q.Unlock()
@@ -633,6 +628,8 @@ func (q *queue) openBlob(digest, avoid string, offset, length int64) (io.ReadClo
 	return nil, 0, errors.New("данные недоступны: устройства с копиями этого куска не в сети")
 }
 
+var errNoPlace = errors.New("нет устройства для новой копии")
+
 // copyBlob makes one more copy of a chunk on another device.
 func (q *queue) copyBlob(digest string, owner string) error {
 	q.Lock()
@@ -640,7 +637,7 @@ func (q *queue) copyBlob(digest string, owner string) error {
 	hs := q.storageHolders(owner, int(b.Size>>20)+1, b.Holders)
 	q.Unlock()
 	if len(hs) == 0 {
-		return errors.New("нет устройства для новой копии")
+		return errNoPlace
 	}
 	if hs[0].session == "" {
 		return q.copyToS3(hs[0].name, digest)
@@ -882,9 +879,12 @@ func (s *storer) tunnel() {
 	// Recycle idle connections before proxies on the way drop them.
 	timer := time.AfterFunc(50*time.Second, func() { rwc.Close() })
 	br := bufio.NewReaderSize(rwc, 64<<10)
-	first := true
+	first, opened := true, time.Now()
 	for {
 		line, err := br.ReadString('\n')
+		if first && err != nil && time.Since(opened) < 5*time.Second {
+			time.Sleep(3 * time.Second) // Main hung up at once: do not hammer it
+		}
 		if first {
 			first = false
 			if !timer.Stop() {

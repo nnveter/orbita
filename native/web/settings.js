@@ -9,6 +9,7 @@ function settingsLede() {
 
 const setSections = [
   ['general', 'settings', 'Общие'],
+  ['notify', 'journal', 'Уведомления'],
   ['storage', 'storage', 'Хранилище'],
   ['tasks', 'tasks', 'Задачи'],
   ['devices', 'devices', 'Устройства'],
@@ -49,6 +50,12 @@ ${section(
       `<input id="csURL" value="${esc(s.PublicURL || '')}" placeholder="https://cluster.example.com" autocomplete="off" spellcheck="false">`,
       'csURL',
     ),
+)}
+${section(
+  'notify',
+  'Уведомления',
+  'Об ошибках задач, устройствах, которые перестали отвечать, и нехватке места на Main.',
+  setRow('Куда сообщать', 'Входящий адрес Slack, Discord или Mattermost. Для Telegram: <code>https://api.telegram.org/bot…/sendMessage?chat_id=…</code>', `<span class="${s.Notify ? 'pair' : 'wide'}"><input id="csNotify" type="url" value="${esc(s.Notify || '')}" placeholder="https://…" autocomplete="off">${s.Notify ? '<button type="button" class="ghost" data-cs-notify>Проверить</button>' : ''}</span>`, 'csNotify'),
 )}
 ${section(
   'storage',
@@ -172,6 +179,7 @@ async function saveSettings(extra = {}) {
     ? {
         Name: v('csName').trim(),
         PublicURL: v('csURL').trim(),
+        Notify: v('csNotify').trim(),
         Copies: +v('csCopies') || 2,
         TrashDays: +v('csTrash') || 7,
         ChunkMiB: +v('csChunk') || 0,
@@ -229,9 +237,13 @@ document.addEventListener('click', async (e) => {
     $('set-' + nav.dataset.setNav)?.scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block: 'start' });
     return;
   }
-  const b = e.target.closest('[data-cs-origin],[data-cs-backup],[data-cs-wizard],[data-cs-reset]');
+  const b = e.target.closest('[data-cs-notify],[data-cs-origin],[data-cs-backup],[data-cs-wizard],[data-cs-reset]');
   if (!b) return;
   try {
+    if (b.matches('[data-cs-notify]')) {
+      await act('notify-test');
+      toast('Сообщение отправлено');
+    }
     if (b.matches('[data-cs-origin]')) {
       $('csURL').value = location.origin;
       markDirty();

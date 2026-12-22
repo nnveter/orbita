@@ -15,6 +15,7 @@
     <script defer src="/storage.js"></script>
     <script defer src="/settings.js"></script>
     <script defer src="/newtask.js"></script>
+    <script defer src="/project.js"></script>
     <script defer src="/hosting.js"></script>
   </head>
   <body>
@@ -46,9 +47,11 @@
         <a href="#home" class="brand" aria-label="Орбита, обзор"><span class="mark" aria-hidden="true"><i></i></span><b>Орбита</b></a>
         <nav aria-label="Разделы">
           <a href="#home"><span data-icon="overview"></span><b>Обзор</b></a>
+          <small class="navGroup">Работа</small>
           <a href="#jobs"><span data-icon="tasks"></span><b>Задачи</b><em id="navJobs"></em></a>
           <a href="#hosting"><span data-icon="globe"></span><b>Хостинг</b><em id="navHosting"></em></a>
           <a href="#storage"><span data-icon="storage"></span><b>Хранилище</b></a>
+          <small class="navGroup admin">Кластер</small>
           <a href="#nodes"><span data-icon="devices"></span><b>Устройства</b><em id="navNodes"></em></a>
           <a href="#users"><span data-icon="users"></span><b>Пользователи</b><em id="navUsers"></em></a>
           <a href="#account"><span data-icon="users"></span><b>Лимиты</b></a>
@@ -66,7 +69,7 @@
       </aside>
 
       <main>
-        <header class="top">
+        <header class="top" id="titleRow">
           <div>
             <h1 id="page">Обзор</h1>
             <p id="lede" class="lede"></p>
@@ -123,10 +126,13 @@
           <div id="pager" class="pager"></div>
         </section>
 
+        <section id="view-new" class="view" hidden><div id="newBody"></div></section>
+
         <section id="view-nodes" class="view" hidden>
-          <div id="nodeList" class="devices"></div>
+          <div id="nodeList" class="devCards"></div>
           <div class="block">
             <div class="head"><h2>Ключи устройств</h2></div>
+            <p class="legend">По ключу устройство подключается к Main. Отзовите ключ, если устройство больше не должно работать в кластере.</p>
             <div id="keyList" class="keys"></div>
           </div>
         </section>

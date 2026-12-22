@@ -200,7 +200,7 @@ func deliver(target string, ev cloudEvent) {
 
 // runImage runs a task in a container: stdin and stdout are the task's,
 // CPU and memory are enforced by Docker, files are mounted read-only.
-func runImage(ctx context.Context, j Job, stdin io.Reader, out io.Writer, node Node, outDir string) error {
+func runImage(ctx context.Context, j Job, stdin io.Reader, out io.Writer, node Node, outDir, files string) error {
 	dir, err := os.MkdirTemp(workDir("tmp"), "task-*")
 	if err != nil {
 		return err
@@ -208,10 +208,13 @@ func runImage(ctx context.Context, j Job, stdin io.Reader, out io.Writer, node N
 	defer os.RemoveAll(dir)
 	name := "orbita-task-" + strings.ToLower(j.ID)
 	args := []string{"run", "--rm", "-i", "--name", name, "--label", "orbita.agent=" + node.Name,
-		"--cpus", fmt.Sprint(j.CPU), "--memory", fmt.Sprintf("%dm", j.MiB), "--memory-swap", fmt.Sprintf("%dm", j.MiB), "--pids-limit", "4096",
+		"--cpus", fmt.Sprint(j.CPU), "--memory", fmt.Sprintf("%dm", j.MiB), "--memory-swap", fmt.Sprintf("%dm", j.MiB), "--pids-limit", "4096", "--cpu-shares", "256", "--oom-score-adj", "500",
 		"-e", fmt.Sprintf("CLUSTER_PART=%d", j.Index), "-e", "CLUSTER_TASK=" + j.root(), "-e", fmt.Sprintf("CLUSTER_CPU=%d", j.CPU), "-e", fmt.Sprintf("CLUSTER_MEMORY_MIB=%d", j.MiB)}
 	if j.GPU {
 		args = append(args, "--gpus", "all")
+	}
+	for _, e := range gpuEnv(j) {
+		args = append(args, "-e", e)
 	}
 	for k, v := range j.Env {
 		if k == "CLUSTER_MESH_URL" {
@@ -246,11 +249,21 @@ func runImage(ctx context.Context, j Job, stdin io.Reader, out io.Writer, node N
 			}
 		}
 	}
+	if files != "" {
+		args = append(args, "-v", files+":"+filesInBox+":ro", "-e", "CLUSTER_FILES="+filesInBox)
+		if j.PerFile {
+			args = append(args, "-e", "CLUSTER_INPUT_FILE="+filesInBox+"/"+j.Input)
+		}
+	}
 	if j.Workdir != "" {
 		args = append(args, "-w", j.Workdir)
 	}
 	args = append(args, j.Image)
-	args = append(args, j.Args...)
+	command := slices.Clone(j.Args)
+	if stdin, err = fillInput(command, stdin); err != nil {
+		return err
+	}
+	args = append(args, command...)
 	cmd := exec.CommandContext(ctx, "docker", args...)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = stdin, out, out
 	// Stopping the client leaves the container running; remove it.

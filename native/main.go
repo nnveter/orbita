@@ -142,6 +142,9 @@ func main() {
 				q.reconcileBuilds()
 				q.failBrokenDeps(now)
 				q.runSchedules(now)
+				q.runCrons(now)
+				q.watchSites(now)
+				q.watchCluster(now)
 				q.dropMesh()
 				q.sendNotifications()
 				q.pruneDeployments()
@@ -154,10 +157,14 @@ func main() {
 			for now := range time.Tick(time.Minute) {
 				q.recheckDomains(now)
 				q.pollGitHub()
+				if now.Minute()%5 == 0 {
+					q.saveStats()
+				}
 			}
 		}()
+		q.loadStats()
 		go q.storageLoop()
-		s := &http.Server{Addr: *addr, Handler: q.api(admin, worker), ReadTimeout: 10 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second}
+		s := &http.Server{Addr: *addr, Handler: q.api(admin, worker), ReadHeaderTimeout: 20 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: time.Minute, IdleTimeout: 2 * time.Minute}
 		log.Printf("main %s listening on %s", version, *addr)
 		log.Fatal(s.ListenAndServe())
 	case "storage":
@@ -279,7 +286,7 @@ func main() {
 		capDisk := max(0, totalDisk-diskReserve(totalDisk))
 		disk := min(diskFlag.resolve(max(0, freeDisk-diskReserve(totalDisk))), capDisk)
 		log.Printf("work folder %s: %d GiB free, offering %d GiB", workRoot, freeDisk>>10, disk>>10)
-		n := Node{InputStream: true, ReadsBlobs: true, Storage: storage && disk > 0, Resources: r, Name: name, OS: runtime.GOOS, Session: rand.Text(), Version: version, Level: agentLevel, Code: allowCode,
+		n := Node{InputStream: true, ReadsBlobs: true, Storage: storage && disk > 0, Resources: r, Name: name, OS: runtime.GOOS, Arch: runtime.GOARCH, Session: rand.Text(), Version: version, Level: agentLevel, Code: allowCode,
 			DiskMiB: disk, Capacity: cap, CapacityDiskMiB: capDisk, CanCode: allowCode, CanHosting: allowHosting}
 		if allowCode {
 			log.Print("uploaded programs are allowed on this device (-allow-code)")

@@ -15,8 +15,15 @@ if ($LASTEXITCODE) {throw 'Windows build failed'}
 $env:GOOS = "linux"
 go build -trimpath -ldflags="-s -w" -o bin/cluster .
 if ($LASTEXITCODE) {throw 'Linux build failed'}
-docker build -t local/cluster-node:1.5 .
+# Agents Main hands out to other devices.
+foreach ($t in 'linux/arm64','darwin/arm64','darwin/amd64','android/arm64') {
+    $env:GOOS,$env:GOARCH=$t -split '/'
+    go build -trimpath -ldflags="-s -w" -o "bin/cluster-$($env:GOOS)-$($env:GOARCH)" .
+    if ($LASTEXITCODE) {throw "$t build failed"}
+}
+$env:GOOS="linux"; $env:GOARCH="amd64"
+docker build -t local/cluster-node:1.6 .
 if ($LASTEXITCODE) {throw 'Docker build failed'}
-docker image save -o bin/cluster-amd64.tar local/cluster-node:1.5
+docker image save -o bin/cluster-amd64.tar local/cluster-node:1.6
 if ($LASTEXITCODE) {throw 'Docker export failed'}
 

@@ -83,6 +83,14 @@ func under(p, folder string) bool {
 	return folder == "" || p == folder || strings.HasPrefix(p, folder+"/")
 }
 
+// modTime is when the contents changed, as the client that stored them says.
+func (f StoredFile) modTime() time.Time {
+	if f.Modified > 0 {
+		return time.Unix(f.Modified, 0)
+	}
+	return time.Unix(f.Created, 0)
+}
+
 func (f StoredFile) live() bool { return f.Deleted == 0 && f.Superseded == 0 }
 
 // visible reports whether the viewer (nil: the administrator) may read the
@@ -131,7 +139,13 @@ func (q *queue) commitFile(db *database, f StoredFile) {
 	db.Files = slices.Clone(db.Files)
 	now := time.Now().Unix()
 	if i := q.liveFile(db.Files, f.Owner, f.Name); i >= 0 {
-		db.Files[i].Superseded = now
+		if db.Files[i].Size == 0 {
+			// Network drives create an empty file and then write it: an
+			// empty file is not worth a version.
+			db.Files = slices.Delete(db.Files, i, i+1)
+		} else {
+			db.Files[i].Superseded = now
+		}
 	}
 	db.Files = append(db.Files, f)
 	// Keep at most maxVersions earlier versions.
@@ -182,6 +196,100 @@ func (q *queue) removeFiles(db *database, gone func(StoredFile) bool) int {
 	return n
 }
 
+// purgeFiles deletes files for good together with their earlier versions,
+// unless another file of that name is left: nothing would show them.
+func (q *queue) purgeFiles(db *database, gone func(StoredFile) bool) int {
+	names, left := map[filePath]bool{}, map[filePath]bool{}
+	for _, f := range db.Files {
+		switch k := (filePath{f.Owner, f.Name}); {
+		case gone(f):
+			names[k] = true
+		case f.Superseded == 0:
+			left[k] = true
+		}
+	}
+	return q.removeFiles(db, func(f StoredFile) bool {
+		k := filePath{f.Owner, f.Name}
+		return gone(f) || f.Superseded > 0 && names[k] && !left[k]
+	})
+}
+
+// fixStorePath turns any text into a path the file manager can open: names
+// of tasks become folders, and those may hold "//", dots or spaces.
+func fixStorePath(p string) string {
+	var parts []string
+	for _, part := range strings.Split(strings.ReplaceAll(p, "\\", "/"), "/") {
+		part = strings.TrimSpace(strings.Map(func(r rune) rune {
+			if r < 32 || r == 127 {
+				return -1
+			}
+			return r
+		}, part))
+		if part == "" || part == "." || part == ".." {
+			continue
+		}
+		for len(part) > 200 {
+			part = strings.TrimSpace(strings.ToValidUTF8(part[:200], ""))
+		}
+		parts = append(parts, part)
+	}
+	// Too long: the last parts tell the most, the first ones group files.
+	for len(strings.Join(parts, "/")) > 500 && len(parts) > 1 {
+		parts = slices.Delete(parts, len(parts)/2, len(parts)/2+1)
+	}
+	if len(parts) == 0 {
+		return "file"
+	}
+	return strings.Join(parts, "/")
+}
+
+// repairNames gives a proper path to files that earlier versions stored
+// under one the file manager could not open. Called when the queue opens.
+func (q *queue) repairNames() error {
+	broken := func(p string) bool { c, ok := cleanStorePath(p); return !ok || c != p || p == "" }
+	if !slices.ContainsFunc(q.Files, func(f StoredFile) bool { return broken(f.Name) }) &&
+		!slices.ContainsFunc(q.Folders, func(f Folder) bool { return broken(f.Path) }) {
+		return nil
+	}
+	db := q.database
+	db.Files, db.Folders = slices.Clone(q.Files), slices.Clone(q.Folders)
+	names := newNames(db.Files)
+	for i, f := range db.Files {
+		if broken(f.Name) {
+			db.Files[i].Name = names.take(f.Owner, fixStorePath(f.Name))
+		}
+	}
+	for i, f := range db.Folders {
+		if broken(f.Path) {
+			db.Folders[i].Path = fixStorePath(f.Path)
+		}
+	}
+	return q.save(db)
+}
+
+// pathSet finds free names without scanning all files for each one.
+type pathSet map[filePath]bool
+
+func newNames(files []StoredFile) pathSet {
+	s := pathSet{}
+	for _, f := range files {
+		if f.live() {
+			s[filePath{f.Owner, f.Name}] = true
+		}
+	}
+	return s
+}
+
+func (s pathSet) take(owner, p string) string {
+	ext := path.Ext(p)
+	stem, name := strings.TrimSuffix(p, ext), p
+	for i := 2; s[filePath{owner, name}]; i++ {
+		name = fmt.Sprintf("%s (%d)%s", stem, i, ext)
+	}
+	s[filePath{owner, name}] = true
+	return name
+}
+
 // expireStorage empties the trash after a week and drops stale upload
 // sessions. Called with q locked.
 func (q *queue) expireStorage(now time.Time) {
@@ -192,7 +300,7 @@ func (q *queue) expireStorage(now time.Time) {
 		return
 	}
 	db := q.database
-	q.removeFiles(&db, old)
+	q.purgeFiles(&db, old)
 	db.Uploads = slices.DeleteFunc(slices.Clone(q.Uploads), stale)
 	db.S3Uploads = slices.DeleteFunc(slices.Clone(q.S3Uploads), staleS3)
 	q.save(db)
@@ -211,6 +319,17 @@ type fsRequest struct {
 	Folder   string
 	Offset   int64
 	Target   *S3Target `json:",omitempty"` // an external bucket to save
+}
+
+// moveFile gives the file i a new path; its earlier versions follow.
+func moveFile(files []StoredFile, i int, name string) {
+	owner, old := files[i].Owner, files[i].Name
+	files[i].Name = name
+	for k := range files {
+		if files[k].Superseded > 0 && files[k].Owner == owner && files[k].Name == old {
+			files[k].Name = name
+		}
+	}
 }
 
 func uniqueName(files []StoredFile, owner, p string) string {
@@ -292,7 +411,7 @@ func (q *queue) fsAction(a fsRequest, owner *string, now time.Time) (any, error)
 			}
 			target := uniqueName(db.Files, db.Files[i].Owner, strings.TrimPrefix(dest+"/"+path.Base(db.Files[i].Name), "/"))
 			if a.Action == "move" {
-				db.Files[i].Name = target
+				moveFile(db.Files, i, target)
 			} else {
 				c := db.Files[i]
 				c.ID, c.Name, c.Created = rand.Text(), target, now.Unix()
@@ -306,14 +425,20 @@ func (q *queue) fsAction(a fsRequest, owner *string, now time.Time) (any, error)
 				return nil, bad("Папку нельзя переместить в неё саму")
 			}
 			to := strings.TrimPrefix(dest+"/"+path.Base(src), "/")
+			if to == src && a.Action == "move" {
+				continue
+			}
+			names := newNames(db.Files)
 			for k := range slices.Clone(db.Files) {
 				f := db.Files[k]
 				if !f.live() || !under(f.Name, src) || !q.writable(f.Owner, f.Name, owner) {
 					continue
 				}
-				name := to + strings.TrimPrefix(f.Name, src)
+				// A file already there keeps its name; two files under one
+				// name would hide each other.
+				name := names.take(f.Owner, to+strings.TrimPrefix(f.Name, src))
 				if a.Action == "move" {
-					db.Files[k].Name = name
+					moveFile(db.Files, k, name)
 				} else {
 					c := f
 					c.ID, c.Name, c.Created = rand.Text(), name, now.Unix()
@@ -346,16 +471,20 @@ func (q *queue) fsAction(a fsRequest, owner *string, now time.Time) (any, error)
 			if q.liveFile(db.Files, db.Files[i].Owner, target) >= 0 {
 				return nil, bad("Файл с таким именем уже есть")
 			}
-			db.Files[i].Name = target
+			moveFile(db.Files, i, target)
 		} else if len(a.Folders) == 1 {
 			src, ok := cleanStorePath(a.Folders[0])
 			if !ok || src == "" {
 				return nil, bad("Папка не найдена")
 			}
 			to := strings.TrimPrefix(parentOf(src)+"/"+name, "/")
+			if to == src {
+				break
+			}
+			names := newNames(db.Files)
 			for k, f := range db.Files {
 				if f.live() && under(f.Name, src) && q.writable(f.Owner, f.Name, owner) {
-					db.Files[k].Name = to + strings.TrimPrefix(f.Name, src)
+					moveFile(db.Files, k, names.take(f.Owner, to+strings.TrimPrefix(f.Name, src)))
 				}
 			}
 			for k, f := range db.Folders {
@@ -386,7 +515,9 @@ func (q *queue) fsAction(a fsRequest, owner *string, now time.Time) (any, error)
 				db.Folders = slices.DeleteFunc(db.Folders, func(x Folder) bool { return x.Owner == me && under(x.Path, src) })
 			}
 		}
-		if a.Action != "purge" && slices.ContainsFunc(q.Jobs, func(j Job) bool { return ids[j.Dataset] && j.State == "pending" }) {
+		if a.Action != "purge" && slices.ContainsFunc(q.Jobs, func(j Job) bool {
+			return j.State == "pending" && (ids[j.Dataset] || slices.ContainsFunc(j.Attach, func(a Attachment) bool { return ids[a.File] }))
+		}) {
 			return nil, bad("Файл используется выполняющейся задачей")
 		}
 		switch a.Action {
@@ -407,11 +538,26 @@ func (q *queue) fsAction(a fsRequest, owner *string, now time.Time) (any, error)
 				}
 			}
 		case "purge":
-			q.removeFiles(&db, func(f StoredFile) bool { return ids[f.ID] && f.Deleted > 0 })
+			q.purgeFiles(&db, func(f StoredFile) bool { return ids[f.ID] && f.Deleted > 0 })
 		}
 	case "empty-trash":
-		q.removeFiles(&db, func(f StoredFile) bool { return f.Deleted > 0 && q.writable(f.Owner, f.Name, owner) })
+		q.purgeFiles(&db, func(f StoredFile) bool { return f.Deleted > 0 && q.writable(f.Owner, f.Name, owner) })
+	case "version-delete":
+		// Earlier versions leave for good, one by one or all at once.
+		ids := map[string]bool{}
+		for _, id := range a.IDs {
+			if _, err := find(id); err != nil {
+				return nil, err
+			}
+			ids[id] = true
+		}
+		q.removeFiles(&db, func(f StoredFile) bool {
+			return f.Superseded > 0 && (ids[f.ID] || len(ids) == 0 && a.Name == "all" && q.writable(f.Owner, f.Name, owner))
+		})
 	case "version-restore":
+		if len(a.IDs) == 0 {
+			return nil, bad("Версия не найдена")
+		}
 		i, err := find(a.IDs[0])
 		if err != nil || db.Files[i].Superseded == 0 {
 			return nil, bad("Версия не найдена")
@@ -531,7 +677,7 @@ func (q *queue) serveStored(w http.ResponseWriter, r *http.Request, f StoredFile
 	w.Header().Set("Content-Disposition", fmt.Sprintf("%s; filename*=UTF-8''%s", disposition, urlPathEscape(path.Base(f.Name))))
 	rd := q.openFile(f)
 	defer rd.Close()
-	http.ServeContent(w, r, "", time.Unix(f.Created, 0), rd)
+	http.ServeContent(w, r, "", f.modTime(), rd)
 }
 
 // serveFolderZip streams the files of a folder as a zip archive without
@@ -556,7 +702,7 @@ func (q *queue) serveFolderZip(w http.ResponseWriter, folder string, owner *stri
 	defer zw.Close()
 	for _, f := range files {
 		rel := strings.TrimPrefix(strings.TrimPrefix(f.Name, folder), "/")
-		h := &zip.FileHeader{Name: rel, Method: zip.Store, Modified: time.Unix(f.Created, 0)}
+		h := &zip.FileHeader{Name: rel, Method: zip.Store, Modified: f.modTime()}
 		h.UncompressedSize64 = uint64(f.Size)
 		out, err := zw.CreateHeader(h)
 		if err != nil {
@@ -603,7 +749,7 @@ func (q *queue) serveSelectionZip(w http.ResponseWriter, ids, folders []string, 
 	zw := zip.NewWriter(w)
 	defer zw.Close()
 	for _, e := range files {
-		h := &zip.FileHeader{Name: e.name, Method: zip.Store, Modified: time.Unix(e.f.Created, 0)}
+		h := &zip.FileHeader{Name: e.name, Method: zip.Store, Modified: e.f.modTime()}
 		h.UncompressedSize64 = uint64(e.f.Size)
 		out, err := zw.CreateHeader(h)
 		if err != nil {

@@ -70,13 +70,21 @@ func agentDigest(platform string) string {
 	return sum
 }
 
-// updateFor is the agent an agent on os should run, "" without updates.
+// platform names the build of an agent; agents before 1.6 were amd64 only.
+func (n Node) platform() string {
+	if n.Arch == "" {
+		return n.OS + "-amd64"
+	}
+	return n.OS + "-" + n.Arch
+}
+
+// updateFor is the agent an agent should run, "" without updates.
 // Called with q locked.
-func (q *queue) updateFor(os string) string {
-	if q.Settings.NoAgentUpdates || os != "windows" && os != "linux" {
+func (q *queue) updateFor(n Node) string {
+	if q.Settings.NoAgentUpdates || n.Arch == "" && n.OS != "windows" && n.OS != "linux" {
 		return ""
 	}
-	return agentDigest(os + "-amd64")
+	return agentDigest(n.platform())
 }
 
 /* Agent */
@@ -108,7 +116,7 @@ func ownDigest() string {
 
 // canSelfUpdate tells whether this agent can replace its own file.
 func canSelfUpdate() error {
-	if runtime.GOARCH != "amd64" || runtime.GOOS != "windows" && runtime.GOOS != "linux" {
+	if agentFiles[runtime.GOOS+"-"+runtime.GOARCH] == "" {
 		return errors.New("платформа без готовых сборок")
 	}
 	if fileExists("/.dockerenv") {
@@ -136,7 +144,7 @@ func (a *agent) selfUpdate(want string) error {
 	if p, err := filepath.EvalSymlinks(exe); err == nil {
 		exe = p
 	}
-	platform := runtime.GOOS + "-amd64"
+	platform := runtime.GOOS + "-" + runtime.GOARCH
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, "GET", a.base+"/agent/"+platform, nil)
@@ -223,13 +231,13 @@ func (a *agent) maybeUpdate(idle bool) {
 	}
 }
 
-// agentBuilds tells the panel which build agents of each system should run.
+// agentBuilds tells the panel which build agents of each platform should run.
 // Called with q locked.
 func (q *queue) agentBuilds() map[string]string {
 	out := map[string]string{}
-	for _, os := range []string{"windows", "linux"} {
-		if d := agentDigest(os + "-amd64"); len(d) >= 12 {
-			out[os] = d[:12]
+	for platform := range agentFiles {
+		if d := agentDigest(platform); len(d) >= 12 {
+			out[platform] = d[:12]
 		}
 	}
 	return out

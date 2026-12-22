@@ -34,7 +34,11 @@ type request struct {
 	Binary     []byte
 	Batch      []string
 	Split      bool
-	sources    []*source
+	// Reuse takes the code of an earlier task instead of a new upload.
+	Reuse string `json:",omitempty"`
+	// AttachIDs are files and folders of the storage to place next to runs.
+	AttachIDs []string `json:",omitempty"`
+	sources   []*source
 }
 
 const maxWait = 20 * time.Second
@@ -48,13 +52,23 @@ func (q *queue) submit(a request, now time.Time) (any, error) {
 	if t.Timeout == 0 {
 		t.Timeout = 300
 	}
-	if t.Kind == "wasm" {
+	reused := (t.Kind == "wasm" || t.Kind == "program") && len(a.Binary) == 0 && a.Reuse != ""
+	if reused {
+		old, ok := q.find(a.Reuse)
+		if !ok || old.Kind != t.Kind || old.Module == "" || t.Owner != "" && old.Owner != t.Owner {
+			return nil, bad("Задача, код которой используется, не найдена. Приложите файл заново")
+		}
+		if !q.hasModule(old.Module) {
+			return nil, bad("Код прежней задачи больше не хранится. Приложите файл заново")
+		}
+		t.Module, t.File = old.Module, old.File
+	} else if t.Kind == "wasm" {
 		if len(a.Binary) < 8 || len(a.Binary) > maxModule || string(a.Binary[:4]) != "\x00asm" {
 			return nil, bad("Требуется файл .wasm размером до 8 МиБ")
 		}
 		t.Module = digest(a.Binary)
 	}
-	if t.Kind == "program" {
+	if t.Kind == "program" && !reused {
 		if len(a.Binary) == 0 || len(a.Binary) > maxCode {
 			return nil, bad("Загрузите программу или zip-архив проекта до 32 МиБ")
 		}
@@ -69,6 +83,17 @@ func (q *queue) submit(a request, now time.Time) (any, error) {
 	}
 	if t.Blob != "" {
 		return nil, bad("Кусок файла задаётся только через файл хранилища")
+	}
+	// Only Main resolves files: a client names them in AttachIDs.
+	t.Attach = nil
+	if len(a.AttachIDs) > 0 {
+		if t.Kind != "program" && t.Kind != "image" && t.Kind != "local" {
+			return nil, bad("Файлы можно приложить к программе, контейнеру или программе устройства")
+		}
+		var err error
+		if t.Attach, err = q.attachments(a.AttachIDs, t.Owner); err != nil {
+			return nil, err
+		}
 	}
 	distributed := t.Dataset != "" || a.Mode == "distributed" || a.Mode == "auto" && (len(a.Batch) > 1 || t.Kind == "pi" && t.CPU >= 2 && t.MiB >= 256 && !q.canRunWhole(t))
 	if distributed {
@@ -90,8 +115,8 @@ func (q *queue) submit(a request, now time.Time) (any, error) {
 	if len(a.Batch) == 0 {
 		a.Batch = []string{t.Input}
 	}
-	if len(a.Batch) > 100 {
-		return nil, bad("Допускается до 100 задач за один раз")
+	if len(a.Batch) > 500 {
+		return nil, bad("Допускается до 500 задач за один раз")
 	}
 	if err := q.roomFor(len(a.Batch)); err != nil {
 		return nil, err
@@ -104,7 +129,7 @@ func (q *queue) submit(a request, now time.Time) (any, error) {
 		}
 		db.Jobs = append(db.Jobs, Job{Task: t, ID: rand.Text(), Created: now.Unix(), State: "pending"})
 	}
-	if t.Kind == "wasm" || t.Kind == "program" {
+	if len(a.Binary) > 0 && (t.Kind == "wasm" || t.Kind == "program") {
 		if err := q.keepModule(a.Binary); err != nil {
 			return nil, err
 		}
@@ -120,6 +145,12 @@ func (q *queue) action(a request, now time.Time) (any, error) {
 		return q.scheduleAction(a, nil, now)
 	case "purge":
 		return q.purge()
+	case "notify-test":
+		if q.Settings.Notify == "" {
+			return nil, bad("Сначала укажите и сохраните адрес")
+		}
+		q.tellCluster("test", "проверка уведомлений")
+		return true, nil
 	case "cluster-settings":
 		return q.clusterSettings(a.Settings)
 	case "configure", "configure-reset", "reload-profiles":
@@ -321,7 +352,7 @@ func (q *queue) find(id string) (Job, bool) {
 	return Job{}, false
 }
 
-var mimes = map[string]string{"/": "text/html; charset=utf-8", "/app.js": "text/javascript; charset=utf-8", "/style.css": "text/css; charset=utf-8", "/latin.woff2": "font/woff2", "/cyrillic.woff2": "font/woff2", "/art.js": "text/javascript; charset=utf-8", "/favicon.svg": "image/svg+xml", "/theme.js": "text/javascript; charset=utf-8", "/hosting.js": "text/javascript; charset=utf-8", "/users.js": "text/javascript; charset=utf-8", "/storage.js": "text/javascript; charset=utf-8", "/newtask.js": "text/javascript; charset=utf-8", "/settings.js": "text/javascript; charset=utf-8"}
+var mimes = map[string]string{"/": "text/html; charset=utf-8", "/app.js": "text/javascript; charset=utf-8", "/style.css": "text/css; charset=utf-8", "/latin.woff2": "font/woff2", "/cyrillic.woff2": "font/woff2", "/art.js": "text/javascript; charset=utf-8", "/favicon.svg": "image/svg+xml", "/theme.js": "text/javascript; charset=utf-8", "/hosting.js": "text/javascript; charset=utf-8", "/users.js": "text/javascript; charset=utf-8", "/storage.js": "text/javascript; charset=utf-8", "/project.js": "text/javascript; charset=utf-8", "/newtask.js": "text/javascript; charset=utf-8", "/settings.js": "text/javascript; charset=utf-8"}
 
 func (q *queue) api(admin, worker string) http.Handler {
 	isAdmin := func(r *http.Request) bool { return q.admits(bearer(r), admin) }
@@ -365,7 +396,7 @@ func (q *queue) api(admin, worker string) http.Handler {
 			q.authAPI(w, r, admin)
 			return
 		}
-		if r.URL.Path == davPrefix || strings.HasPrefix(r.URL.Path, davPrefix+"/") {
+		if r.URL.Path == davPrefix || strings.HasPrefix(r.URL.Path, davPrefix+"/") || isDAVRoot(r) {
 			q.davAPI(w, r, admin)
 			return
 		}
@@ -397,6 +428,8 @@ func (q *queue) api(admin, worker string) http.Handler {
 				q.hostingAgent(w, r, "storage-output", worker)
 			} else if r.URL.Path == "/storage/imported" {
 				q.hostingAgent(w, r, "storage-imported", worker)
+			} else if r.URL.Path == "/storage/attached" {
+				q.hostingAgent(w, r, "storage-attached", worker)
 			} else if r.URL.Path == "/storage/chunk-key" {
 				q.hostingAgent(w, r, "storage-chunk-key", worker)
 			} else {
@@ -577,6 +610,10 @@ func (q *queue) api(admin, worker string) http.Handler {
 			http.Error(w, "Некорректный запрос", 400)
 			return
 		}
+		if path == "/status" {
+			// An unread body makes some clients lose the answer.
+			io.Copy(io.Discard, io.LimitReader(r.Body, 1<<20))
+		}
 		q.Lock()
 		now := time.Now()
 		q.expire(now)
@@ -607,7 +644,7 @@ func (q *queue) api(admin, worker string) http.Handler {
 			}
 			switch path {
 			case "/config":
-				out := agentConfig{q.Agents[p.Name], q.updateFor(p.OS)}
+				out := agentConfig{q.Agents[p.Name], q.updateFor(p.Node)}
 				q.Unlock()
 				writeReply(w, out, nil)
 				return
@@ -680,11 +717,11 @@ func (q *queue) api(admin, worker string) http.Handler {
 					out, err = q.purgeOwned(t.ID)
 				case strings.HasPrefix(a.Action, "schedule"):
 					out, err = q.scheduleAction(a, t, now)
-				case a.Action != "detail" && a.Action != "cancel" && a.Action != "priority" && a.Action != "repeat" && a.Action != "delete":
+				case a.Action != "detail" && a.Action != "cancel" && a.Action != "priority" && a.Action != "repeat" && a.Action != "repeat-failed" && a.Action != "delete":
 					err = bad("Только для администратора")
 				case !q.owns(t, a.ID):
 					err = bad("Задача не найдена")
-				case a.Action == "repeat":
+				case a.Action == "repeat" || a.Action == "repeat-failed":
 					j, _ := q.find(a.ID)
 					r := request{Task: j.Task}
 					if j.Plan != nil {
@@ -775,6 +812,50 @@ func (q *queue) serveModule(w http.ResponseWriter, r *http.Request, p Poll, key 
 	io.Copy(w, rd)
 }
 
+// panelView is the last state sent to panels of one viewer.
+type panelView struct {
+	body    []byte
+	changed chan struct{}
+	at      time.Time
+	cost    time.Duration
+}
+
+// snapshot returns the state for a viewer as JSON. Panels opened by the same
+// viewer share it, so ten open tabs cost as much as one.
+func (q *queue) snapshot(user string) ([]byte, chan struct{}, time.Duration) {
+	q.Lock()
+	now := time.Now()
+	q.expire(now)
+	q.deadlines(now)
+	if v, ok := q.views[user]; ok && v.changed == q.changed && now.Sub(v.at) < 1500*time.Millisecond {
+		q.Unlock()
+		return v.body, v.changed, v.cost
+	}
+	var state any
+	if user == "" {
+		state = q.status()
+	} else if t := q.tenant(user); t != nil {
+		state = q.tenantStatus(t)
+	}
+	changed := q.changed
+	q.Unlock()
+	if state == nil {
+		return nil, nil, 0
+	}
+	b, err := json.Marshal(state)
+	if err != nil {
+		return nil, nil, 0
+	}
+	cost := time.Since(now)
+	q.Lock()
+	if q.views == nil {
+		q.views = map[string]panelView{}
+	}
+	q.views[user] = panelView{b, changed, now, cost}
+	q.Unlock()
+	return b, changed, cost
+}
+
 // events streams status snapshots as server-sent events. Fetch with the
 // Authorization header. It works through Caddy without buffering.
 func (q *queue) events(w http.ResponseWriter, r *http.Request, user string) {
@@ -785,27 +866,12 @@ func (q *queue) events(w http.ResponseWriter, r *http.Request, user string) {
 	tick := time.NewTicker(2 * time.Second)
 	defer tick.Stop()
 	for {
-		q.Lock()
-		now := time.Now()
-		q.expire(now)
-		q.deadlines(now)
-		var state any
-		if user == "" {
-			state = q.status()
-		} else if t := q.tenant(user); t != nil {
-			state = q.tenantStatus(t)
-		}
-		changed := q.changed
-		q.Unlock()
-		if state == nil {
+		b, changed, cost := q.snapshot(user)
+		if b == nil {
 			return // the account was deleted
 		}
-		b, err := json.Marshal(state)
-		if err != nil {
-			return
-		}
 		rc.SetWriteDeadline(time.Now().Add(30 * time.Second))
-		if _, err = fmt.Fprintf(w, "data: %s\n\n", b); err != nil || rc.Flush() != nil {
+		if _, err := fmt.Fprintf(w, "data: %s\n\n", b); err != nil || rc.Flush() != nil {
 			return
 		}
 		select {
@@ -816,7 +882,7 @@ func (q *queue) events(w http.ResponseWriter, r *http.Request, user string) {
 			select {
 			case <-r.Context().Done():
 				return
-			case <-time.After(250 * time.Millisecond):
+			case <-time.After(max(250*time.Millisecond, min(10*cost, 5*time.Second))):
 			}
 		case <-tick.C:
 		}

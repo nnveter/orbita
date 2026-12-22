@@ -19,6 +19,7 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"sync"
@@ -37,8 +38,11 @@ type hosted struct {
 	restarts, quick int
 	started, next   time.Time
 	alive, halted   bool
-	stop            func()
-	gen             int
+	// ok is the last good health check; a running copy is not declared down
+	// for being slow on a busy computer.
+	ok   time.Time
+	stop func()
+	gen  int
 }
 
 // ring keeps the tail of a replica's output.
@@ -70,7 +74,7 @@ type hoster struct {
 	mu                sync.Mutex
 	reps              map[string]*hosted
 	idle              atomic.Int32
-	wake              chan struct{}
+	wake, taken       chan struct{}
 	tunnelClient      *http.Client
 	ctx               context.Context
 	cancel            context.CancelFunc
@@ -80,7 +84,7 @@ type hoster struct {
 // startHosting runs services assigned by Main until the process exits.
 func startHosting(base, key string, node Node, listen, public string) (*hoster, error) {
 	h := &hoster{base: base, key: key, node: node, public: public, secret: rand.Text() + rand.Text(),
-		reps: map[string]*hosted{}, wake: make(chan struct{}, 1)}
+		reps: map[string]*hosted{}, wake: make(chan struct{}, 1), taken: make(chan struct{}, 1)}
 	h.ctx, h.cancel = context.WithCancel(context.Background())
 	// Tunnels need HTTP/1.1 upgrades, so HTTP/2 is disabled for them.
 	h.tunnelClient = &http.Client{CheckRedirect: client.CheckRedirect, Transport: &http.Transport{
@@ -191,8 +195,14 @@ func (h *hoster) sync(parent context.Context, rtt, wait time.Duration) ([]replic
 		reps = append(reps, r)
 	}
 	h.mu.Unlock()
-	for _, r := range reps {
-		state := h.check(r)
+	states := make([]string, len(reps))
+	var wg sync.WaitGroup
+	for i, r := range reps {
+		wg.Go(func() { states[i] = h.check(r) })
+	}
+	wg.Wait()
+	for i, r := range reps {
+		state := states[i]
 		h.mu.Lock()
 		m.Replicas = append(m.Replicas, replicaReport{ID: r.spec.ID, Service: r.spec.Service, State: state, Error: r.err, Log: clip(r.log.String(), 4096),
 			Port: r.port, Restarts: r.restarts, Revision: r.spec.Revision})
@@ -216,6 +226,15 @@ func (h *hoster) sync(parent context.Context, rtt, wait time.Duration) ([]replic
 	return specs, json.NewDecoder(io.LimitReader(resp.Body, 8<<20)).Decode(&specs)
 }
 
+const (
+	healthPatience = 45 * time.Second // failed checks a running copy may have
+	hungAfter      = 4 * time.Minute
+)
+
+// Each check opens a new connection: a kept one says little about a server
+// that is about to restart.
+var probeTransport = &http.Transport{DisableKeepAlives: true}
+
 // check reports a replica state, probing its health path when it runs.
 func (h *hoster) check(r *hosted) string {
 	h.mu.Lock()
@@ -224,20 +243,34 @@ func (h *hoster) check(r *hosted) string {
 	if !alive || state == "failed" || state == "restarting" {
 		return state
 	}
-	c := http.Client{Timeout: 2 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	c := http.Client{Timeout: 5 * time.Second, Transport: probeTransport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	if path == "" {
 		path = "/"
 	}
 	resp, err := c.Get(fmt.Sprintf("http://127.0.0.1:%d%s", port, path))
-	if err != nil {
-		return "starting"
+	if err == nil {
+		resp.Body.Close()
 	}
-	resp.Body.Close()
-	if resp.StatusCode >= 500 {
+	if err != nil || resp.StatusCode >= 500 {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		if r.halted || !r.alive || r.state != "running" {
+			return r.state
+		}
+		switch silent := time.Since(r.ok); {
+		case silent < healthPatience:
+			return "running" // slow, not down: the process is alive
+		case silent > hungAfter && r.stop != nil:
+			// It answered before and has been silent for minutes: start over.
+			log.Printf("hosting: %s does not answer for %v, restarting", r.spec.Name, silent.Round(time.Second))
+			r.state = "restarting"
+			go r.stop()
+			return "restarting"
+		}
 		return "starting"
 	}
 	h.mu.Lock()
-	r.state = "running"
+	r.state, r.ok = "running", time.Now()
 	h.mu.Unlock()
 	return "running"
 }
@@ -301,7 +334,7 @@ func (h *hoster) fail(r *hosted, gen int, err error) {
 	if r.halted || r.gen != gen {
 		return
 	}
-	r.alive = false
+	r.alive, r.ok = false, time.Time{}
 	if err != nil {
 		r.err = clip(err.Error(), 1024)
 		if r.live != nil {
@@ -475,6 +508,10 @@ func webRoot(dir string) string {
 	return dir
 }
 
+// hashedAsset matches files bundlers name by their contents:
+// index-BxK2a9f1.js, main.3f2a91bc.css.
+var hashedAsset = regexp.MustCompile(`[.-]([A-Za-z0-9_]*[0-9][A-Za-z0-9_-]{6,})\.(js|mjs|css|woff2?|png|jpe?g|webp|avif|svg|gif|ico|wasm)$`)
+
 func serveStatic(dir string, port int, spa bool) (func(), <-chan error, error) {
 	ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port))
 	if err != nil {
@@ -491,6 +528,27 @@ func serveStatic(dir string, port int, spa bool) (func(), <-chan error, error) {
 		if spa && !strings.Contains(path.Base(r.URL.Path), ".") {
 			if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(path.Clean("/"+r.URL.Path)))); err != nil {
 				http.ServeFile(w, r, filepath.Join(root, "index.html"))
+				return
+			}
+		}
+		name := path.Clean("/" + r.URL.Path)
+		file := filepath.Join(root, filepath.FromSlash(name))
+		if hashedAsset.MatchString(name) {
+			// A changed file gets another name: keep this one for good.
+			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+		} else {
+			w.Header().Set("Cache-Control", "no-cache")
+		}
+		if _, err := os.Stat(file); err != nil {
+			if info, e := os.Stat(file + ".html"); e == nil && info.Mode().IsRegular() {
+				http.ServeFile(w, r, file+".html") // /about serves about.html
+				return
+			}
+			w.Header().Set("Cache-Control", "no-cache")
+			if page, e := os.ReadFile(filepath.Join(root, "404.html")); e == nil {
+				w.Header().Set("Content-Type", "text/html; charset=utf-8")
+				w.WriteHeader(http.StatusNotFound)
+				w.Write(page)
 				return
 			}
 		}
@@ -533,7 +591,7 @@ func (h *hoster) startApp(s replicaSpec, dir string, port int, out io.Writer) (f
 		fmt.Sprintf("PORT=%d", port), "HOST=127.0.0.1", "BASE_PATH=" + s.Prefix, "ORBITA_SERVICE=" + s.Name,
 		"CLUSTER_CPU=" + fmt.Sprint(s.CPU), "CLUSTER_MEMORY_MIB=" + fmt.Sprint(s.MiB), "TMP=" + tmp, "TEMP=" + tmp, "TMPDIR=" + tmp, "HOME=" + tmp}
 	if runtime.GOOS == "windows" {
-		for _, k := range []string{"SystemRoot", "SystemDrive", "PATHEXT", "COMSPEC", "NUMBER_OF_PROCESSORS"} {
+		for _, k := range []string{"SystemRoot", "SystemDrive", "PATHEXT", "COMSPEC", "NUMBER_OF_PROCESSORS", "ProgramFiles", "ProgramW6432", "ProgramData", "PROCESSOR_ARCHITECTURE"} {
 			if v := os.Getenv(k); v != "" {
 				env = append(env, k+"="+v)
 			}
@@ -552,7 +610,8 @@ func (h *hoster) startApp(s replicaSpec, dir string, port int, out io.Writer) (f
 	for i := range cmd.Args {
 		cmd.Args[i] = os.Expand(cmd.Args[i], func(k string) string { return vars[k] })
 	}
-	if err := cmd.Start(); err != nil {
+	kill, err := startTree(cmd)
+	if err != nil {
 		cancel()
 		os.RemoveAll(tmp)
 		return nil, nil, err
@@ -560,6 +619,7 @@ func (h *hoster) startApp(s replicaSpec, dir string, port int, out io.Writer) (f
 	done := make(chan error, 1)
 	go func() {
 		err := cmd.Wait()
+		kill()
 		os.RemoveAll(tmp)
 		if err == nil {
 			err = errors.New("процесс завершился")
@@ -575,12 +635,15 @@ func (h *hoster) keepTunnels() {
 		h.mu.Lock()
 		need := len(h.reps) > 0
 		h.mu.Unlock()
-		if need && h.idle.Load() < 4 {
+		if need && h.idle.Load() < 8 {
 			h.idle.Add(1)
 			go h.tunnel()
 			continue
 		}
-		time.Sleep(300 * time.Millisecond)
+		select {
+		case <-h.taken: // a request took a tunnel: open the next one now
+		case <-time.After(300 * time.Millisecond):
+		}
 	}
 }
 
@@ -612,10 +675,18 @@ func (h *hoster) tunnel() {
 	}
 	// Recycle idle tunnels so proxies on the way never see stale connections.
 	timer := time.AfterFunc(50*time.Second, func() { rwc.Close() })
+	opened := time.Now()
 	br := bufio.NewReaderSize(rwc, 512)
 	line, err := br.ReadSlice('\n')
+	if err != nil && time.Since(opened) < 5*time.Second {
+		time.Sleep(3 * time.Second) // Main hung up at once: do not hammer it
+	}
 	fresh := timer.Stop()
 	h.idle.Add(-1)
+	select {
+	case h.taken <- struct{}{}:
+	default:
+	}
 	if err != nil || !fresh {
 		rwc.Close()
 		return

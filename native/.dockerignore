@@ -3,6 +3,7 @@
 bin/*
 !bin/cluster
 !bin/cluster.exe
+!bin/cluster-*-*64
 !examples/
 examples/*
 !examples/stats.py

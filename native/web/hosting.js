@@ -28,13 +28,14 @@ function startTenant(access) {
   connect();
 }
 function stopTenant() {
-  document.body.classList.remove('tenant', 'can-hosting', 'can-compute');
+  document.body.classList.remove('tenant', 'can-hosting', 'can-compute', 'can-storage');
   sessionStorage.removeItem('access');
 }
 // syncAccess shows the sections open to the user.
 function syncAccess() {
   document.body.classList.toggle('can-hosting', role !== 'tenant' || can('hosting'));
   document.body.classList.toggle('can-compute', role !== 'tenant' || can('compute'));
+  document.body.classList.toggle('can-storage', role !== 'tenant' || can('storage'));
 }
 
 function joinScreen(code) {
@@ -43,7 +44,7 @@ function joinScreen(code) {
   box.id = 'joinForm';
   box.className = 'auth';
   box.innerHTML = `<div class="mark" aria-hidden="true"><i></i></div><h1>Приглашение в Орбиту</h1>
-<p>Вам предоставлен доступ к кластеру Орбита: размещение проектов и (или) распределённые вычисления в пределах лимитов, установленных администратором. Укажите имя, под которым учётная запись будет отображаться администратору.</p>
+<p>Вам предоставлен доступ к кластеру Орбита: какие разделы открыты, решил администратор. Укажите имя, под которым он вас увидит.</p>
 <label class="field"><span class="sr">Имя пользователя</span><input id="joinName" required minlength="2" maxlength="64" placeholder="Имя пользователя или название команды" autocomplete="name"></label>
 <small id="joinProblem" role="alert"></small>
 <button class="primary wide">Зарегистрироваться</button>`;
@@ -62,7 +63,7 @@ function joinScreen(code) {
       box.innerHTML = `<div class="mark" aria-hidden="true"><i></i></div><h1>Регистрация завершена</h1>
 <p>Ключ для входа учётной записи «${esc(out.Name)}» отображается однократно. Сохраните его в менеджере паролей.</p>
 <div class="keyline"><pre id="joinKey" class="secret">${esc(out.Token)}</pre><button type="button" data-copy="joinKey" title="Скопировать">${icon('copy', 16)}</button></div>
-<button type="button" class="primary wide" id="joinEnter">Перейти к проектам</button>`;
+<button type="button" class="primary wide" id="joinEnter">Войти</button>`;
       $('joinEnter').onclick = () => {
         key = out.Token;
         history.replaceState(null, '', '#hosting');
@@ -91,28 +92,26 @@ function hostingLede() {
   const hosts = h.Hosts || [];
   if (!hosts.length) return 'Для размещения проектов необходимо подключить устройство с разрешённым хостингом.';
   const direct = hosts.filter((x) => x.Route === 'direct').length;
-  const head = ps.length ? `${count(ps.length, 'проект', 'проекта', 'проектов')}, работают ${live}.` : 'Проекты отсутствуют.';
+  const head = ps.length ? `${count(ps.length, 'проект', 'проекта', 'проектов')}, работают ${live}.` : 'Проектов пока нет.';
   return `${head} Сервисы размещаются на ${count(hosts.length, 'устройстве', 'устройствах', 'устройствах')}${direct ? `, с прямым доступом — ${direct}` : ''}.`;
 }
 
 function renderHosting() {
   const h = hs();
-  const tabs =
-    role === 'tenant'
-      ? [['projects', 'Проекты']]
-      : [
-          ['projects', 'Проекты'],
-          ['devices', 'Устройства'],
-        ];
-  put(
-    $('hostTabs'),
-    tabs.length > 1
-      ? tabs.map(([k, t]) => `<button role="tab" data-htab="${k}" aria-pressed="${hostTab === k}" aria-selected="${hostTab === k}">${t}</button>`).join('')
-      : '',
-  );
   $('navHosting').textContent = (h.Projects || []).filter((p) => p.State === 'building' || p.State === 'queued').length || '';
-  const body = { projects: projectsTab, devices: devicesTab }[hostTab] || projectsTab;
-  put($('hostBody'), body(h));
+  if (hostPath()[1] && hostPath()[1] !== 'devices') {
+    put($('hostTabs'), '');
+    return renderProjectPage();
+  }
+  if ($('hostBody').dataset.frame) {
+    delete $('hostBody').dataset.frame;
+    $('hostBody')._html = null;
+    clearInterval(pageTimer);
+  }
+  hostTab = hostPath()[1] === 'devices' && role !== 'tenant' ? 'devices' : 'projects';
+  const tabs = role === 'tenant' ? [] : [['projects', 'Проекты', '#hosting'], ['devices', 'Устройства для хостинга', '#hosting/devices']];
+  put($('hostTabs'), tabs.map(([k, t, href]) => `<a class="tabLink" href="${href}" ${hostTab === k ? 'aria-current="page"' : ''}>${t}</a>`).join(''));
+  put($('hostBody'), hostTab === 'devices' ? devicesTab(h) : projectsTab(h));
 }
 
 const num = (x) => (Math.round(x * 10) / 10).toLocaleString('ru-RU');
@@ -148,7 +147,7 @@ function replicaSummary(s) {
 function projectsTab(h) {
   const ps = h.Projects || [];
   if (!ps.length)
-    return `<div class="start"><h2>Создание первого проекта</h2><ol>
+    return `<div class="start"><h2>Как опубликовать проект</h2><ol>
 <li><span class="n">1</span><div><b>Импортируйте репозиторий</b><span>Укажите репозиторий GitHub. Орбита определит конфигурацию проекта, выполнит сборку на устройстве и назначит адрес.</span></div></li>
 <li><span class="n">2</span><div><b>Автоматическое развёртывание</b><span>Изменения в основной ветке публикуются как основная версия, остальные ветки и запросы на слияние получают отдельные адреса для предварительного просмотра.</span></div></li>
 <li><span class="n">3</span><div><b>Подключите домен</b><span>example.com может обслуживаться одним проектом, а example.com/api — другим. Сертификаты выпускаются автоматически.</span></div></li>
@@ -162,7 +161,7 @@ function projectsTab(h) {
       return `<div class="proj" data-project="${p.ID}" role="button" tabindex="0" data-focus="p-${p.ID}">
   <span class="kind tint" style="--h:${hue(p.ID)}">${icon(p.Kind === 'static' ? 'globe' : 'rocket', 16)}</span>
   <div class="what"><b>${esc(p.Name)}${p.OwnerName && role === 'admin' ? ` <span class="ownerTag">${esc(p.OwnerName)}</span>` : ''}</b><a href="${esc(absolute(url))}" target="_blank" rel="noopener" data-stop>${esc(shortURL(url))}</a></div>
-  <div class="git">${p.Repo ? `<small>${icon('git', 14)}${esc(p.Repo)}<span class="muted"> · ${esc(p.Branch)}</span></small>` : `<small>${icon('upload', 14)}Загрузка архивом</small>`}<small class="muted">${esc((prod || last)?.Message || '—')}${last ? ', ' + ago(last.Created) : ''}</small></div>
+  <div class="git">${p.Repo ? `<small>${icon('git', 14)}${esc(p.Repo)}<span class="muted"> · ${esc(p.Branch)}</span></small>` : `<small>${icon(p.Builder === 'image' ? 'docker' : 'upload', 14)}${p.Builder === 'image' ? esc(p.Image) : 'Загружен архивом'}</small>`}<small class="muted">${esc((prod || last)?.Message || '—')}${last ? ', ' + ago(last.Created) : ''}</small></div>
   <div class="st"><span class="state ${cls}">${text}</span><small>${esc(p.Framework || kindName[p.Kind])}${replicaSummary(p.Service) ? ', ' + replicaSummary(p.Service) : ''}</small></div>
 </div>`;
     })
@@ -187,7 +186,7 @@ function devicesTab(h) {
       const used = x.Total.MiB - x.Free.MiB;
       return `<div class="hostrow">
   <div class="who"><b><i class="dot ${x.Replicas ? 'busy' : 'idle'}"></i><span>${esc(x.Name)}</span></b><small>${route}</small></div>
-  <div class="meters"><div class="track thin"><span class="seg" style="left:0;width:${Math.min(100, (100 * used) / Math.max(1, x.Total.MiB))}%;--h:268"></span></div><small class="muted">${count(x.Replicas, 'копия', 'копии', 'копий')} сервисов, свободно ${mib(x.Free.MiB)} из ${mib(x.Total.MiB)}</small></div>
+  <div class="meters"><div class="track thin"><span class="seg" style="left:0;width:${Math.min(100, (100 * used) / Math.max(1, x.Total.MiB))}%;--h:268"></span></div><small class="muted">${count(x.Replicas, 'копия', 'копии', 'копий')} проектов, свободно ${mib(x.Free.MiB)} из ${mib(x.Total.MiB)}</small></div>
   ${x.Builders?.length ? `<small class="muted builders">Docker: ${x.Builders.map((b) => builderNames[b] || b).join(', ')}</small>` : ''}
   <label class="check" title="Разрешить размещать здесь проекты приглашённых пользователей"><input type="checkbox" data-share="${esc(x.Name)}" ${x.Shared ? 'checked' : ''}>Для пользователей</label>
 </div>`;
@@ -227,78 +226,22 @@ function openServiceById(id) {
   toast('Сервис не связан с проектом');
 }
 
-let projectTab = 'overview';
-function openProject(id, keep = false) {
-  const p = (hs().Projects || []).find((x) => x.ID === id);
-  if (!p) {
-    if (!keep) toast('Проект не найден');
-    return;
-  }
-  const [cls, text] = projectStatus(p);
-  const tabs = [
-    ['overview', 'Обзор'],
-    ['deployments', 'Развёртывания'],
-    ['domains', 'Домены'],
-    ['settings', 'Настройки'],
-  ];
-  const html = `<div class="sheetHead"><span class="state ${cls}">${text}</span><a href="${esc(absolute(p.URL))}" target="_blank" rel="noopener">${esc(shortURL(p.URL))} ${icon('external', 14)}</a></div>
-<div class="chips subtabs" role="tablist">${tabs.map(([k, t]) => `<button role="tab" data-ptab="${k}" aria-pressed="${projectTab === k}">${t}</button>`).join('')}</div>
-<div id="ptab">${{ overview: projectOverview, deployments: projectDeployments, domains: projectDomains, settings: projectSettings }[projectTab](p)}</div>`;
-  if (keep) {
-    // Keep form edits: settings refresh only on explicit open.
-    if (projectTab === 'settings') return;
-    put($('sheetBody'), html);
-    return;
-  }
-  $('sheetBody')._html = html;
-  sheet(p.Name, html, { type: 'project', id, refresh: () => openProject(id, true) });
-  bindProject(p);
-}
-
-function projectOverview(p) {
-  const prod = p.Deployments?.find((d) => d.Production);
-  const s = p.Service;
-  let html = '';
-  if (prod)
-    html += `<dl class="facts">
-<dt>Основная версия</dt><dd><a href="${esc(absolute(p.URL))}" target="_blank" rel="noopener">${esc(shortURL(p.URL))}</a>${p.Domains?.length ? '<br>' + p.Domains.map((d) => `<a href="${esc(d.URL)}" target="_blank" rel="noopener">${esc(d.Domain + (d.Prefix === '/' ? '' : d.Prefix))}</a>${d.Verified ? '' : ' <span class="warnTag">ожидает настройки DNS</span>'}`).join('<br>') : ''}</dd>
-<dt>Версия</dt><dd>${esc(prod.Message || 'Без описания')}<br><span class="muted">${prod.SHA ? `<code>${prod.SHA.slice(0, 7)}</code> ` : ''}${esc(prod.Branch || '')}${prod.Author ? ', ' + esc(prod.Author) : ''}, ${ago(prod.Created)}</span></dd>
-<dt>Источник</dt><dd>${p.Repo ? `<a href="https://github.com/${esc(p.Repo)}" target="_blank" rel="noopener">${esc(p.Repo)}</a>, ветка ${esc(p.Branch)}` : 'Загрузка архивом'}</dd>
-<dt>Обновления</dt><dd>${p.Repo ? (p.HookError ? `<span class="warnTag">${esc(p.HookError)}</span>` : 'Webhook GitHub подключён, изменения развёртываются автоматически') : 'Новые версии загружаются вручную'}</dd>
-<dt>Фреймворк</dt><dd>${esc(p.Framework || '—')}, ${kindName[p.Kind]}</dd>
-</dl>`;
-  else html += `<p class="fit wait">${p.State === 'error' ? `Сборка завершилась ошибкой${p.Deployments?.[0]?.Error ? ': ' + esc(p.Deployments[0].Error.split('\n')[0]) : ''}. Полный журнал доступен в разделе «Развёртывания».` : p.Deployments?.[0]?.Waiting ? `Сборка ожидает в очереди. ${esc(p.Deployments[0].Waiting)}.` : 'Выполняется первое развёртывание. Адрес будет доступен после завершения сборки.'}</p>`;
-  if (s) {
-    html += `<h3>Копии</h3>${s.Waiting ? `<p class="fit wait">${esc(s.Waiting)}</p>` : ''}${
-      s.Items?.length
-        ? `<div class="replicas">${s.Items.map(
-            (r) => `<details><summary><span class="state ${r.State === 'running' ? 'done' : r.State === 'failed' ? 'failed' : 'running'}">${{ running: 'Работает', starting: 'Запускается', assigned: 'Назначена', restarting: 'Перезапуск', failed: 'Сбой' }[r.State] || r.State}</span><b>${esc(r.Device)}</b><span class="muted">${r.Route === 'direct' ? 'напрямую' : 'туннель'} ${r.RTTMS} мс${r.Restarts ? `, перезапусков ${r.Restarts}` : ''}</span></summary>${r.Error ? `<pre class="bad">${esc(r.Error)}</pre>` : ''}<pre>${esc(r.Log || 'Журнал пуст')}</pre><div class="row"><button class="ghost" data-rlog="${r.ID}">${icon('logs', 16)}Журнал в реальном времени</button></div></details>`,
-          ).join('')}</div>`
-        : `<p class="muted">${p.Sleep ? 'Проект приостановлен из-за отсутствия посетителей; первый запрос возобновит его работу.' : 'Копии ещё не запущены.'}</p>`
-    }<p class="hint">${scaleText(p, s)}</p>`;
-  }
-  html += `<div class="actions">${s ? `<button data-paction="${s.Stopped ? 'start' : 'stop'}">${icon(s.Stopped ? 'play' : 'pause', 16)}${s.Stopped ? 'Запустить' : 'Остановить'}</button>` : ''}${
-    p.Repo ? `<button class="primary" data-paction="deploy">${icon('rocket', 16)}Развернуть последнюю версию</button>` : `<label class="button primary">${icon('upload', 16)}Загрузить новую версию<input type="file" data-upload hidden></label>`
-  }</div>`;
-  return html;
-}
-
 function projectDeployments(p) {
   const ds = p.Deployments || [];
-  if (!ds.length) return '<p class="quiet">Развёртывания отсутствуют.</p>';
+  if (!ds.length) return '<p class="quiet">Версий пока нет.</p>';
   return `<div class="deploys">${ds
     .map(
       (d) => `<div class="dep">
   <span class="state ${depClass[d.State]}">${depStates[d.State]}</span>
-  <div class="what"><b>${esc(d.Message || 'Без описания')}</b><small>${d.Production ? '<span class="prodTag">Основная</span> ' : `<span class="ownerTag">${targetName(d)}</span> `}${d.SHA ? `<code>${d.SHA.slice(0, 7)}</code> ` : ''}${esc(d.Branch || '')}${d.Author ? ', ' + esc(d.Author) : ''}, ${ago(d.Created)}</small>${d.Error ? `<small class="badText">${esc(d.Error.split('\n')[0])}</small>` : ''}${d.Waiting ? `<small class="warnText">${esc(d.Waiting)}</small>` : ''}</div>
-  <div class="ops">${d.State === 'ready' ? `<a class="button ghost" href="${esc(absolute(d.URL))}" target="_blank" rel="noopener" title="${esc(shortURL(d.URL))}">${icon('external', 16)}</a>` : ''}${d.Job || d.Kind === 'docker' || d.Origin === 'image' || d.State === 'ready' ? `<button class="ghost" data-log="${d.ID}" title="Журнал сборки">${icon('logs', 16)}</button>` : ''}${d.State === 'ready' && !d.Production ? `<button data-promote="${d.ID}">Сделать основной</button>` : ''}${d.State === 'building' || d.State === 'queued' ? `<button class="ghost danger" data-cancel-dep="${d.ID}">Отменить</button>` : `<button class="ghost" data-redeploy="${d.ID}" title="Пересобрать">${icon('repeat', 16)}</button>`}</div>
+  <div class="what"><b>${esc(d.Message || 'Без описания')}</b><small>${d.Production ? '<span class="prodTag">Основная</span> ' : `<span class="ownerTag">${targetName(d)}</span> `}${d.SHA ? `<code>${d.SHA.slice(0, 7)}</code> ` : ''}${[esc(d.Branch || ''), esc(d.Author || ''), ago(d.Created)].filter(Boolean).join(', ')}</small>${d.Error ? `<small class="badText">${esc(d.Error.split('\n')[0])}</small>` : ''}${d.Waiting ? `<small class="warnText">${esc(d.Waiting)}</small>` : ''}</div>
+  <div class="ops">${d.State === 'ready' ? `<a class="button ghost" href="${esc(absolute(d.URL))}" target="_blank" rel="noopener" title="${esc(shortURL(d.URL))}">${icon('external', 16)}</a>` : ''}${d.Job || d.Kind === 'docker' || d.Origin === 'image' || d.State === 'ready' ? `<button class="ghost" data-log="${d.ID}" title="Журнал сборки">${icon('logs', 16)}</button>` : ''}${d.State === 'ready' && !d.Production ? `<button data-promote="${d.ID}">Опубликовать</button>` : ''}${d.State === 'building' || d.State === 'queued' ? `<button class="ghost danger" data-cancel-dep="${d.ID}">Отменить</button>` : `<button class="ghost" data-redeploy="${d.ID}" title="Пересобрать">${icon('repeat', 16)}</button>`}</div>
 </div>`,
     )
-    .join('')}</div><p class="legend">Основная версия переключается без простоя: предыдущая копия обслуживает запросы до запуска новой. Предварительные версии приостанавливаются через 15 минут без посетителей.</p>`;
+    .join('')}</div><p class="legend">Основная версия переключается без простоя: предыдущая копия обслуживает запросы до запуска новой. Версии для предпросмотра засыпают без посетителей и просыпаются от первого запроса.</p>`;
 }
 
 function domainRecord(d) {
-  if (!d.RecordType) return `<p class="hint">Для проверки DNS укажите публичный адрес Main на вкладке «Хостинг → Настройки».</p>`;
+  if (!d.RecordType) return `<p class="hint">Для проверки DNS укажите публичный адрес Main в разделе «Настройки».</p>`;
   const cell = (v) => `<td><code>${esc(v)}</code><button type="button" class="ghost tiny" data-copytext="${esc(v)}" title="Скопировать">${icon('copy', 14)}</button></td>`;
   return `<table class="dns"><thead><tr><th>Тип</th><th>Имя</th><th>Значение</th></tr></thead><tbody><tr><td><code>${d.RecordType}</code></td>${cell(d.RecordHost)}${cell(d.RecordValue)}</tr></tbody></table>`;
 }
@@ -333,10 +276,12 @@ ${
     : `<div class="dnsbox"><p>Создайте у регистратора домена следующую запись. После её появления домен будет подключён автоматически, сертификат HTTPS выпускается без участия пользователя.</p>${domainRecord(d)}${d.Error ? `<p class="warnText">${esc(d.Error)}.</p>` : ''}<p class="hint">${checked}</p></div>`
 }</div>`;
 }
-function projectDomains(p) {
+function domainList(p) {
   const ds = p.Domains || [];
-  return `${ds.length ? `<div class="domains">${ds.map(domainRow).join('')}</div>` : '<p class="quiet">Собственные домены не подключены.</p>'}
-<form id="domainForm" class="grid" style="margin-top:20px">
+  return ds.length ? `<div class="domains">${ds.map(domainRow).join('')}</div>` : '<p class="quiet">Свои домены не подключены. Проект доступен по адресу Орбиты.</p>';
+}
+function domainForm() {
+  return `<form id="domainForm" class="grid" style="margin-top:20px">
 <div class="addline"><label class="grow"><span class="sr">Домен</span><input id="dName" required placeholder="example.com" autocomplete="off" spellcheck="false" autocapitalize="none"></label><button class="primary">Подключить</button></div>
 <label class="check"><input type="checkbox" id="dWWW" checked><span id="dWWWText">Подключить также вариант с www и перенаправлять его на основной домен</span></label>
 <details class="more"><summary>Маршрутизация по пути</summary><div class="grid">
@@ -354,50 +299,64 @@ const builderNames = {
   buildpacks: 'Cloud Native Buildpacks',
   image: 'Готовый образ',
 };
-function settingsFields(v) {
-  const env = Object.entries(v.Env || {})
-    .map(([k, x]) => `${k}=${x}`)
-    .join('\n');
+function settingsFields(v, wizard = false) {
   const kind = v.Kind || 'app';
   const devices = (hs().Hosts || []).filter((x) => x.Name);
   const radio = (value, ic, label) =>
     `<label><input type="radio" name="pkind" value="${value}" ${kind === value ? 'checked' : ''}>${icon(ic, 16)}${label}</label>`;
-  return `<div class="segmented" role="radiogroup" aria-label="Тип проекта">${radio('static', 'globe', 'Сайт')}${radio('app', 'rocket', 'Приложение')}${radio('docker', 'docker', 'Контейнер')}</div>
+  const known = wizard && v.Framework && v.Framework !== 'Other';
+  const group = (title, note, html, open) => `<details class="more fgroup" ${open ? 'open' : ''}><summary>${title}<small>${note}</small></summary><div class="grid">${html}</div></details>`;
+  const range = `${v.Replicas || 1}${(v.MaxReplicas || 0) > (v.Replicas || 1) ? ' до ' + v.MaxReplicas : ''}`;
+  return `${group(
+    'Сборка и запуск',
+    kind === 'docker' ? (v.Builder === 'image' ? esc(v.Image || 'готовый образ') : builderNames[v.Builder || 'dockerfile']) : [v.Install, v.Build, v.Start].filter(Boolean).map(esc).join('; ') || 'без сборки',
+    `<div class="segmented" role="radiogroup" aria-label="Тип проекта">${radio('static', 'globe', 'Сайт')}${radio('app', 'rocket', 'Приложение')}${radio('docker', 'docker', 'Контейнер')}</div>
 <p class="hint" id="kindHint2"></p>
-<div class="cols"><label>Фреймворк<input id="sFramework" value="${esc(v.Framework || '')}" placeholder="Определяется автоматически"></label><label>Папка проекта<input id="sRoot" value="${esc(v.Root || '')}" placeholder="Корень репозитория"></label></div>
+<label>Папка проекта<input id="sRoot" value="${esc(v.Root || '')}" placeholder="Корень репозитория"></label>
+<input type="hidden" id="sFramework" value="${esc(v.Framework || '')}">
 <div id="buildRows" class="grid">
 <label>Установка зависимостей<input id="sInstall" value="${esc(v.Install || '')}" placeholder="Например: npm ci" spellcheck="false"></label>
-<label>Сборка<input id="sBuild" value="${esc(v.Build || '')}" placeholder="Например: npm run build. Пустое поле означает отсутствие сборки" spellcheck="false"></label>
+<label>Сборка<input id="sBuild" value="${esc(v.Build || '')}" placeholder="Например: npm run build" spellcheck="false"></label>
 <label id="outRow">Папка с результатом сборки<input id="sOutput" value="${esc(v.Output || '')}" placeholder="dist, build или пусто" spellcheck="false"></label>
 <label id="startRow">Команда запуска<input id="sStart" value="${esc(v.Start || '')}" placeholder="Например: npm start или python app.py --port $PORT" spellcheck="false"></label>
-<label class="check" id="spaRow"><input type="checkbox" id="sSPA" ${v.SPA ? 'checked' : ''}>Одностраничное приложение: для неизвестных путей возвращается index.html</label>
+<label class="check" id="spaRow"><input type="checkbox" id="sSPA" ${v.SPA ? 'checked' : ''}>Одностраничное приложение: на неизвестные пути отвечает index.html</label>
 </div>
 <div id="dockerRows" class="grid">
 <div class="cols"><label>Способ сборки<select id="sBuilder" style="width:100%">${Object.entries(builderNames)
-    .map(([k, t]) => `<option value="${k}" ${(v.Builder || 'dockerfile') === k ? 'selected' : ''}>${t}</option>`)
-    .join('')}</select></label><label>Порт контейнера<input id="sPort" type="number" min="1" max="65535" value="${v.Port || 3000}"></label></div>
+      .map(([k, t]) => `<option value="${k}" ${(v.Builder || 'dockerfile') === k ? 'selected' : ''}>${t}</option>`)
+      .join('')}</select></label><label>Порт контейнера<input id="sPort" type="number" min="1" max="65535" value="${v.Port || 3000}"></label></div>
 <label id="dockerfileRow">Путь к Dockerfile<input id="sDockerfile" value="${esc(v.Dockerfile || 'Dockerfile')}" spellcheck="false"></label>
 <label id="imageRow">Образ<input id="sImage" value="${esc(v.Image || '')}" placeholder="Например: nginx:1.27 или ghcr.io/owner/app:latest" spellcheck="false"></label>
 <p class="hint" id="builderHint"></p>
-<label>Постоянный том<input id="sVolume" value="${esc(v.Volume || '')}" placeholder="Путь внутри контейнера, например /data. Пустое поле — без тома" spellcheck="false"></label>
-</div>
-<div class="cols"><label>Памяти на копию, МиБ<input id="sMiB" type="number" min="16" value="${v.MiB || 128}"></label><label>Копий, от<input id="sReplicas" type="number" min="1" max="16" value="${v.Replicas || 1}"></label><label>до<input id="sMax" type="number" min="1" max="16" value="${Math.max(v.MaxReplicas || 0, v.Replicas || 1)}"></label></div>
-<div class="cols"><label>Масштабирование<select id="sScale" style="width:100%"><option value="">По свободным ресурсам</option><option value="load" ${v.Scale?.Mode === 'load' ? 'selected' : ''}>По нагрузке</option></select></label><label class="scaleRow">Запросов в секунду<input id="sRPS" type="number" min="0" step="1" value="${v.Scale?.RPS || ''}" placeholder="Не учитывается"></label><label class="scaleRow">Одновременных запросов<input id="sConc" type="number" min="0" step="1" value="${v.Scale?.Concurrency || (v.Scale?.Mode === 'load' ? '' : 10)}" placeholder="Не учитывается"></label></div>
-<label class="scaleRow">Задержка перед уменьшением, минут<input id="sCool" type="number" min="1" max="1440" value="${v.Scale?.CooldownMin || 5}"></label>
+<label>Папка с постоянными данными<input id="sVolume" value="${esc(v.Volume || '')}" placeholder="Путь внутри контейнера, например /data" spellcheck="false"></label><p class="hint">Данные лежат на одном устройстве, поэтому выберите его ниже, в группе «Размещение».</p>
+</div>`,
+    !known,
+  )}
+${group(
+    'Ресурсы и копии',
+    `${mib(v.MiB || 128)}, копий ${range}`,
+    `<div class="cols"><label>Памяти на копию, МиБ<input id="sMiB" type="number" min="16" value="${v.MiB || 128}"></label><label>Копий, от<input id="sReplicas" type="number" min="1" max="16" value="${v.Replicas || 1}"></label><label>до<input id="sMax" type="number" min="1" max="16" value="${Math.max(v.MaxReplicas || 0, v.Replicas || 1)}"></label></div>
+<label>Когда добавлять копии<select id="sScale" style="width:100%"><option value="">Пока есть свободное место</option><option value="load" ${v.Scale?.Mode === 'load' ? 'selected' : ''}>Когда растёт нагрузка</option></select></label>
+<div class="cols scaleRow"><label>Запросов в секунду на копию<input id="sRPS" type="number" min="0" step="1" value="${v.Scale?.RPS || ''}" placeholder="Не учитывается"></label><label>Одновременных запросов<input id="sConc" type="number" min="0" step="1" value="${v.Scale?.Concurrency || (v.Scale?.Mode === 'load' ? '' : 10)}" placeholder="Не учитывается"></label><label>Убирать лишние через, мин<input id="sCool" type="number" min="1" max="1440" value="${v.Scale?.CooldownMin || 5}"></label></div>
 <p class="hint" id="scaleHint"></p>
-<label class="check"><input type="checkbox" id="sSleep" ${v.Sleep ? 'checked' : ''}>Останавливать при отсутствии посетителей в течение 15 минут; первый запрос запускает проект повторно</label>
-<label>Переменные окружения<textarea id="sEnv" rows="3" placeholder="DATABASE_URL=postgres://...&#10;API_KEY=...">${esc(env)}</textarea></label>
-<details class="more"><summary>Дополнительно</summary><div class="grid">
-<div class="cols"><label>Гарантированных CPU<input id="sCPU" type="number" min="0" max="64" value="${v.CPU || 0}"></label><label>Диск на копию, ГиБ<input id="sDisk" type="number" min="0" step="0.5" value="${(v.DiskMiB || 0) / 1024}"></label><label id="buildMemRow">Памяти для сборки, МиБ<input id="sBuildMiB" type="number" min="256" value="${v.BuildMiB || 1536}"></label></div>
-<div class="cols"><label>Путь проверки работоспособности<input id="sHealth" value="${esc(v.Health || '/')}"></label><label id="osRow">ОС устройств<select id="sOS" style="width:100%"><option value="">Любая</option><option value="linux" ${v.OS === 'linux' ? 'selected' : ''}>Linux</option><option value="windows" ${v.OS === 'windows' ? 'selected' : ''}>Windows</option></select></label>${
-    role === 'admin'
-      ? `<label>Устройство<select id="sDevice" style="width:100%"><option value="">Любое подходящее</option>${devices
-          .map((x) => `<option value="${esc(x.Name)}" ${v.Device === x.Name ? 'selected' : ''}>${esc(x.Name)}</option>`)
-          .join('')}${v.Device && !devices.some((x) => x.Name === v.Device) ? `<option value="${esc(v.Device)}" selected>${esc(v.Device)} (не в сети)</option>` : ''}</select></label>`
-      : ''
-  }</div>
-<p class="hint">Приложение получает номер порта в переменной PORT и префикс адреса в BASE_PATH. Собранное приложение запускается на устройствах той же операционной системы, на которой выполнялась сборка. Привязка к устройству необходима проекту с постоянным томом.</p>
-</div></details>`;
+<label class="check"><input type="checkbox" id="sSleep" ${v.Sleep ? 'checked' : ''}>Останавливать, когда нет посетителей; первый запрос запустит снова</label>`,
+    !wizard,
+  )}
+${wizard ? group('Переменные окружения', Object.keys(v.Env || {}).length ? count(Object.keys(v.Env).length, 'переменная', 'переменные', 'переменных') : 'нет', `<label><span class="sr">Переменные</span><textarea id="sEnv" rows="4" placeholder="DATABASE_URL=postgres://…&#10;API_KEY=…">${esc(Object.entries(v.Env || {}).map(([k, x]) => `${k}=${x}`).join('\n'))}</textarea></label>`, Object.keys(v.Env || {}).length > 0) : ''}
+${group(
+    'Размещение',
+    v.Device ? esc(v.Device) : 'любое подходящее устройство',
+    `<div class="cols"><label id="osRow">Система устройств<select id="sOS" style="width:100%"><option value="">Любая</option><option value="linux" ${v.OS === 'linux' ? 'selected' : ''}>Linux</option><option value="windows" ${v.OS === 'windows' ? 'selected' : ''}>Windows</option><option value="darwin" ${v.OS === 'darwin' ? 'selected' : ''}>macOS</option></select></label>${
+      role === 'admin'
+        ? `<label>Устройство<select id="sDevice" style="width:100%"><option value="">Любое подходящее</option>${devices
+            .map((x) => `<option value="${esc(x.Name)}" ${v.Device === x.Name ? 'selected' : ''}>${esc(x.Name)}</option>`)
+            .join('')}${v.Device && !devices.some((x) => x.Name === v.Device) ? `<option value="${esc(v.Device)}" selected>${esc(v.Device)} (не в сети)</option>` : ''}</select></label>`
+        : ''
+    }</div>
+<div class="cols"><label>Гарантированных CPU<input id="sCPU" type="number" min="0" max="64" value="${v.CPU || 0}"></label><label>Диск на копию, ГиБ<input id="sDisk" type="number" min="0" step="0.5" value="${(v.DiskMiB || 0) / 1024}"></label><label id="buildMemRow">Память для сборки, МиБ<input id="sBuildMiB" type="number" min="256" value="${v.BuildMiB || 1536}"></label></div>
+<label>Страница проверки<input id="sHealth" value="${esc(v.Health || '/')}"></label><p class="hint">Орбита открывает её, чтобы понять, что проект работает. Номер порта приложение получает в переменной PORT.</p>`,
+    !!v.Volume,
+  )}`;
 }
 function syncScale() {
   const load = $('sScale').value === 'load';
@@ -434,11 +393,7 @@ function syncKind() {
       : 'Статический сайт раздаётся непосредственно из папки результата сборки: HTML, Vite, React, Astro.';
 }
 function readSettings() {
-  const env = {};
-  for (const line of $('sEnv').value.split(/\r?\n/)) {
-    const i = line.indexOf('=');
-    if (i > 0) env[line.slice(0, i).trim()] = line.slice(i + 1);
-  }
+  const env = envObject($('sEnv')?.value || '');
   const replicas = +$('sReplicas').value || 1;
   return {
     Kind: document.querySelector('input[name=pkind]:checked').value,
@@ -474,67 +429,42 @@ function readSettings() {
 
 function projectSettings(p) {
   return `<form id="projectForm" class="grid">${settingsFields(p)}
-${p.Repo ? `<div class="cols"><label>Ветка основной версии<input id="sBranch" value="${esc(p.Branch)}"></label><label>Новый токен GitHub<input id="sToken" type="password" placeholder="${p.HasToken ? 'Сохранён, оставьте пустым' : 'Не задан'}" autocomplete="off"></label></div>` : ''}
-<div class="actions"><button type="button" class="danger" data-paction="delete">${icon('trash', 16)}Удалить проект</button><button class="primary">Сохранить</button></div>
-<p class="hint">Команды сборки применяются при следующем развёртывании. Память, число копий, переменные окружения и команда запуска применяются немедленно.</p></form>`;
+<div class="actions"><button class="primary">Сохранить</button></div>
+<p class="hint">Команды сборки подействуют при следующей публикации, остальное сразу.</p></form>
+<section class="block dangerZone"><div class="head"><h2>Удалить проект</h2><button type="button" class="danger" data-paction="delete">${icon('trash', 16)}Удалить</button></div><p class="hint">Исчезнут все версии, домены, статистика и копии на устройствах.</p></section>`;
 }
 
-function bindProject(p) {
-  const f = $('projectForm');
-  if (f) {
-    syncKind();
-    f.oninput = (e) => (e.target.name === 'pkind' || e.target.id === 'sBuilder' || e.target.id === 'sScale') && syncKind();
-    f.onsubmit = async (e) => {
-      e.preventDefault();
-      try {
-        const body = { Action: 'update', ID: p.ID, ...readSettings() };
-        if ($('sBranch')) body.Branch = $('sBranch').value.trim();
-        if ($('sToken')?.value) body.Token = $('sToken').value;
-        await projectApi(body);
-        toast('Настройки сохранены');
-      } catch (err) {
-        fail(err);
-      }
-    };
-  }
-  const df = $('domainForm');
-  if (df)
-    $('dName').oninput = () => {
-      const n = $('dName').value.trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/.*$/, '');
-      const twin = n.startsWith('www.') ? n.slice(4) : n ? 'www.' + n : '';
-      $('dWWWText').textContent = twin
-        ? `Подключить также ${twin} и перенаправлять его на ${n}`
-        : 'Подключить также вариант с www и перенаправлять его на основной домен';
-    };
-  if (df)
-    df.onsubmit = async (e) => {
-      e.preventDefault();
-      try {
-        const name = $('dName')
-          .value.trim()
-          .toLowerCase()
-          .replace(/^https?:\/\//, '')
-          .replace(/\/.*$/, '');
-        await projectApi({ Action: 'domain-add', ID: p.ID, Domain: name, Prefix: $('dPrefix').value.trim() || '/', Strip: $('dStrip').checked, WWW: $('dWWW').checked });
-        toast('Домен добавлен. Создайте указанную DNS-запись; проверка выполняется автоматически');
-        $('dName').value = '';
-      } catch (err) {
-        fail(err);
-      }
-    };
-  const up = document.querySelector('[data-upload]');
-  if (up)
-    up.onchange = async () => {
-      const file = up.files[0];
-      if (!file) return;
-      try {
-        await projectApi({ Action: 'deploy', ID: p.ID, Binary: await base64(file), File: file.name });
-        toast('Новая версия загружена, выполняется развёртывание');
-      } catch (err) {
-        fail(err);
-      }
-    };
+function bindDomainForm(p) {
+  const clean = (v) => v.trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/.*$/, '');
+  $('dName').oninput = () => {
+    const n = clean($('dName').value);
+    const twin = n.startsWith('www.') ? n.slice(4) : n ? 'www.' + n : '';
+    $('dWWWText').textContent = twin ? `Подключить и ${twin}: он будет вести на ${n}` : 'Подключить и вариант с www: он будет вести на основной домен';
+  };
+  $('domainForm').onsubmit = async (e) => {
+    e.preventDefault();
+    try {
+      await projectApi({ Action: 'domain-add', ID: p.ID, Domain: clean($('dName').value), Prefix: $('dPrefix').value.trim() || '/', Strip: $('dStrip').checked, WWW: $('dWWW').checked });
+      toast('Домен добавлен. Осталось создать запись DNS');
+      $('dName').value = '';
+    } catch (err) {
+      fail(err);
+    }
+  };
 }
+document.addEventListener('change', async (e) => {
+  const up = e.target.closest('[data-upload]');
+  const p = currentProject();
+  if (!up?.files[0] || !p) return;
+  try {
+    await projectApi({ Action: 'deploy', ID: p.ID, Binary: await base64(up.files[0]), File: up.files[0].name });
+    toast('Версия загружена, идёт развёртывание');
+  } catch (err) {
+    fail(err);
+  } finally {
+    up.value = '';
+  }
+});
 
 /* Build log */
 // liveLog shows a log that updates while the modal is open. load returns
@@ -615,7 +545,8 @@ function newProject() {
   sheet(
     'Новый проект',
     `<form id="np1" class="grid">
-<div class="segmented" role="radiogroup" aria-label="Источник"><label><input type="radio" name="src" value="github" checked>${icon('git', 16)}GitHub</label><label><input type="radio" name="src" value="upload">${icon('upload', 16)}Архив</label><label><input type="radio" name="src" value="image">${icon('docker', 16)}Образ</label></div>
+<div class="segmented" role="radiogroup" aria-label="Источник"><label><input type="radio" name="src" value="github" checked>${icon('git', 16)}GitHub</label><label><input type="radio" name="src" value="upload">${icon('upload', 16)}Архив</label><label><input type="radio" name="src" value="image">${icon('docker', 16)}Образ</label><label><input type="radio" name="src" value="ready">${icon('overview', 16)}Готовые</label></div>
+<div id="srcReady" hidden><p class="hint">Популярные приложения в одно нажатие. Нужно устройство с Docker и разрешённым хостингом.</p>${templateGrid()}</div>
 <div id="srcGitHub" class="grid">
 <label>Репозиторий<input id="npRepo" placeholder="https://github.com/owner/repo или owner/repo" autocomplete="off" spellcheck="false"></label>
 <label>Токен GitHub<input id="npToken" type="password" autocomplete="off" placeholder="Требуется для закрытых репозиториев и автоматического развёртывания"></label>
@@ -633,6 +564,8 @@ function newProject() {
     $('srcGitHub').hidden = !gh;
     $('srcUpload').hidden = f.src.value !== 'upload';
     $('srcImage').hidden = f.src.value !== 'image';
+    $('srcReady').hidden = f.src.value !== 'ready';
+    f.querySelector('.actions').hidden = f.src.value === 'ready';
   };
   $('npRepo').focus();
   f.onsubmit = async (e) => {
@@ -681,20 +614,20 @@ function slug(s) {
 }
 
 function step2(src, det) {
-  const v = { ...det, Root: src.Root, Replicas: 1, MaxReplicas: 2, MiB: det.MiB || 128 };
+  const v = { MaxReplicas: 2, ...det, Root: src.Root, Replicas: 1, MiB: det.MiB || 128 };
   sheet(
     'Новый проект',
     `<p class="fit">${
       src.source === 'image'
-        ? `Проект будет запущен из образа <b>${esc(det.Image)}</b>. Укажите порт, на котором образ принимает запросы.`
+        ? `Проект запустится из образа <b>${esc(det.Image)}</b>${det.Volume ? '. Его данные будут храниться на выбранном устройстве' : ''}. ${det.Framework === 'Образ' ? 'Проверьте порт, на котором он принимает запросы.' : 'Настройки уже подобраны.'}`
         : det.Framework && det.Framework !== 'Other'
-          ? `Определена конфигурация <b>${esc(det.Framework)}</b>. Проверьте параметры и запустите развёртывание.`
+          ? `Это <b>${esc(det.Framework)}</b>. Настройки уже подобраны, можно публиковать.`
           : 'Конфигурацию определить не удалось. Укажите команды сборки и запуска либо выберите сборку в контейнере.'
     }</p>
 <form id="np2" class="grid">
 <label>Имя проекта<input id="npName" required maxlength="32" pattern="[a-z0-9]([a-z0-9\\-]*[a-z0-9])?" value="${esc(slug(src.name))}"></label>
 <p class="hint">Латиница в нижнем регистре, цифры и дефисы. Имя используется в адресе проекта.</p>
-${settingsFields(v)}
+${settingsFields(v, true)}
 <div class="actions"><button type="button" data-back>Назад</button><button class="primary">${icon('rocket', 16)}Развернуть</button></div></form>`,
     { type: 'hostnew' },
   );
@@ -712,9 +645,8 @@ ${settingsFields(v)}
       else Object.assign(body, { Binary: src.Binary, File: src.File });
       const out = await projectApi(body);
       toast('Проект создан, выполняется первое развёртывание');
-      projectTab = 'deployments';
-      hostTab = 'projects';
-      setTimeout(() => openProject(out.ID), 600);
+      closeLayer($('sheet'));
+      setTimeout(() => openProject(out.ID, 'deployments'), 600);
     } catch (err) {
       fail(err);
       btn.disabled = false;
@@ -725,43 +657,34 @@ ${settingsFields(v)}
 /* Clicks inside the hosting tab and sheets */
 document.addEventListener('click', async (e) => {
   if (e.target.closest('[data-stop]')) return; // links inside rows
-  const b = e.target.closest('[data-htab],[data-project],[data-newproject],[data-ptab],[data-paction],[data-log],[data-promote],[data-redeploy],[data-cancel-dep],[data-dverify],[data-dforce],[data-dremove],[data-fill-url],[data-rlog]');
+  const b = e.target.closest('[data-project],[data-newproject],[data-paction],[data-log],[data-promote],[data-redeploy],[data-cancel-dep],[data-dverify],[data-dforce],[data-dremove],[data-fill-url],[data-rlog]');
   if (!b) return;
   const d = b.dataset;
-  const p = sheetState?.type === 'project' ? hs().Projects?.find((x) => x.ID === sheetState.id) : null;
+  const p = currentProject();
   try {
-    if (d.htab) {
-      hostTab = d.htab;
-      return render();
-    }
-    if (d.project) {
-      projectTab = 'overview';
-      return openProject(d.project);
-    }
+    if (d.project) return openProject(d.project);
     if (d.newproject !== undefined) return newProject();
-    if (d.ptab) {
-      projectTab = d.ptab;
-      return p && openProject(p.ID);
-    }
     if (d.fillUrl !== undefined) return ($('publicURL').value = location.origin);
     if (d.rlog) return openReplicaLog(d.rlog);
     if (!p) return;
     if (d.paction === 'delete') {
       if (!(await ask('Удалить проект ' + p.Name + '?', 'Развёртывания, домены и копии будут удалены, webhook в GitHub будет отключён.', 'Удалить проект'))) return;
       await projectApi({ Action: 'delete', ID: p.ID });
-      closeLayer($('sheet'));
+      go('hosting');
       return toast('Проект удалён');
     }
     if (d.paction) {
       b.disabled = true;
       await projectApi({ Action: d.paction, ID: p.ID });
       b.disabled = false;
-      return toast({ deploy: 'Развёртывание запущено', stop: 'Проект остановлен', start: 'Проект запущен' }[d.paction]);
+      if (d.paction.startsWith('hook')) setTimeout(() => currentProject() && drawSection(currentProject(), true), 500);
+      return toast({ deploy: 'Публикация запущена', stop: 'Проект остановлен', start: 'Проект запущен', restart: 'Копии перезапускаются по очереди', 'hook-create': 'Адрес создан', 'hook-delete': 'Адрес отключён', 'notify-test': 'Сообщение отправлено' }[d.paction]);
     }
     if (d.log) return openLog(p.ID, d.log);
     if (d.promote) {
+      if (d.rollback !== undefined && !(await ask('Вернуть предыдущую версию?', 'Сайт переключится без простоя. Текущая версия останется в списке, её можно вернуть обратно.', 'Вернуть'))) return;
       await projectApi({ Action: 'promote', ID: p.ID, Deployment: d.promote });
-      return toast('Развёртывание назначено основной версией');
+      return toast('Версия опубликована');
     }
     if (d.redeploy) {
       await projectApi({ Action: 'redeploy', ID: p.ID, Deployment: d.redeploy });

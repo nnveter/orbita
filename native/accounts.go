@@ -1,7 +1,7 @@
 package main
 
-// Accounts of invited users. A user may be given hosting, computation or
-// both. CPU, memory and disk form one pool: project copies reserve their
+// Accounts of invited users. A user may be given hosting, computation and
+// storage in any combination. CPU, memory and disk form one pool: project copies reserve their
 // guaranteed share, running tasks take the rest. Tasks of users run only on
 // devices open to users and are scheduled within the pool, the number of
 // queued tasks and the CPU-hours allowed per 24 hours.
@@ -16,6 +16,7 @@ import (
 const (
 	accessHosting = "hosting"
 	accessCompute = "compute"
+	accessStorage = "storage"
 	maxJobs       = 2000
 )
 
@@ -27,6 +28,10 @@ func migrateQuotas(db *database) {
 	fix := func(u *Quota) {
 		if u.Access == nil {
 			u.Access, u.DiskMiB = []string{accessHosting}, Unlimited
+		}
+		// The storage used to come with computation.
+		if u.can(accessCompute) && !u.can(accessStorage) && u.StorageMiB != 0 {
+			u.Access = append(slices.Clone(u.Access), accessStorage)
 		}
 	}
 	for i := range db.Tenants {
@@ -236,7 +241,7 @@ func (q *queue) tenantStatus(t *Tenant) map[string]any {
 	if t.can(accessHosting) {
 		out["Hosting"] = q.hostingView(t)
 	}
-	if t.can(accessCompute) {
+	if t.can(accessStorage) {
 		out["Storage"] = q.storageView(&t.ID)
 	}
 	return out

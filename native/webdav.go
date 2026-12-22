@@ -4,6 +4,10 @@ package main
 // macOS Finder, Linux file managers, rclone, WinSCP and Cyberduck. Sign in
 // with any user name and the panel key as the password, or with an S3
 // access key and its secret. Each account sees its own files.
+//
+// Explorer and Finder write a file in several steps: an empty PUT or a LOCK
+// of a name that does not exist yet, then the contents, then the times. Each
+// step must succeed, or the copy fails.
 
 import (
 	"crypto/rand"
@@ -12,12 +16,14 @@ import (
 	"fmt"
 	"html"
 	"io"
+	"log"
 	"mime"
 	"net/http"
 	"net/url"
 	"path"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -40,13 +46,13 @@ func (q *queue) davOwner(r *http.Request, admin string) (string, bool) {
 				return "", true
 			}
 			t := q.tenant(k.Owner)
-			return k.Owner, t != nil && !t.Suspended && t.can(accessCompute)
+			return k.Owner, t != nil && !t.Suspended && t.can(accessStorage)
 		}
 	}
 	h := digest([]byte(pass))
 	for _, t := range q.Tenants {
 		if subtle.ConstantTimeCompare([]byte(t.Key), []byte(h)) == 1 {
-			return t.ID, !t.Suspended && t.can(accessCompute)
+			return t.ID, !t.Suspended && t.can(accessStorage)
 		}
 	}
 	return "", false
@@ -63,11 +69,11 @@ type davEntry struct {
 // davStat finds a file or folder of owner. Called with q locked.
 func (q *queue) davStat(owner, p string) (davEntry, bool) {
 	if p == "" {
-		return davEntry{folder: true, created: time.Now().Unix()}, true
+		return davEntry{folder: true, created: q.started.Unix()}, true
 	}
 	if i := q.liveFile(q.Files, owner, p); i >= 0 {
 		f := q.Files[i]
-		return davEntry{name: p, size: f.Size, created: f.Created, file: f}, true
+		return davEntry{name: p, size: f.Size, created: f.modTime().Unix(), file: f}, true
 	}
 	e := davEntry{name: p, folder: true}
 	found := false
@@ -117,7 +123,7 @@ func (q *queue) davChildren(owner, dir string) []davEntry {
 			if deeper {
 				addFolder(name, f.Created)
 			} else {
-				out = append(out, davEntry{name: f.Name, size: f.Size, created: f.Created, file: f})
+				out = append(out, davEntry{name: f.Name, size: f.Size, created: f.modTime().Unix(), file: f})
 			}
 		}
 	}
@@ -165,6 +171,11 @@ func (q *queue) davAPI(w http.ResponseWriter, r *http.Request, admin string) {
 		http.Error(w, "Войдите: имя пользователя любое, пароль — ключ из панели", http.StatusUnauthorized)
 		return
 	}
+	// Windows asks the root of the server before the folder it connects to.
+	if r.URL.Path == "/" {
+		davServerRoot(w, r)
+		return
+	}
 	p, valid := davPath(r.URL.Path)
 	if !valid {
 		http.Error(w, "Некорректный путь", http.StatusBadRequest)
@@ -174,22 +185,39 @@ func (q *queue) davAPI(w http.ResponseWriter, r *http.Request, admin string) {
 	rc.SetReadDeadline(time.Time{})
 	rc.SetWriteDeadline(time.Time{})
 	now := time.Now()
+	// Changes respect the locks of others.
+	switch r.Method {
+	case "PUT", "DELETE", "MKCOL", "PROPPATCH", "MOVE", "COPY":
+		paths := []string{p}
+		if r.Method == "MOVE" || r.Method == "COPY" {
+			if u, err := url.Parse(r.Header.Get("Destination")); err == nil {
+				if d, ok := davPath(u.Path); ok {
+					paths = append(paths, d)
+				}
+			}
+			if r.Method == "COPY" {
+				paths = paths[len(paths)-1:] // the source only gets read
+			}
+		}
+		q.Lock()
+		code := q.davGuard(r, owner, now, r.Method == "DELETE" || r.Method == "MOVE", paths...)
+		q.Unlock()
+		if code == http.StatusLocked {
+			http.Error(w, "Файл редактирует другой пользователь", code)
+			return
+		}
+		if code != 0 {
+			http.Error(w, "Условие If не выполнено", code)
+			return
+		}
+	}
 	switch r.Method {
 	case "OPTIONS":
-		w.Header().Set("DAV", "1, 2")
-		w.Header().Set("MS-Author-Via", "DAV")
-		w.Header().Set("Allow", "OPTIONS, GET, HEAD, PUT, DELETE, MKCOL, MOVE, COPY, PROPFIND, PROPPATCH, LOCK, UNLOCK")
+		davOptions(w)
 	case "PROPFIND":
 		q.davPropfind(w, r, owner, p)
 	case "PROPPATCH":
-		q.Lock()
-		_, exists := q.davStat(owner, p)
-		q.Unlock()
-		if !exists {
-			http.NotFound(w, r)
-			return
-		}
-		davProppatch(w, r, p)
+		q.davProppatch(w, r, owner, p)
 	case "GET", "HEAD":
 		q.Lock()
 		e, exists := q.davStat(owner, p)
@@ -206,6 +234,9 @@ func (q *queue) davAPI(w http.ResponseWriter, r *http.Request, admin string) {
 			davListing(w, p, list)
 			return
 		}
+		// Files open in the panel's origin: they must not run scripts there.
+		w.Header().Set("Content-Security-Policy", "sandbox")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("ETag", s3ETag(e.file))
 		rd := q.openFile(e.file)
 		defer rd.Close()
@@ -213,10 +244,18 @@ func (q *queue) davAPI(w http.ResponseWriter, r *http.Request, admin string) {
 	case "PUT":
 		q.davPut(w, r, owner, p, now)
 	case "MKCOL":
+		if r.ContentLength > 0 {
+			http.Error(w, "Тело запроса не поддерживается", http.StatusUnsupportedMediaType)
+			return
+		}
 		q.Lock()
 		defer q.Unlock()
 		if _, exists := q.davStat(owner, p); exists || p == "" {
 			http.Error(w, "Уже существует", http.StatusMethodNotAllowed)
+			return
+		}
+		if parent, exists := q.davStat(owner, parentOf(p)); !exists || !parent.folder {
+			http.Error(w, "Нет родительской папки", http.StatusConflict)
 			return
 		}
 		db := q.database
@@ -240,12 +279,24 @@ func (q *queue) davAPI(w http.ResponseWriter, r *http.Request, admin string) {
 			http.Error(w, err.Error(), 500)
 			return
 		}
+		q.dropLocks(owner, p)
 		w.WriteHeader(http.StatusNoContent)
 	case "MOVE", "COPY":
 		q.davRelocate(w, r, owner, p, r.Method == "COPY", now)
 	case "LOCK":
-		davLock(w, r, p)
+		q.davLock(w, r, owner, p, now)
 	case "UNLOCK":
+		token := strings.Trim(r.Header.Get("Lock-Token"), "<> ")
+		q.Lock()
+		l := q.davLocks[token]
+		if l != nil && l.covers(owner, p) {
+			delete(q.davLocks, token)
+		}
+		q.Unlock()
+		if l == nil || !l.covers(owner, p) {
+			http.Error(w, "Такой блокировки нет", http.StatusConflict)
+			return
+		}
 		w.WriteHeader(http.StatusNoContent)
 	default:
 		http.Error(w, "Метод не поддерживается", http.StatusMethodNotAllowed)
@@ -255,9 +306,14 @@ func (q *queue) davAPI(w http.ResponseWriter, r *http.Request, admin string) {
 // davTrash moves a file or a folder's files to the trash and forgets the
 // folder. Called with q locked.
 func (q *queue) davTrash(db *database, owner, p string, folder bool, now time.Time) {
-	db.Files = slices.Clone(db.Files)
+	inside := func(f StoredFile) bool {
+		return f.live() && f.Owner == owner && (f.Name == p || folder && under(f.Name, p))
+	}
+	// Empty files, such as the placeholders clients create, have nothing to
+	// restore.
+	db.Files = slices.DeleteFunc(slices.Clone(db.Files), func(f StoredFile) bool { return inside(f) && f.Size == 0 })
 	for k, f := range db.Files {
-		if f.live() && f.Owner == owner && (f.Name == p || folder && under(f.Name, p)) {
+		if inside(f) {
 			db.Files[k].Deleted = now.Unix()
 		}
 	}
@@ -267,7 +323,12 @@ func (q *queue) davTrash(db *database, owner, p string, folder bool, now time.Ti
 }
 
 func (q *queue) davPropfind(w http.ResponseWriter, r *http.Request, owner, p string) {
-	io.Copy(io.Discard, io.LimitReader(r.Body, 1<<20))
+	if body, _ := io.ReadAll(io.LimitReader(r.Body, 1<<20)); !validXML(body) {
+		http.Error(w, "Некорректный XML", http.StatusBadRequest)
+		return
+	}
+	now := time.Now()
+	locks := map[string]string{}
 	q.Lock()
 	e, exists := q.davStat(owner, p)
 	var list []davEntry
@@ -278,8 +339,15 @@ func (q *queue) davPropfind(w http.ResponseWriter, r *http.Request, owner, p str
 	if owner != "" {
 		used = q.storageUsage(owner)
 		free = max(0, q.storageLimit(owner))
-		if free >= 1<<61 {
-			free = -1
+	}
+	if free < 0 || free >= 1<<61 {
+		free, used = q.davSpace(owner)
+	}
+	if len(q.davLocks) > 0 {
+		for _, x := range append([]davEntry{e}, list...) {
+			for _, l := range q.locksOn(owner, x.name, false, now) {
+				locks[x.name] += l.xml(now)
+			}
 		}
 	}
 	q.Unlock()
@@ -315,7 +383,8 @@ func (q *queue) davPropfind(w http.ResponseWriter, r *http.Request, owner, p str
 			b.WriteString("<D:getcontenttype>" + html.EscapeString(ct) + "</D:getcontenttype>")
 			b.WriteString("<D:getetag>" + html.EscapeString(s3ETag(e.file)) + "</D:getetag>")
 		}
-		b.WriteString(`<D:supportedlock><D:lockentry><D:lockscope><D:exclusive/></D:lockscope><D:locktype><D:write/></D:locktype></D:lockentry></D:supportedlock>`)
+		b.WriteString(`<D:supportedlock><D:lockentry><D:lockscope><D:exclusive/></D:lockscope><D:locktype><D:write/></D:locktype></D:lockentry><D:lockentry><D:lockscope><D:shared/></D:lockscope><D:locktype><D:write/></D:locktype></D:lockentry></D:supportedlock>`)
+		b.WriteString("<D:lockdiscovery>" + locks[e.name] + "</D:lockdiscovery>")
 		b.WriteString("</D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>")
 	}
 	write(e)
@@ -328,12 +397,84 @@ func (q *queue) davPropfind(w http.ResponseWriter, r *http.Request, owner, p str
 	io.WriteString(w, b.String())
 }
 
-// davProppatch accepts property changes (Windows sets file times) without
-// keeping them: the storage keeps its own times.
-func davProppatch(w http.ResponseWriter, r *http.Request, p string) {
+func davOptions(w http.ResponseWriter) {
+	w.Header().Set("DAV", "1, 2")
+	w.Header().Set("MS-Author-Via", "DAV")
+	w.Header().Set("Allow", "OPTIONS, GET, HEAD, PUT, DELETE, MKCOL, MOVE, COPY, PROPFIND, PROPPATCH, LOCK, UNLOCK")
+}
+
+// davServerRoot answers WebDAV requests for "/", which holds the panel: a
+// folder with /dav/ in it.
+func davServerRoot(w http.ResponseWriter, r *http.Request) {
+	if r.Method == "OPTIONS" {
+		davOptions(w)
+		return
+	}
+	io.Copy(io.Discard, io.LimitReader(r.Body, 1<<20))
+	entry := func(href, name string) string {
+		return "<D:response><D:href>" + href + "</D:href><D:propstat><D:prop><D:displayname>" + name +
+			"</D:displayname><D:resourcetype><D:collection/></D:resourcetype></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>"
+	}
+	out := entry("/", "Orbita")
+	if r.Header.Get("Depth") != "0" {
+		out += entry(davPrefix+"/", "dav")
+	}
+	w.Header().Set("Content-Type", `application/xml; charset="utf-8"`)
+	w.WriteHeader(207)
+	io.WriteString(w, `<?xml version="1.0" encoding="utf-8"?>`+"\n"+`<D:multistatus xmlns:D="DAV:">`+out+"</D:multistatus>")
+}
+
+// isDAVRoot recognises WebDAV requests for the root of the server.
+func isDAVRoot(r *http.Request) bool {
+	return r.URL.Path == "/" && (r.Method == "OPTIONS" && r.Header.Get("Access-Control-Request-Method") == "" || r.Method == "PROPFIND")
+}
+
+// davSpace is the room on devices for one more file and what files take now,
+// so a mounted drive shows its real size. Called with q locked.
+func (q *queue) davSpace(owner string) (free, used int64) {
+	best := map[string]int{}
+	for session, p := range q.nodes {
+		if p.Storage && !q.Paused[p.Name] && !q.Agents[p.Name].Drain && !q.resting(p.Name) && (owner == "" || q.Shared[p.Name]) {
+			m := q.machineOf(p.Name)
+			best[m] = max(best[m], min(p.DiskMiB-q.reservedDisk(session), p.FreeDiskMiB-1024))
+		}
+	}
+	mib := 0
+	for _, n := range best {
+		mib += max(0, n)
+	}
+	copies := max(1, min(q.defaultCopies(), len(best)))
+	return int64(mib/copies) << 20, q.storageUsage(owner)
+}
+
+// setModified keeps the time a client gives a file. Called with q locked.
+func (q *queue) setModified(owner, p string, t time.Time) {
+	i := q.liveFile(q.Files, owner, p)
+	if i < 0 || t.Unix() <= 0 || q.Files[i].modTime().Unix() == t.Unix() {
+		return
+	}
+	db := q.database
+	db.Files = slices.Clone(q.Files)
+	db.Files[i].Modified = t.Unix()
+	if err := q.save(db); err != nil {
+		log.Print(err)
+	}
+}
+
+// davProppatch keeps the modification time Windows sets after a copy and
+// accepts other property changes without keeping them.
+func (q *queue) davProppatch(w http.ResponseWriter, r *http.Request, owner, p string) {
+	q.Lock()
+	e, exists := q.davStat(owner, p)
+	q.Unlock()
+	if !exists {
+		http.NotFound(w, r)
+		return
+	}
 	dec := xml.NewDecoder(io.LimitReader(r.Body, 1<<20))
 	var props []string
 	depth, inProp := 0, -1
+	last, modified := "", ""
 	for {
 		tok, err := dec.Token()
 		if err != nil {
@@ -345,7 +486,12 @@ func davProppatch(w http.ResponseWriter, r *http.Request, p string) {
 			if t.Name.Local == "prop" {
 				inProp = depth
 			} else if inProp > 0 && depth == inProp+1 {
+				last = t.Name.Local
 				props = append(props, fmt.Sprintf(`<x:%s xmlns:x="%s"/>`, t.Name.Local, html.EscapeString(t.Name.Space)))
+			}
+		case xml.CharData:
+			if inProp > 0 && depth == inProp+1 && (last == "Win32LastModifiedTime" || last == "getlastmodified") {
+				modified += string(t)
 			}
 		case xml.EndElement:
 			if depth == inProp {
@@ -354,31 +500,106 @@ func davProppatch(w http.ResponseWriter, r *http.Request, p string) {
 			depth--
 		}
 	}
+	if t, err := http.ParseTime(strings.TrimSpace(modified)); err == nil && !e.folder {
+		q.Lock()
+		q.setModified(owner, p, t)
+		q.Unlock()
+	}
 	w.Header().Set("Content-Type", `application/xml; charset="utf-8"`)
 	w.WriteHeader(207)
 	fmt.Fprintf(w, `<?xml version="1.0" encoding="utf-8"?>`+"\n"+`<D:multistatus xmlns:D="DAV:"><D:response><D:href>%s</D:href><D:propstat><D:prop>%s</D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response></D:multistatus>`,
-		html.EscapeString(davHref(p, false)), strings.Join(props, ""))
+		html.EscapeString(davHref(p, e.folder)), strings.Join(props, ""))
 }
 
-// davLock grants a lock without enforcing it: clients that insist on
-// locking before writing can write; the last write wins, older contents
-// stay as versions.
-func davLock(w http.ResponseWriter, r *http.Request, p string) {
-	io.Copy(io.Discard, io.LimitReader(r.Body, 1<<20))
-	token := "opaquelocktoken:" + strings.ToLower(rand.Text())
-	if t := r.Header.Get("If"); t != "" && r.ContentLength == 0 {
-		// A refresh: keep the token the client has.
-		if i, j := strings.Index(t, "<"), strings.Index(t, ">"); i >= 0 && j > i {
-			token = t[i+1 : j]
+// davLock takes or renews a lock. Locking a new name creates an empty file
+// (RFC 4918, 7.3).
+func (q *queue) davLock(w http.ResponseWriter, r *http.Request, owner, p string, now time.Time) {
+	body, _ := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+	var info struct {
+		Shared *struct{} `xml:"lockscope>shared"`
+		Owner  struct {
+			Inner string `xml:",innerxml"`
+			Href  string `xml:"href"`
+		} `xml:"owner"`
+	}
+	if !validXML(body) {
+		http.Error(w, "Некорректный XML", http.StatusBadRequest)
+		return
+	}
+	xml.Unmarshal(body, &info)
+	q.Lock()
+	defer q.Unlock()
+	var l *davLockInfo
+	created := false
+	if len(strings.TrimSpace(string(body))) == 0 && r.Header.Get("If") != "" {
+		// A renewal names the lock in If.
+		lists, _ := parseIf(r.Header.Get("If"))
+		for _, x := range lists {
+			for _, c := range x.conds {
+				if c.token == "" {
+					continue
+				}
+				if old := q.davLocks[c.token]; old != nil && old.covers(owner, p) && now.Before(old.until) {
+					l = old
+				} else if old == nil && l == nil && strings.HasPrefix(c.token, "opaquelocktoken:") && !strings.ContainsAny(c.token, "<>&") && now.Sub(q.started) < davLockTime {
+					l = &davLockInfo{owner: owner, path: p, token: c.token} // forgotten by a restart
+				}
+			}
+		}
+		if l == nil {
+			http.Error(w, "Блокировка не найдена", http.StatusPreconditionFailed)
+			return
+		}
+	} else {
+		deep := r.Header.Get("Depth") != "0"
+		for _, x := range q.locksOn(owner, p, deep, now) {
+			if !x.shared || info.Shared == nil {
+				http.Error(w, "Файл уже редактируют", http.StatusLocked)
+				return
+			}
+		}
+		l = &davLockInfo{owner: owner, path: p, token: "opaquelocktoken:" + newUUID(), deep: deep, shared: info.Shared != nil}
+		if info.Owner.Href != "" {
+			l.who = "<D:owner><D:href>" + xmlText(info.Owner.Href) + "</D:href></D:owner>"
+		} else if t := strings.TrimSpace(info.Owner.Inner); t != "" && !strings.ContainsAny(t, "<>") {
+			l.who = "<D:owner>" + t + "</D:owner>"
+		}
+		if _, exists := q.davStat(owner, p); !exists {
+			if parent, ok := q.davStat(owner, parentOf(p)); !ok || !parent.folder {
+				http.Error(w, "Нет родительской папки", http.StatusConflict)
+				return
+			}
+			db := q.database
+			q.commitFile(&db, StoredFile{ID: rand.Text(), Name: p, Owner: owner, Replicas: q.folderReplicas(owner, p), Created: now.Unix(), Encrypted: true})
+			if err := q.save(db); err != nil {
+				http.Error(w, err.Error(), 500)
+				return
+			}
+			created = true
 		}
 	}
-	w.Header().Set("Lock-Token", "<"+token+">")
+	l.until = now.Add(davTimeout(r.Header.Get("Timeout")))
+	if q.davLocks == nil {
+		q.davLocks = map[string]*davLockInfo{}
+	}
+	if len(q.davLocks) > 10000 {
+		http.Error(w, "Слишком много блокировок", http.StatusInsufficientStorage)
+		return
+	}
+	q.davLocks[l.token] = l
+	w.Header().Set("Lock-Token", "<"+l.token+">")
 	w.Header().Set("Content-Type", `application/xml; charset="utf-8"`)
-	fmt.Fprintf(w, `<?xml version="1.0" encoding="utf-8"?>`+"\n"+`<D:prop xmlns:D="DAV:"><D:lockdiscovery><D:activelock><D:locktype><D:write/></D:locktype><D:lockscope><D:exclusive/></D:lockscope><D:depth>0</D:depth><D:timeout>Second-3600</D:timeout><D:locktoken><D:href>%s</D:href></D:locktoken><D:lockroot><D:href>%s</D:href></D:lockroot></D:activelock></D:lockdiscovery></D:prop>`,
-		html.EscapeString(token), html.EscapeString(davHref(p, false)))
+	if created {
+		w.WriteHeader(http.StatusCreated)
+	}
+	io.WriteString(w, `<?xml version="1.0" encoding="utf-8"?>`+"\n"+`<D:prop xmlns:D="DAV:"><D:lockdiscovery>`+l.xml(now)+`</D:lockdiscovery></D:prop>`)
 }
 
 func (q *queue) davPut(w http.ResponseWriter, r *http.Request, owner, p string, now time.Time) {
+	if r.Header.Get("Content-Range") != "" {
+		http.Error(w, "Запись части файла не поддерживается", http.StatusBadRequest)
+		return
+	}
 	if p == "" || strings.HasSuffix(r.URL.Path, "/") {
 		http.Error(w, "Нельзя записать в папку", http.StatusMethodNotAllowed)
 		return
@@ -392,12 +613,20 @@ func (q *queue) davPut(w http.ResponseWriter, r *http.Request, owner, p string, 
 	_, existed := q.davStat(owner, p)
 	limit := q.storageLimit(owner)
 	f := StoredFile{ID: rand.Text(), Name: p, Owner: owner, Replicas: q.folderReplicas(owner, p), Created: now.Unix()}
+	if t, err := strconv.ParseInt(r.Header.Get("X-OC-Mtime"), 10, 64); err == nil && t > 0 {
+		f.Modified = t
+		w.Header().Set("X-OC-Mtime", "accepted")
+	}
 	q.Unlock()
 	if limit <= 0 || r.ContentLength > limit {
 		http.Error(w, "Превышен лимит хранилища учётной записи", http.StatusInsufficientStorage)
 		return
 	}
-	out, err := q.upload(r.Context(), r.Body, f, chunkSize(r.ContentLength, 0), limit)
+	size := r.ContentLength
+	if n, err := strconv.ParseInt(r.Header.Get("X-Expected-Entity-Length"), 10, 64); err == nil && size < 0 {
+		size = n // Finder streams without a length
+	}
+	out, err := q.upload(r.Context(), r.Body, f, chunkSize(size, 0), limit)
 	if err != nil {
 		code := 500
 		if _, ok := err.(bad); ok {
@@ -438,6 +667,10 @@ func (q *queue) davRelocate(w http.ResponseWriter, r *http.Request, owner, src s
 		http.Error(w, "Нельзя переместить в себя", http.StatusForbidden)
 		return
 	}
+	if parent, ok := q.davStat(owner, parentOf(dst)); !ok || !parent.folder {
+		http.Error(w, "Нет родительской папки", http.StatusConflict)
+		return
+	}
 	_, taken := q.davStat(owner, dst)
 	if taken && r.Header.Get("Overwrite") == "F" {
 		http.Error(w, "Назначение занято", http.StatusPreconditionFailed)
@@ -460,7 +693,7 @@ func (q *queue) davRelocate(w http.ResponseWriter, r *http.Request, owner, src s
 			c.Chunks, c.Sizes = slices.Clone(f.Chunks), slices.Clone(f.Sizes)
 			db.Files = append(db.Files, c)
 		} else {
-			db.Files[k].Name = rename(f.Name)
+			moveFile(db.Files, k, rename(f.Name))
 		}
 	}
 	if e.folder {
@@ -481,6 +714,9 @@ func (q *queue) davRelocate(w http.ResponseWriter, r *http.Request, owner, src s
 	if err := q.save(db); err != nil {
 		http.Error(w, err.Error(), 500)
 		return
+	}
+	if !copying {
+		q.dropLocks(owner, src)
 	}
 	if taken {
 		w.WriteHeader(http.StatusNoContent)
@@ -504,4 +740,12 @@ func davListing(w http.ResponseWriter, p string, list []davEntry) {
 		}
 		fmt.Fprintf(w, `<a href="%s">%s</a>`, html.EscapeString(davHref(e.name, e.folder)), html.EscapeString(name))
 	}
+}
+
+// newUUID makes a random UUID, the form lock tokens must have.
+func newUUID() string {
+	var b [16]byte
+	rand.Read(b[:])
+	b[6], b[8] = b[6]&15|64, b[8]&63|128
+	return fmt.Sprintf("%x-%x-%x-%x-%x", b[:4], b[4:6], b[6:8], b[8:10], b[10:])
 }

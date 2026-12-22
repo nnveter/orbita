@@ -195,6 +195,7 @@ func (q *queue) setDrain(name string, on bool) (any, error) {
 	}
 	a := db.Agents[name]
 	a.Drain = on
+	a.Maintenance, a.MaintenanceUntil = false, 0
 	db.Agents[name] = a
 	err := q.save(db)
 	q.kickStorage()
@@ -360,9 +361,9 @@ func fetchInto(ctx context.Context, j Job, base, key string, node Node, out io.W
 			return err
 		}
 		parts = append(parts, part{d, hex.EncodeToString(civ), n})
-		fmt.Fprintf(out, "кусок %d: %.1f МиБ\n", len(parts), float64(n)/(1<<20))
-		if len(parts) > maxParts {
-			return errors.New("файл делится более чем на 512 кусков")
+		fmt.Fprintf(out, "часть %d: %.1f МиБ\n", len(parts), float64(n)/(1<<20))
+		if len(parts) > maxChunks {
+			return errors.New("файл делится больше чем на 512 частей")
 		}
 		if _, err := br.Peek(1); err == io.EOF {
 			break
@@ -394,7 +395,7 @@ func (q *queue) receiveImported(w http.ResponseWriter, r *http.Request, key stri
 		Digest, IV string
 		Size       int64
 	}
-	if json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&parts) != nil || len(parts) == 0 || len(parts) > maxParts {
+	if json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&parts) != nil || len(parts) == 0 || len(parts) > maxChunks {
 		http.Error(w, "Некорректный список кусков", 400)
 		return
 	}

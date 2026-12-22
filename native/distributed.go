@@ -16,7 +16,8 @@ import (
 //go:embed kernels/pi.wasm
 var piKernel []byte
 
-const maxParts = 512
+// maxParts bounds the runs of one task, maxChunks the parts of one file.
+const maxParts, maxChunks = 2000, 512
 
 type Plan struct {
 	Mode           string
@@ -26,12 +27,16 @@ type Plan struct {
 	PartCPU int `json:",omitempty"`
 	// NoSpec turns off copies of slow parts, for programs with side effects.
 	NoSpec bool `json:",omitempty"`
+	// KeepGoing: a failed part does not stop the others; the result is made
+	// of those that succeeded.
+	KeepGoing bool `json:",omitempty"`
 	// Mesh: all parts start together and exchange data through Main.
 	Mesh  bool `json:",omitempty"`
 	Merge string
 }
 type Progress struct {
 	Completed, Running int
+	Failed             int `json:",omitempty"`
 	Workers            []string
 }
 type PartView struct {
@@ -45,6 +50,8 @@ type GroupView struct {
 	Job
 	Progress
 	Items []PartView
+	// Inputs of the runs, when small, so the task can be edited and repeated.
+	Inputs []string `json:",omitempty"`
 }
 
 func (q *queue) canRunWhole(t Task) bool {
@@ -85,15 +92,30 @@ func (q *queue) submitGroup(a request, now time.Time) (Job, error) {
 	if p.PartCPU < 1 || p.PartCPU > t.CPU {
 		return Job{}, bad("CPU на часть — от 1 до общего лимита CPU")
 	}
-	if !t.Resources.valid() || len(t.Name) > 160 || t.Timeout < 1 || t.Timeout > 86400 {
+	if !t.Resources.valid() || len(t.Name) > 160 || t.Timeout < 1 || t.Timeout > maxTimeout {
 		return Job{}, bad("Проверьте параметры задачи")
 	}
 	if p.Parts < 0 || p.Parts > maxParts {
-		return Job{}, bad("Можно создать до 512 частей")
+		return Job{}, bad(fmt.Sprintf("Можно создать до %d частей", maxParts))
 	}
 	inputs := a.Batch
 	var chunks []string
-	if t.Dataset != "" {
+	var perFile []Attachment
+	if t.PerFile {
+		if t.Dataset == "" || t.Kind != "local" && t.Kind != "program" && t.Kind != "image" {
+			return Job{}, bad("Файлы целиком обрабатывают программы, контейнеры и программы устройств")
+		}
+		var err error
+		if inputs, perFile, err = q.fileRuns(t.Dataset, t.Owner); err != nil {
+			return Job{}, err
+		}
+		if len(inputs) == 0 {
+			return Job{}, bad("В выбранной папке нет файлов")
+		}
+		if p.Merge == "" {
+			p.Merge = "lines"
+		}
+	} else if t.Dataset != "" {
 		// One part per chunk of a stored file; a part reads its chunk.
 		files, err := q.datasetFiles(t.Dataset, t.Owner)
 		if err != nil {
@@ -161,11 +183,11 @@ func (q *queue) submitGroup(a request, now time.Time) (Job, error) {
 				}
 			}
 		}
-		if chunks == nil && (len(inputs) < 2 || len(inputs) > maxParts) {
-			return Job{}, bad("Требуется от 2 до 512 независимых блоков. Одиночная программа выполняется целиком.")
+		if chunks == nil && (len(inputs) < 2 && !t.PerFile || len(inputs) > maxParts) {
+			return Job{}, bad(fmt.Sprintf("Нужно от 2 до %d запусков, получилось %d", maxParts, len(inputs)))
 		}
 		if len(inputs) > maxParts {
-			return Job{}, bad("Файл содержит более 512 кусков")
+			return Job{}, bad(fmt.Sprintf("Получится больше %d запусков: выберите папку поменьше", maxParts))
 		}
 		p.Parts = len(inputs)
 	}
@@ -184,6 +206,7 @@ func (q *queue) submitGroup(a request, now time.Time) (Job, error) {
 	db := q.database
 	db.Jobs = append(slices.Clone(db.Jobs), root)
 	part := t
+	part.Attach = nil // the agent gets the task's files with each run
 	part.Resources = Resources{p.PartCPU, p.PartMiB}
 	if t.Kind == "pi" {
 		part.Kind = "wasm"
@@ -195,6 +218,9 @@ func (q *queue) submitGroup(a request, now time.Time) (Job, error) {
 			part.Input, part.Stream, part.Blob = "", nil, chunks[i]
 			q.partCipher(&part, chunks[i]) // the key of this chunk only
 		}
+		if perFile != nil {
+			part.Attach = perFile[i : i+1 : i+1]
+		}
 		if part.Stream != nil {
 			db.Jobs[len(q.Jobs)].InputBytes += part.Stream.Bytes
 		}
@@ -203,7 +229,7 @@ func (q *queue) submitGroup(a request, now time.Time) (Job, error) {
 		}
 		db.Jobs = append(db.Jobs, Job{ID: rand.Text(), Parent: root.ID, Index: i + 1, Task: part, State: "pending", Created: root.Created})
 	}
-	if part.Kind == "wasm" || part.Kind == "program" {
+	if len(a.Binary) > 0 && (part.Kind == "wasm" || part.Kind == "program") {
 		if e := q.keepModule(a.Binary); e != nil {
 			return Job{}, e
 		}
@@ -222,6 +248,9 @@ func (q *queue) groupView(root Job, parts []Job, full bool) GroupView {
 		}
 		if p.State == "done" {
 			view.Completed++
+		}
+		if p.State == "failed" {
+			view.Failed++
 		}
 		if p.Worker != "" {
 			names[p.Worker] = true
@@ -264,6 +293,12 @@ func mergeParts(root Job, parts []Job, text func(Job) string) (Result, error) {
 	var total int64
 	var outputs []string
 	for _, p := range parts {
+		if p.State == "failed" {
+			if root.Plan.Merge == "json" {
+				outputs = append(outputs, "") // keeps the places of the others
+			}
+			continue
+		}
 		p.Output = text(p)
 		if strings.HasSuffix(p.Output, "\n[output truncated]") {
 			return r, fmt.Errorf("Часть %d превысила лимит вывода", p.Index)
@@ -286,7 +321,7 @@ func mergeParts(root Job, parts []Job, text func(Job) string) (Result, error) {
 			compensation = (next - sum) - y
 			sum = next
 		case "lines":
-			outputs = append(outputs, strings.TrimSuffix(p.Output, "\n"))
+			outputs = append(outputs, strings.TrimRight(p.Output, "\r\n"))
 		default:
 			outputs = append(outputs, p.Output)
 		}
@@ -324,8 +359,15 @@ func (q *queue) finishGroups(db *database, now time.Time) {
 			continue
 		}
 		parts := groups[root.ID]
-		count := 0
+		count, failed := 0, 0
+		first := ""
 		for _, p := range parts {
+			if p.State == "failed" && root.Plan.KeepGoing {
+				if failed++; first == "" {
+					first = fmt.Sprintf("часть %d (%s): %s", p.Index, p.Worker, p.Error)
+				}
+				continue
+			}
 			if p.State == "failed" {
 				root.Error = fmt.Sprintf("Часть %d (%s): %s", p.Index, p.Worker, p.Error)
 				break
@@ -335,9 +377,18 @@ func (q *queue) finishGroups(db *database, now time.Time) {
 			}
 		}
 		if root.Error == "" {
-			if count != root.Plan.Parts {
+			if count+failed != root.Plan.Parts {
 				continue
 			}
+			if failed > 0 {
+				root.FailedParts = failed
+				root.LastError = clip(first, 1000)
+			}
+			if count == 0 {
+				root.Error = "Все запуски завершились с ошибкой; " + first
+			}
+		}
+		if root.Error == "" {
 			result, e := mergeParts(root, parts, q.output)
 			root.Result = result
 			if e != nil {
@@ -351,6 +402,7 @@ func (q *queue) finishGroups(db *database, now time.Time) {
 			root.State = "failed"
 			cancelParts(db.Jobs, root.ID, now)
 		}
+		q.tellFailed(root)
 		q.storeOutput(&root)
 		db.Jobs[i] = root
 	}
@@ -372,7 +424,21 @@ func (q *queue) changeGroup(root Job, a request, now time.Time) (any, error) {
 	switch a.Action {
 	case "detail":
 		root.Output = q.output(root)
-		return q.groupView(root, parts, true), nil
+		view := q.groupView(root, parts, true)
+		if root.Dataset == "" && root.Kind != "pi" {
+			size := 0
+			for _, p := range parts {
+				size += len(p.Input)
+				if p.Stream != nil {
+					size = 1 << 30
+				}
+				view.Inputs = append(view.Inputs, p.Input)
+			}
+			if size > 256<<10 {
+				view.Inputs = nil
+			}
+		}
+		return view, nil
 	case "priority":
 		if root.State != "pending" {
 			return nil, bad("Приоритет меняется только у задач в очереди")
@@ -395,6 +461,32 @@ func (q *queue) changeGroup(root Job, a request, now time.Time) (any, error) {
 			db.Jobs = append(db.Jobs, Job{Task: p.Task, Parent: copyRoot.ID, Index: p.Index, State: "pending", Created: now.Unix(), ID: rand.Text()})
 		}
 		return copyRoot, q.save(db)
+	case "repeat-failed":
+		// Only the runs that did not succeed, as a new task.
+		var again []Job
+		for _, p := range parts {
+			if p.State == "failed" || p.State == "cancelled" {
+				again = append(again, p)
+			}
+		}
+		if root.State == "pending" || len(again) == 0 {
+			return nil, bad("Неудачных запусков нет")
+		}
+		if err := q.roomFor(len(again) + 1); err != nil {
+			return nil, err
+		}
+		plan := *root.Plan
+		plan.Parts = len(again)
+		if plan.Mesh || plan.Merge == "pi" {
+			return nil, bad("Запуски этой задачи зависят друг от друга: повторите её целиком")
+		}
+		next := Job{Task: root.Task, Plan: &plan, State: "pending", Created: now.Unix(), ID: rand.Text()}
+		next.Name = clip(root.Name, 120) + " (повтор неудачных)"
+		db.Jobs = append(db.Jobs, next)
+		for i, p := range again {
+			db.Jobs = append(db.Jobs, Job{Task: p.Task, Parent: next.ID, Index: i + 1, State: "pending", Created: now.Unix(), ID: rand.Text()})
+		}
+		return next, q.save(db)
 	case "cancel":
 		if root.State != "pending" {
 			return nil, bad("Задача уже завершена")

@@ -20,11 +20,11 @@ import (
 	"time"
 )
 
-const version = "1.5"
+const version = "1.6"
 
 // agentLevel grows with what agents can do (storage, encryption per chunk,
 // disk encryption reports…); the panel asks to update agents below it.
-const agentLevel = 9
+const agentLevel = 11
 const leaseTTL = 30 * time.Second
 
 // Main fails a leased task once its own timeout plus this grace has elapsed,
@@ -56,8 +56,10 @@ type Task struct {
 	Timeout                                    int
 	Steps                                      int64
 	GPU                                        bool
-	Retries                                    int `json:",omitempty"`
-	Priority                                   int `json:",omitempty"`
+	// GPUMiB is video memory the task needs; 0 with GPU takes the whole card.
+	GPUMiB   int `json:",omitempty"`
+	Retries  int `json:",omitempty"`
+	Priority int `json:",omitempty"`
 	// Command and File describe uploaded code ("program" tasks).
 	Command string `json:",omitempty"`
 	File    string `json:",omitempty"`
@@ -69,6 +71,11 @@ type Task struct {
 	OS          string            `json:",omitempty"`
 	Shared      bool              `json:",omitempty"`
 	BuildEnv    map[string]string `json:",omitempty"`
+	// Attach are stored files placed next to a run; PerFile: the run handles
+	// one whole file, named in its input. Packages are for Python.
+	Attach   []Attachment `json:",omitempty"`
+	PerFile  bool         `json:",omitempty"`
+	Packages []string     `json:",omitempty"`
 	// DiskMiB is scratch space a run (or each part of a group) needs.
 	DiskMiB int `json:",omitempty"`
 	// Owner is the invited user who submitted the task; empty for the
@@ -139,10 +146,10 @@ func relPath(p string) bool {
 }
 
 func (t Task) valid() bool {
-	if !t.Resources.valid() || len(t.Name) > 160 || t.Timeout < 0 || t.Timeout > 86400 || t.Target != "" && !safeName.MatchString(t.Target) {
+	if !t.Resources.valid() || len(t.Name) > 160 || t.Timeout < 0 || t.Timeout > maxTimeout || !validPackages(t.Packages) || len(t.Attach) > maxAttached || t.Target != "" && !safeName.MatchString(t.Target) {
 		return false
 	}
-	if t.Retries < 0 || t.Retries > maxRetries || t.Priority < -maxPriority || t.Priority > maxPriority || t.DiskMiB < 0 || t.DiskMiB > 1<<30 {
+	if t.Retries < 0 || t.Retries > maxRetries || t.Priority < -maxPriority || t.Priority > maxPriority || t.DiskMiB < 0 || t.DiskMiB > 1<<30 || t.GPUMiB < 0 || t.GPUMiB > 1<<21 || t.GPUMiB > 0 && !t.GPU {
 		return false
 	}
 	switch t.Kind {
@@ -211,6 +218,8 @@ type Job struct {
 	Notified bool `json:",omitempty"`
 	// Outputs are files the task (or its parts) left in storage.
 	Outputs []OutputFile `json:",omitempty"`
+	// FailedParts of a group that keeps going past errors.
+	FailedParts int `json:",omitempty"`
 	// Spec is the part this job copies to outrun a slow device.
 	Spec string `json:",omitempty"`
 }
@@ -261,7 +270,13 @@ type Node struct {
 	CanCode         bool      `json:",omitempty"`
 	CanHosting      bool      `json:",omitempty"`
 	GPUName         string    `json:",omitempty"`
-	ConfigRev       int       `json:",omitempty"`
+	// GPUFound is the card in the device even when the owner did not offer
+	// it; GPUMiB is its memory, GPUUsedMiB what is in use now.
+	GPUFound           string `json:",omitempty"`
+	GPUMiB, GPUUsedMiB int    `json:",omitempty"`
+	// Arch of the agent: amd64 or arm64; empty before 1.6.
+	Arch      string `json:",omitempty"`
+	ConfigRev int    `json:",omitempty"`
 	// Builders lists container builders available with -allow-docker.
 	Builders []string `json:",omitempty"`
 }
@@ -373,12 +388,25 @@ type queue struct {
 	scrubState scrubInfo
 	// lastMachine remembers the computer of devices seen since Main started.
 	lastMachine map[string]string
-	mainIPs     []string             // IPv4 addresses of the public host of Main
-	lastHit     map[string]time.Time // last request per service, for sleeping
-	artifacts   map[string]artifactRef
-	gh          *github
-	seal        *sealer
-	domain      string // optional wildcard domain for services
+	// unknown are chunks on devices Main has no record of; surveyed is when
+	// each device was last compared with the catalogue.
+	unknown  map[string]map[string]unknownChunk
+	surveyed map[string]time.Time
+	views    map[string]panelView
+	watch    watchState
+	davLocks map[string]*davLockInfo
+	cronRuns map[string]*cronRun
+	sites    map[string]*siteStats
+	// down: projects without a working copy since; zero once reported.
+	down       map[string]time.Time
+	lastExpire time.Time
+	surveying  atomic.Bool
+	mainIPs    []string             // IPv4 addresses of the public host of Main
+	lastHit    map[string]time.Time // last request per service, for sleeping
+	artifacts  map[string]artifactRef
+	gh         *github
+	seal       *sealer
+	domain     string // optional wildcard domain for services
 	// chunkMaster is the storage key, set when the queue opens and never
 	// changed, so it is read without the lock.
 	chunkMaster []byte
@@ -478,13 +506,18 @@ func openQueueWithDatabase(file, url string) (*queue, error) {
 		q.Shared = map[string]bool{}
 	}
 	migrateQuotas(&q.database)
+	if slices.ContainsFunc(q.Jobs, func(j Job) bool { return j.State == "done" }) || len(q.Projects) > 0 {
+		q.Settings.Onboarded = true // clusters of earlier versions
+	}
 	q.storageKey()
 	q.refreshAuth()
 	q.initStorage()
 	if writeSeed && q.pg == nil {
-		return q, q.save(q.database)
+		if err := q.save(q.database); err != nil {
+			return q, err
+		}
 	}
-	return q, nil
+	return q, q.repairNames()
 }
 
 func validateState(db database) error {
@@ -550,6 +583,21 @@ func (q *queue) removeOutput(j Job) {
 }
 
 func (q *queue) expire(now time.Time) {
+	// When Main itself stood still (an overloaded or suspended server),
+	// agents could not report in: that time does not count against them.
+	real := time.Now()
+	if gap := real.Sub(q.lastExpire); !q.lastExpire.IsZero() && gap > 12*time.Second {
+		log.Printf("main was stalled for %v; devices get that time back", gap.Round(time.Second))
+		for id, l := range q.leases {
+			l.Until = l.Until.Add(gap)
+			q.leases[id] = l
+		}
+		for id, p := range q.nodes {
+			p.Seen = p.Seen.Add(gap)
+			q.nodes[id] = p
+		}
+	}
+	q.lastExpire = real
 	changed := false
 	for id, l := range q.leases {
 		if !l.Until.After(now) {
@@ -617,6 +665,9 @@ func (q *queue) settleOne(db *database, i int, r Result, worker string, now time
 		return
 	}
 	j.State = "done"
+	if r.Error == "" && !db.Settings.Onboarded {
+		db.Settings.Onboarded = true // the first steps are behind
+	}
 	if r.Error != "" {
 		j.State = "failed"
 		q.stats.Failed++
@@ -624,6 +675,7 @@ func (q *queue) settleOne(db *database, i int, r Result, worker string, now time
 	j.Result = r
 	j.Worker = worker
 	j.Finished = now.Unix()
+	q.tellFailed(j)
 	q.storeOutput(&j)
 	db.Jobs[i] = j
 }
@@ -632,7 +684,7 @@ func (q *queue) settleOne(db *database, i int, r Result, worker string, now time
 func (q *queue) eligible(j Job, n Node) bool {
 	return !q.Paused[n.Name] && (j.Stream == nil || n.InputStream) && (j.Blob == "" || n.ReadsBlobs) && (j.Target == "" || j.Target == n.Name) &&
 		(j.Kind != "image" || n.Code && slices.Contains(n.Builders, "image")) && (j.Kind != "fetch" || n.Storage && !q.Agents[n.Name].Drain) && (j.InputFrom == "" || n.ReadsBlobs) && q.hasLabels(j, n) &&
-		j.Resources.fits(n.Resources) && j.DiskMiB <= n.DiskMiB && (!j.GPU || n.GPU != "") && (j.Kind != "local" || slices.Contains(n.Profiles, j.Profile)) && (j.Kind != "program" && j.Kind != "build" || n.Code) &&
+		j.Resources.fits(n.Resources) && (n.Level >= attachLevel || len(j.Attach) == 0 && len(j.Packages) == 0 && !j.PerFile && j.Timeout <= 86400) && j.DiskMiB <= n.DiskMiB && (!j.GPU || n.GPU != "" && j.GPUMiB <= n.GPUMiB) && (j.Kind != "local" || slices.Contains(n.Profiles, j.Profile)) && (j.Kind != "program" && j.Kind != "build" || n.Code) &&
 		(j.OS == "" || j.OS == n.OS) && (!j.Shared || q.Shared[n.Name]) && q.cryptOK(j, n)
 }
 
@@ -744,7 +796,7 @@ func (q *queue) poll(p Poll, now time.Time, key string) ([]Job, error) {
 	// Disk: the offered budget minus what runs here, never more than is free now.
 	disk := p.DiskMiB - q.reservedDisk(p.Session)
 	measured := p.FreeDiskMiB
-	gpu := p.GPU != ""
+	gpu := newGPURoom(p.Node)
 	assigned := []Job{}
 	take := func(j Job) {
 		l := q.leases[j.ID]
@@ -760,9 +812,7 @@ func (q *queue) poll(p Poll, now time.Time, key string) ([]Job, error) {
 		if l.Started.Equal(now) {
 			measured -= j.DiskMiB // new work will fill the volume
 		}
-		if j.GPU {
-			gpu = false
-		}
+		gpu.take(j, l.Started.Equal(now))
 		assigned = append(assigned, j)
 	}
 	running := map[string]int{}
@@ -882,7 +932,7 @@ func (q *queue) poll(p Poll, now time.Time, key string) ([]Job, error) {
 			best := -1
 			for _, i := range candidates {
 				j := q.Jobs[i]
-				if picked[i] || !j.Resources.fits(free) || j.GPU && !gpu || j.DiskMiB > 0 && (j.DiskMiB > disk || j.DiskMiB > measured) || !fitsBudget(j) || remote(j) {
+				if picked[i] || !j.Resources.fits(free) || !gpu.fits(j) || j.DiskMiB > 0 && (j.DiskMiB > disk || j.DiskMiB > measured) || !fitsBudget(j) || remote(j) {
 					continue
 				}
 				if best >= 0 && !better(j, q.Jobs[best]) {
@@ -911,9 +961,14 @@ func (q *queue) poll(p Poll, now time.Time, key string) ([]Job, error) {
 		}
 		// Spare room may outrun a slow part of a nearly finished group.
 		if len(assigned) < maxAssigned {
-			if c, ok := q.straggler(p.Node, free, now); ok {
+			if c, ok := q.straggler(p.Node, free, &gpu, now); ok {
 				take(c)
 			}
+		}
+	}
+	for i := range assigned {
+		if !slices.Contains(p.Active, assigned[i].ID) {
+			assigned[i].Attach = q.allAttached(assigned[i])
 		}
 	}
 	// The agent already has the input of tasks it is running.
@@ -976,6 +1031,7 @@ type nodeTask struct {
 	CPU, MiB int
 	Parts    int
 	GPU      bool
+	GPUMiB   int  `json:",omitempty"`
 	Service  bool `json:",omitempty"`
 }
 type nodeStatus struct {
@@ -1005,6 +1061,10 @@ type nodeStatus struct {
 	Labels  []string `json:",omitempty"`
 	// DiskCrypt: whether the operating system encrypts the work disk.
 	DiskCrypt string `json:",omitempty"`
+	Arch      string `json:",omitempty"`
+	// Video memory: of the card, in use now, and reserved by tasks.
+	GPUFound                       string `json:",omitempty"`
+	GPUMiB, GPUUsedMiB, GPUHeldMiB int
 }
 type summary struct {
 	Progress
@@ -1019,7 +1079,8 @@ func (q *queue) status() any {
 		n := &nodeStatus{Name: p.Name, OS: p.OS, GPU: p.GPU, Version: p.Version, Level: p.Level, Build: p.Build, NoUpdate: p.NoUpdate, Profiles: p.Profiles, Total: p.Resources, Free: p.Resources,
 			UsedCPU: p.UsedCPU, UsedMiB: p.UsedMiB, Seen: p.Seen.Unix(), Paused: q.Paused[p.Name], GPUFree: p.GPU != "", InputStream: p.InputStream, Code: p.Code, Hosting: p.Hosting,
 			DiskMiB: p.DiskMiB, FreeDiskMiB: p.FreeDiskMiB, DiskHeld: q.reservedDisk(session),
-			Capacity: p.Capacity, CapacityDiskMiB: p.CapacityDiskMiB, ConfigRev: p.ConfigRev, CanCode: p.CanCode, CanHosting: p.CanHosting, GPUName: p.GPUName, Builders: p.Builders, Shared: q.Shared[p.Name], Machine: q.machineOf(p.Name), Labels: q.labelsOf(p.Node), DiskCrypt: p.DiskCrypt}
+			Capacity: p.Capacity, CapacityDiskMiB: p.CapacityDiskMiB, ConfigRev: p.ConfigRev, CanCode: p.CanCode, CanHosting: p.CanHosting, GPUName: p.GPUName, Builders: p.Builders, Shared: q.Shared[p.Name], Machine: q.machineOf(p.Name), Labels: q.labelsOf(p.Node), DiskCrypt: p.DiskCrypt,
+			Arch: p.Arch, GPUFound: p.GPUFound, GPUMiB: p.GPUMiB, GPUUsedMiB: p.GPUUsedMiB}
 		nodes[session] = n
 		list = append(list, n)
 	}
@@ -1051,7 +1112,12 @@ func (q *queue) status() any {
 				n.Free.MiB -= j.MiB
 				n.Running++
 				if j.GPU {
-					n.GPUFree = false
+					if j.GPUMiB == 0 || n.GPUMiB == 0 {
+						n.GPUHeldMiB = n.GPUMiB
+					} else {
+						n.GPUHeldMiB = min(n.GPUMiB, n.GPUHeldMiB+j.GPUMiB)
+					}
+					n.GPUFree = n.GPUHeldMiB < n.GPUMiB
 				}
 				k := slices.IndexFunc(n.Tasks, func(t nodeTask) bool { return t.ID == j.root() })
 				if k < 0 {
@@ -1068,6 +1134,7 @@ func (q *queue) status() any {
 				n.Tasks[k].MiB += j.MiB
 				n.Tasks[k].Parts++
 				n.Tasks[k].GPU = n.Tasks[k].GPU || j.GPU
+				n.Tasks[k].GPUMiB += j.GPUMiB
 			}
 		}
 		if j.Parent != "" {

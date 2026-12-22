@@ -41,7 +41,7 @@ func (q *queue) settle(db *database, i int, r Result, worker string, now time.Ti
 
 // straggler makes a copy of a slow part for the device n, if one is due.
 // Called with q locked.
-func (q *queue) straggler(n Node, free Resources, now time.Time) (Job, bool) {
+func (q *queue) straggler(n Node, free Resources, gpu *gpuRoom, now time.Time) (Job, bool) {
 	groups := byGroup(q.Jobs)
 	copied := map[string]bool{}
 	stale := false
@@ -75,7 +75,7 @@ func (q *queue) straggler(n Node, free Resources, now time.Time) (Job, bool) {
 			if p.State != "pending" || !ok || l.Owner == "" || l.Owner == n.Session || copied[p.ID] || now.Sub(l.Started) < limit {
 				continue
 			}
-			if !q.eligible(p, n) || !p.Resources.fits(free) || p.GPU && n.GPU == "" {
+			if !q.eligible(p, n) || !p.Resources.fits(free) || !gpu.fits(p) {
 				continue
 			}
 			if p.Owner != "" {

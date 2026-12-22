@@ -1,6 +1,6 @@
 services:
   agent:
-    image: local/cluster-node:1.5
+    image: local/cluster-node:1.6
     pull_policy: never
     network_mode: service:main
     depends_on: [main]
@@ -8,6 +8,7 @@ services:
     command: ["worker","-name","Docker-PC","-cpu","1","-memory-mib","512","-profiles","/opt/orbita/docker.json"]
     env_file: [local.env]
     cpus: 1
+    cpu_shares: 512
     mem_limit: 512m
     memswap_limit: 512m
     read_only: true
