@@ -28,8 +28,11 @@ import (
 
 var imageRef = imagePattern
 
+var errPrivateNotify = bad("Уведомления пользователей не отправляются на внутренние адреса")
+
 // checkExtras validates environment, dependencies and notifications of a
-// new task. user is the submitting user, nil for the administrator.
+// new task. user is the submitting user, nil for the administrator; for a
+// user the caller refuses a privateURL to notify first, without the lock.
 // Called with q locked.
 func (q *queue) checkExtras(t *Task, user *Tenant) error {
 	if len(t.Env) > 64 {
@@ -70,16 +73,24 @@ func (q *queue) checkExtras(t *Task, user *Tenant) error {
 		if err != nil || u.Host == "" || len(t.Notify) > 1000 || u.Scheme != "https" && !(u.Scheme == "http" && (user == nil || localHost(u.Hostname()))) {
 			return bad("Адрес уведомления: https://… (для администратора допускается http://)")
 		}
-		if user != nil && privateHost(u.Hostname()) {
-			return bad("Уведомления пользователей не отправляются на внутренние адреса")
-		}
 	}
 	return nil
 }
 
+// privateURL reports an address inside the network; the checks of an address
+// that cannot be parsed are left to others. It asks DNS: never call it with
+// q locked.
+func privateURL(target string) bool {
+	u, err := url.Parse(target)
+	return err == nil && u.Hostname() != "" && privateHost(u.Hostname())
+}
+
 // privateHost reports names that resolve to addresses inside the network.
+// It asks DNS: never call it with q locked.
 func privateHost(h string) bool {
-	ips, err := net.LookupIP(h)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	ips, err := net.DefaultResolver.LookupIP(ctx, "ip", h)
 	if err != nil {
 		return true
 	}
@@ -111,8 +122,9 @@ func (q *queue) depsState(j Job) string {
 // failBrokenDeps ends tasks whose dependency failed. Called with q locked.
 func (q *queue) failBrokenDeps(now time.Time) {
 	var db *database
-	for i, j := range q.Jobs {
-		if j.State != "pending" || len(j.After) == 0 || q.leases[j.ID].Owner != "" || q.depsState(j) != "failed" {
+	for _, i := range q.index().pending {
+		j := &q.Jobs[i]
+		if len(j.After) == 0 || q.leases[j.ID].Owner != "" || q.depsState(*j) != "failed" {
 			continue
 		}
 		if db == nil {

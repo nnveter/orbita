@@ -112,6 +112,9 @@ func main() {
 			log.Print("Main state: PostgreSQL")
 			go func() { log.Fatal(q.pg.watch(context.Background())) }()
 		}
+		if err := trustProxies(os.Getenv("ORBITA_TRUSTED_PROXIES")); err != nil {
+			log.Fatal(err)
+		}
 		q.envDomain = hostingDomain()
 		q.sharedKey = worker != ""
 		q.applySettings()

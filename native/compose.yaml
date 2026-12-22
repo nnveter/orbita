@@ -24,6 +24,10 @@ services:
     ports:
       - "127.0.0.1:18080:8080"
     env_file: [main.env, database.env]
+    # The port is open to this computer only: whoever comes through the
+    # gateway is its reverse proxy, which reports the visitor's address.
+    environment:
+      ORBITA_TRUSTED_PROXIES: gateway
     networks: [default, database]
     depends_on:
       postgres:

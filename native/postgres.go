@@ -3,6 +3,7 @@ package main
 // PostgreSQL owns the durable state. The file catalogue and the chunk
 // catalogue change independently of the rest of the queue. In particular,
 // moving a chunk between machines only touches one row and its GIN index.
+// Tasks have rows of their own too: a result writes one task, not all.
 
 import (
 	"context"
@@ -25,6 +26,17 @@ type postgresStore struct {
 	mu   sync.Mutex
 	conn *pgx.Conn
 }
+
+// Version 2 keeps tasks in orbita_jobs instead of the state's payload. An
+// older Main refuses it, rather than starting without tasks.
+const postgresVersion = 2
+
+const jobsSchema = `
+CREATE TABLE orbita_jobs (
+	id text PRIMARY KEY,
+	position bigint GENERATED ALWAYS AS IDENTITY UNIQUE,
+	payload bytea NOT NULL
+)`
 
 const postgresSchema = `
 CREATE TABLE orbita_state (
@@ -131,14 +143,20 @@ func importPostgres(ctx context.Context, tx pgx.Tx, db database) error {
 	if _, err := tx.Exec(ctx, postgresSchema); err != nil {
 		return err
 	}
+	if _, err := tx.Exec(ctx, jobsSchema); err != nil {
+		return err
+	}
+	if err := copyJobs(ctx, tx, db.Jobs); err != nil {
+		return err
+	}
 	files, blobs := db.Files, db.Blobs
-	db.Files, db.Blobs = nil, nil
+	db.Files, db.Blobs, db.Jobs = nil, nil, nil
 	// Bytea preserves all JSON strings used by jobs, including escaped NUL.
 	core, err := json.Marshal(db)
 	if err != nil {
 		return err
 	}
-	if _, err = tx.Exec(ctx, "INSERT INTO orbita_state (version,payload) VALUES (1,$1)", core); err != nil {
+	if _, err = tx.Exec(ctx, "INSERT INTO orbita_state (version,payload) VALUES ($1,$2)", postgresVersion, core); err != nil {
 		return err
 	}
 	_, err = tx.CopyFrom(ctx, pgx.Identifier{"orbita_files"}, strings.Split(fileColumns, ","),
@@ -166,6 +184,53 @@ func importPostgres(ctx context.Context, tx pgx.Tx, db database) error {
 	return err
 }
 
+func copyJobs(ctx context.Context, tx pgx.Tx, jobs []Job) error {
+	_, err := tx.CopyFrom(ctx, pgx.Identifier{"orbita_jobs"}, []string{"id", "payload"},
+		pgx.CopyFromSlice(len(jobs), func(i int) ([]any, error) {
+			b, err := json.Marshal(&jobs[i])
+			return []any{jobs[i].ID, b}, err
+		}))
+	return err
+}
+
+func readJobs(ctx context.Context, tx pgx.Tx) ([]Job, error) {
+	rows, err := tx.Query(ctx, "SELECT payload FROM orbita_jobs ORDER BY position")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	jobs := []Job{}
+	for rows.Next() {
+		var b []byte
+		if err := rows.Scan(&b); err != nil {
+			return nil, err
+		}
+		var j Job
+		if err := json.Unmarshal(b, &j); err != nil {
+			return nil, err
+		}
+		jobs = append(jobs, j)
+	}
+	return jobs, rows.Err()
+}
+
+// splitJobs moves tasks from the payload of version 1 to their own table.
+func splitJobs(ctx context.Context, tx pgx.Tx, db database) error {
+	if _, err := tx.Exec(ctx, jobsSchema); err != nil {
+		return err
+	}
+	if err := copyJobs(ctx, tx, db.Jobs); err != nil {
+		return err
+	}
+	db.Jobs, db.Files, db.Blobs = nil, nil, nil
+	core, err := json.Marshal(db)
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec(ctx, "UPDATE orbita_state SET version=$1, payload=$2 WHERE singleton", postgresVersion, core)
+	return err
+}
+
 func readPostgres(ctx context.Context, tx pgx.Tx, db *database) error {
 	var version, fileCount, blobCount int
 	var core []byte
@@ -178,10 +243,17 @@ func readPostgres(ctx context.Context, tx pgx.Tx, db *database) error {
 	if err != nil {
 		return err
 	}
-	if version != 1 {
+	if version != 1 && version != postgresVersion {
 		return fmt.Errorf("unsupported Orbita PostgreSQL schema version %d", version)
 	}
 	if err := json.Unmarshal(core, db); err != nil {
+		return err
+	}
+	if version == 1 {
+		if err := splitJobs(ctx, tx, *db); err != nil {
+			return err
+		}
+	} else if db.Jobs, err = readJobs(ctx, tx); err != nil {
 		return err
 	}
 	db.Files = make([]StoredFile, 0, fileCount)
@@ -236,13 +308,47 @@ func postgresUpsert(table, columns string) string {
 var upsertFile = postgresUpsert("orbita_files", fileColumns)
 var upsertBlob = postgresUpsert("orbita_blobs", blobColumns)
 
-// A nil core leaves the queue untouched. A nil map value deletes that row.
-// Order contains IDs of newly appended files in catalogue order.
-func (s *postgresStore) save(core []byte, files map[string]*StoredFile, blobs map[string]*Blob, order ...string) error {
+var upsertJob = postgresUpsert("orbita_jobs", "id,payload")
+
+// postgresChange is one transaction. A nil core leaves the state untouched.
+// A nil map value deletes that row. The orders contain IDs of newly appended
+// files and tasks in their order.
+type postgresChange struct {
+	core      []byte
+	files     map[string]*StoredFile
+	fileOrder []string
+	blobs     map[string]*Blob
+	jobs      map[string]*Job
+	jobOrder  []string
+}
+
+// inOrder walks changed rows: new ones in their order, then the others.
+func inOrder[T any](rows map[string]*T, order []string, write func(string, *T) error) error {
+	done := make(map[string]bool, len(order))
+	for _, id := range order {
+		if row, ok := rows[id]; ok && !done[id] {
+			if err := write(id, row); err != nil {
+				return err
+			}
+			done[id] = true
+		}
+	}
+	for id, row := range rows {
+		if !done[id] {
+			if err := write(id, row); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func (s *postgresStore) save(c postgresChange) error {
+	core, files, blobs := c.core, c.files, c.blobs
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	const batchSize = 256
-	timeout := 30*time.Second + time.Duration((len(files)+len(blobs))/batchSize)*time.Second
+	timeout := 30*time.Second + time.Duration((len(files)+len(blobs)+len(c.jobs))/batchSize)*time.Second
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	return pgx.BeginFunc(ctx, s.conn, func(tx pgx.Tx) error {
@@ -279,21 +385,20 @@ func (s *postgresStore) save(core []byte, files map[string]*StoredFile, blobs ma
 			}
 			return queue(upsertFile, fileValues(f)...)
 		}
-		ordered := make(map[string]bool, len(order))
-		for _, id := range order {
-			if f, ok := files[id]; ok && !ordered[id] {
-				if err := writeFile(id, f); err != nil {
-					return err
-				}
-				ordered[id] = true
-			}
+		if err := inOrder(files, c.fileOrder, writeFile); err != nil {
+			return err
 		}
-		for id, f := range files {
-			if !ordered[id] {
-				if err := writeFile(id, f); err != nil {
-					return err
-				}
+		if err := inOrder(c.jobs, c.jobOrder, func(id string, j *Job) error {
+			if j == nil {
+				return queue("DELETE FROM orbita_jobs WHERE id=$1", id)
 			}
+			b, err := json.Marshal(j)
+			if err != nil {
+				return err
+			}
+			return queue(upsertJob, id, b)
+		}); err != nil {
+			return err
 		}
 		for d, b := range blobs {
 			var err error

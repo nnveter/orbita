@@ -325,6 +325,10 @@ func (q *queue) storageAPI(w http.ResponseWriter, r *http.Request, admin string)
 		writeReply(w, out, err)
 		return
 	}
+	if route == "import" && owner != nil && privateURL(a.Name) {
+		writeReply(w, nil, bad("Загрузка с внутренних адресов недоступна пользователям"))
+		return
+	}
 	q.Lock()
 	defer q.Unlock()
 	now := time.Now()

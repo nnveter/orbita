@@ -8,6 +8,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"sort"
 	"strings"
@@ -26,18 +27,26 @@ type auditEntry struct {
 
 func (q *queue) auditPath() string { return q.file + ".audit.log" }
 
-// remoteAddr prefers the proxy's X-Forwarded-For only when the peer is loopback.
+// remoteAddr is the visitor's address: the peer, or what a trusted proxy
+// (proxies.go) reports in X-Forwarded-For. Proxies append to the header, so
+// it is read from the end; what a visitor put there himself is not reached.
 func remoteAddr(r *http.Request) string {
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
 		host = r.RemoteAddr
 	}
-	if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() {
-		if f := r.Header.Get("X-Forwarded-For"); f != "" {
-			first, _, _ := strings.Cut(f, ",")
-			if len(first) <= 64 {
-				return strings.TrimSpace(first)
-			}
+	if !trustedProxy(host) {
+		return host
+	}
+	hops := strings.Split(strings.Join(r.Header.Values("X-Forwarded-For"), ","), ",")
+	for i := len(hops) - 1; i >= 0; i-- {
+		hop, err := netip.ParseAddr(strings.TrimSpace(hops[i]))
+		if err != nil {
+			break
+		}
+		host = hop.Unmap().String()
+		if !trustedProxy(host) {
+			break
 		}
 	}
 	return host

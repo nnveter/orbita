@@ -251,7 +251,8 @@ func (q *queue) balanceJobs() (from string, digests []string) {
 /* Import from a URL onto a device */
 
 // importURL queues a fetch task: a storage device downloads the file and
-// keeps its chunks; Main records them. Called with q locked.
+// keeps its chunks; Main records them. For users the caller refuses a
+// privateURL first, without the lock. Called with q locked.
 func (q *queue) importURL(a fsRequest, viewer *string, now time.Time) (any, error) {
 	u, err := url.Parse(a.Name)
 	if err != nil || u.Host == "" || u.Scheme != "https" && u.Scheme != "http" {
@@ -270,9 +271,6 @@ func (q *queue) importURL(a fsRequest, viewer *string, now time.Time) (any, erro
 	owner, _ := q.ownerFor(name, viewer)
 	if !q.writable(owner, name, viewer) {
 		return nil, bad("Нет доступа к папке")
-	}
-	if viewer != nil && privateHost(u.Hostname()) {
-		return nil, bad("Загрузка с внутренних адресов недоступна пользователям")
 	}
 	replicas := a.Replicas
 	if replicas == 0 {

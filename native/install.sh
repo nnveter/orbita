@@ -605,6 +605,8 @@ EOF
     ports:
       - "127.0.0.1:$PORT:8080"
     env_file: [$ETC/main.env${database_file:+, $database_file}]
+    environment:
+      ORBITA_TRUSTED_PROXIES: gateway
     volumes: [queue:/data]
     cpu_shares: 4096
     oom_score_adj: -500

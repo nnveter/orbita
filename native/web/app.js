@@ -288,7 +288,7 @@ async function connect() {
   let delay = 1000;
   while (!ctl.signal.aborted && key) {
     try {
-      const res = await fetch('/events', {
+      const res = await fetch('/events?delta=1', {
         method: 'POST',
         headers: { Authorization: 'Bearer ' + key },
         signal: ctl.signal,
@@ -312,7 +312,8 @@ async function connect() {
           const chunk = buf.slice(0, cut);
           buf = buf.slice(cut + 2);
           if (chunk.startsWith('data: ')) {
-            apply(JSON.parse(chunk.slice(6)));
+            const d = JSON.parse(chunk.slice(6));
+            apply(d.Delta ? merge(data, d.Delta) : d, !d.Delta || !!d.Delta.Set?.Now);
             delay = 1000;
           }
         }
@@ -328,9 +329,23 @@ async function connect() {
   }
 }
 let rightsKey = '';
-function apply(d) {
+// merge makes the next state out of the current one and what changed in it.
+function merge(old, d) {
+  const next = { ...old, ...d.Set };
+  for (const k of d.Gone || []) delete next[k];
+  if (next.Storage) next.Storage = { ...next.Storage, Files: d.Files || old.Storage?.Files || [] };
+  if (d.AllJobs) next.Jobs = d.AllJobs;
+  else if (d.Jobs || d.JobsGone) {
+    const jobs = new Map(old.Jobs.map((j) => [j.ID, j]));
+    for (const id of d.JobsGone || []) jobs.delete(id);
+    for (const j of d.Jobs || []) jobs.set(j.ID, j);
+    next.Jobs = [...jobs.values()];
+  }
+  return next;
+}
+function apply(d, fresh = true) {
   const first = !seen;
-  skew = d.Now - Date.now();
+  if (fresh) skew = d.Now - Date.now();
   data = d;
   if (first) {
     $('login').hidden = true;

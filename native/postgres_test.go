@@ -110,7 +110,7 @@ func TestPostgresImportAndDeltas(t *testing.T) {
 	s = load(noSeed)
 	x := db.Blobs["x"]
 	x.Holders = []string{"a", "new"}
-	if err := s.save(nil, nil, map[string]*Blob{"x": &x}); err != nil {
+	if err := s.save(postgresChange{blobs: map[string]*Blob{"x": &x}}); err != nil {
 		t.Fatal(err)
 	}
 	db.Blobs["x"] = x
@@ -125,7 +125,7 @@ func TestPostgresImportAndDeltas(t *testing.T) {
 	db.Files[0].Name = "new name"
 	delete(db.Blobs, "y")
 	core := db
-	core.Files, core.Blobs = nil, nil
+	core.Files, core.Blobs, core.Jobs = nil, nil, nil
 	payload, err := json.Marshal(core)
 	if err != nil {
 		t.Fatal(err)
@@ -138,7 +138,7 @@ func TestPostgresImportAndDeltas(t *testing.T) {
 		files[f.ID] = &f
 		db.Files = append(db.Files, f)
 	}
-	if err := s.save(payload, files, map[string]*Blob{"y": nil}, order...); err != nil {
+	if err := s.save(postgresChange{core: payload, files: files, fileOrder: order, blobs: map[string]*Blob{"y": nil}, jobs: map[string]*Job{"one": &db.Jobs[0]}}); err != nil {
 		t.Fatal(err)
 	}
 	s.close()
@@ -148,12 +148,12 @@ func TestPostgresImportAndDeltas(t *testing.T) {
 	for id := range files {
 		files[id] = nil
 	}
-	if err := s.save([]byte("{}"), files, map[string]*Blob{"bad": {Size: -1}}); err == nil {
+	if err := s.save(postgresChange{core: []byte("{}"), files: files, jobs: map[string]*Job{"one": nil}, blobs: map[string]*Blob{"bad": {Size: -1}}}); err == nil {
 		t.Fatal("invalid chunk was accepted")
 	}
 	s.close()
 	load(noSeed)
-	if err := s.save([]byte("{}"), nil, nil); err == nil {
+	if err := s.save(postgresChange{core: []byte("{}")}); err == nil {
 		t.Fatal("stale session wrote after takeover")
 	}
 }
@@ -247,5 +247,81 @@ func TestPostgresQueueMigrationAndBackup(t *testing.T) {
 	if backup.StorageKey != legacy.StorageKey || backup.Settings.Name != "changed" || len(backup.Files) != 1 ||
 		backup.Files[0].Name != "new.txt" || !slices.Equal(backup.Blobs[d].Holders, []string{"b", "c"}) {
 		t.Fatal("backup after restart did not include committed file, replica and settings changes")
+	}
+}
+
+func TestPostgresTasksTable(t *testing.T) {
+	dsn := postgresTestURL(t)
+	state := filepath.Join(t.TempDir(), "jobs.json")
+	load := func() *queue {
+		t.Helper()
+		q, err := openQueueWithDatabase(state, dsn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(q.pg.close)
+		return q
+	}
+	q := load()
+	// Every change must read back as it is in memory.
+	step := func(change func(jobs []Job) []Job) {
+		t.Helper()
+		db := q.database
+		db.Jobs = change(slices.Clone(q.Jobs))
+		if err := q.save(db); err != nil {
+			t.Fatal(err)
+		}
+		var got []Job
+		if err := pgx.BeginFunc(t.Context(), q.pg.conn, func(tx pgx.Tx) (err error) {
+			got, err = readJobs(t.Context(), tx)
+			return
+		}); err != nil {
+			t.Fatal(err)
+		}
+		want, _ := json.Marshal(q.Jobs)
+		if b, _ := json.Marshal(got); !bytes.Equal(b, want) {
+			t.Fatalf("PostgreSQL has %s instead of %s", b, want)
+		}
+	}
+	step(func(jobs []Job) []Job {
+		for i := range 600 {
+			jobs = append(jobs, Job{ID: fmt.Sprint("job", i), State: "pending", Task: Task{Env: map[string]string{"A": "\x00"}}})
+		}
+		return jobs
+	})
+	step(func(jobs []Job) []Job { jobs[300].State = "done"; return jobs })
+	q.Settings.Onboarded = true // a restart sets it once a task is done
+	step(func(jobs []Job) []Job {
+		return append(slices.Delete(jobs, 0, 10), Job{ID: "last", State: "pending"})
+	})
+	step(func(jobs []Job) []Job { jobs[5].Env = map[string]string{"A": "b"}; return jobs })
+	want, _ := json.Marshal(q.database)
+	q.pg.close()
+
+	// The layout of version 1: tasks inside the payload.
+	conn, err := pgx.Connect(t.Context(), dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	core := q.database
+	core.Files, core.Blobs = nil, nil
+	payload, _ := json.Marshal(core)
+	if _, err := conn.Exec(t.Context(), "UPDATE orbita_state SET version=1, payload=$1", payload); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Exec(t.Context(), "DROP TABLE orbita_jobs"); err != nil {
+		t.Fatal(err)
+	}
+	conn.Close(t.Context())
+	for range 2 { // the migration, then an ordinary start
+		q = load()
+		if got, _ := json.Marshal(q.database); !bytes.Equal(got, want) {
+			i := 0
+			for i < min(len(got), len(want)) && got[i] == want[i] {
+				i++
+			}
+			t.Fatalf("the state changed on migration: %.200s instead of %.200s", got[i:], want[i:])
+		}
+		q.pg.close()
 	}
 }

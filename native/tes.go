@@ -195,6 +195,10 @@ func (q *queue) tesAPI(w http.ResponseWriter, r *http.Request, admin string) {
 			tesError(w, 400, err.Error())
 			return
 		}
+		if user != nil && privateURL(task.Notify) {
+			tesError(w, 400, errPrivateNotify.Error())
+			return
+		}
 		q.Lock()
 		now := time.Now()
 		a := request{Task: task, Plan: Plan{Mode: "single"}}

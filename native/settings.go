@@ -63,6 +63,10 @@ func (q *queue) scrubCopies() int {
 	return 200
 }
 
+// newHistoryDays is the history setting of a new cluster. Existing ones keep
+// theirs: an update must not delete anything.
+const newHistoryDays = 30
+
 // pruneHistory deletes finished tasks older than the settings allow, once
 // an hour. Called with q locked.
 func (q *queue) pruneHistory(now time.Time) {
@@ -202,12 +206,7 @@ const maxActive = 20000
 // roomFor reports whether n more tasks or parts fit in the queue. Called
 // with q locked.
 func (q *queue) roomFor(n int) error {
-	active := 0
-	for _, j := range q.Jobs {
-		if j.State == "pending" || j.State == "running" {
-			active++
-		}
-	}
+	active := len(q.index().pending)
 	if active+n > maxActive {
 		return bad(fmt.Sprintf("В очереди %d ожидающих задач и частей; допускается до %d. Дождитесь выполнения или отмените часть задач.", active, maxActive))
 	}

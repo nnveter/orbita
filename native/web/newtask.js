@@ -621,7 +621,7 @@ function bindNew() {
         if (!res.ok) throw Error((await res.text()).slice(0, 300));
         const f = await res.json();
         // The list of files arrives with the next update.
-        data.Storage.Files.push({ ID: f.ID, Name: f.Name, Size: f.Size, Chunks: f.Chunks?.length || 0, Created: f.Created });
+        if (!data.Storage.Files.some((x) => x.ID === f.ID)) data.Storage.Files.push({ ID: f.ID, Name: f.Name, Size: f.Size, Chunks: f.Chunks?.length || 0, Created: f.Created });
         draft.attach.push(f.ID);
       }
       toast('Файлы приложены');

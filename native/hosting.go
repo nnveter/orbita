@@ -200,6 +200,16 @@ type serviceTraffic struct {
 	at, low time.Time
 }
 
+// failed counts a request no copy answered. The service may have been
+// deleted meanwhile, and its counters with it.
+func (q *queue) failed(id string) {
+	q.Lock()
+	defer q.Unlock()
+	if t := q.traffic[id]; t != nil {
+		t.Failures++
+	}
+}
+
 // autoscale samples traffic every tick and updates the desired number of
 // copies of services that follow load. Called with q locked.
 func (q *queue) autoscale(now time.Time) {
@@ -351,10 +361,8 @@ func (q *queue) reservedDisk(session string) int {
 	if name := q.nodes[session].Name; name != "" {
 		n += q.catalog.stored[name]
 	}
-	for _, j := range q.Jobs {
-		if l, ok := q.leases[j.ID]; ok && l.Owner == session && j.State == "pending" {
-			n += j.DiskMiB
-		}
+	for _, i := range q.leased(session) {
+		n += q.Jobs[i].DiskMiB
 	}
 	for _, r := range q.replicas {
 		if r.Session == session {
@@ -379,11 +387,9 @@ func (q *queue) diskFits(s *Service, session string, extra int) bool {
 func (q *queue) free(session string) Resources {
 	p := q.nodes[session]
 	f := p.Resources
-	for _, j := range q.Jobs {
-		if l, ok := q.leases[j.ID]; ok && l.Owner == session && j.State == "pending" {
-			f.CPU -= j.CPU
-			f.MiB -= j.MiB
-		}
+	for _, i := range q.leased(session) {
+		f.CPU -= q.Jobs[i].CPU
+		f.MiB -= q.Jobs[i].MiB
 	}
 	held := q.reserved(session)
 	f.CPU -= held.CPU
@@ -1026,9 +1032,7 @@ func (q *queue) proxy(w http.ResponseWriter, r *http.Request, id, prefix string)
 		log.Printf("service %s: replica %s unreachable: %v", s.Name, rt.replica, err)
 	}
 	if conn == nil {
-		q.Lock()
-		q.traffic[id].Failures++
-		q.Unlock()
+		q.failed(id)
 		page(w, http.StatusBadGateway, "Сервис не отвечает", "Ни одна копия сервиса не ответила. Попробуйте ещё раз через минуту.")
 		return
 	}
@@ -1082,14 +1086,15 @@ func (q *queue) proxy(w http.ResponseWriter, r *http.Request, id, prefix string)
 			return nil
 		},
 		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, err error) {
-			q.Lock()
-			q.traffic[id].Failures++
-			q.Unlock()
+			q.failed(id)
 			page(w, http.StatusBadGateway, "Сервис не отвечает", "Копия сервиса оборвала соединение. Попробуйте ещё раз.")
 		},
 	}
 	q.Lock()
 	t := q.traffic[id]
+	if t == nil {
+		t = &serviceTraffic{} // deleted while the connection was opened
+	}
 	t.Active++
 	t.Peak = max(t.Peak, t.Active)
 	q.Unlock()
@@ -1757,22 +1762,46 @@ func (q *queue) hostingAPI(w http.ResponseWriter, r *http.Request, admin, worker
 		writeReply(w, out, err)
 		return
 	}
-	q.Lock()
-	who := q.who(r, admin)
-	if !who.admin && who.tenant == nil {
-		q.Unlock()
-		q.refuse(w, r, admin, "Неверный ключ")
-		return
+	// enter takes the lock and checks the sender; false means the request is
+	// answered and the lock released.
+	var who role
+	enter := func() bool {
+		q.Lock()
+		who = q.who(r, admin)
+		if !who.admin && who.tenant == nil {
+			q.Unlock()
+			q.refuse(w, r, admin, "Неверный ключ")
+			return false
+		}
+		if who.tenant != nil && path != "whoami" && path != "admin" && !who.tenant.can(accessHosting) && !who.may(permHostingView) {
+			q.Unlock()
+			http.Error(w, "Хостинг не входит в доступ учётной записи", http.StatusForbidden)
+			return false
+		}
+		return true
 	}
-	if who.tenant != nil && path != "whoami" && path != "admin" && !who.tenant.can(accessHosting) && !who.may(permHostingView) {
-		q.Unlock()
-		http.Error(w, "Хостинг не входит в доступ учётной записи", http.StatusForbidden)
+	if !enter() {
 		return
 	}
 	if path == "project" {
 		q.Unlock()
 		q.projectAPI(w, r, who)
 		return
+	}
+	var logOf struct{ Replica string }
+	var service serviceRequest
+	var change hostingAdmin
+	if in := map[string]any{"replicalog": &logOf, "service": &service, "admin": &change}[path]; in != nil {
+		// A slow sender must not hold the lock. Rights may change while the
+		// body arrives, so they are checked again.
+		q.Unlock()
+		if json.NewDecoder(body).Decode(in) != nil {
+			http.Error(w, "Некорректный запрос", http.StatusBadRequest)
+			return
+		}
+		if !enter() {
+			return
+		}
 	}
 	now := time.Now()
 	var out any
@@ -1786,12 +1815,7 @@ func (q *queue) hostingAPI(w http.ResponseWriter, r *http.Request, admin, worker
 		}
 	case "replicalog":
 		// Live output of one copy, for its owner or the administrator.
-		var a struct{ Replica string }
-		if err = json.NewDecoder(body).Decode(&a); err != nil {
-			err = bad("Некорректный запрос")
-			break
-		}
-		rep := q.replicas[a.Replica]
+		rep := q.replicas[logOf.Replica]
 		var s *Service
 		if rep != nil {
 			s = q.service(rep.Service)
@@ -1813,11 +1837,7 @@ func (q *queue) hostingAPI(w http.ResponseWriter, r *http.Request, admin, worker
 			out = q.hostingView(who.tenant)
 		}
 	case "service":
-		var a serviceRequest
-		if err = json.NewDecoder(body).Decode(&a); err != nil {
-			err = bad("Некорректный запрос")
-			break
-		}
+		a := service
 		if who.tenant != nil {
 			if s := q.service(a.ID); s != nil && s.Owner != who.tenant.ID && who.may(permHostingManage) {
 				who = who.elevated()
@@ -1835,11 +1855,7 @@ func (q *queue) hostingAPI(w http.ResponseWriter, r *http.Request, admin, worker
 			defer q.record(r, "service-"+a.Action, a.ID, name, fmt.Sprintf("реплик %d", a.Replicas))
 		}
 	case "admin":
-		var a hostingAdmin
-		if err = json.NewDecoder(body).Decode(&a); err != nil {
-			err = bad("Некорректный запрос")
-			break
-		}
+		a := change
 		if who.actor != nil {
 			// The record may be replaced while it is being changed.
 			c := *who.actor

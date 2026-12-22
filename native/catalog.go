@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -8,6 +9,7 @@ import (
 	"slices"
 	"sort"
 	"time"
+	"unsafe"
 )
 
 // Positions never get reused, even after compaction. This lets a worker
@@ -204,35 +206,62 @@ func (q *queue) fileChanges(db database) (map[string]*StoredFile, []string, erro
 	if sameSlice(q.Files, db.Files) {
 		return nil, nil, nil
 	}
-	changed := map[string]*StoredFile{}
+	return rowChanges(q.Files, db.Files, func(f *StoredFile) string { return f.ID }, func(id string) int {
+		if i, ok := q.catalog.files[id]; ok {
+			return i
+		}
+		return -1
+	}, func(a, b *StoredFile) bool { return reflect.DeepEqual(a, b) })
+}
+
+func (q *queue) jobChanges(db database) (map[string]*Job, []string, error) {
+	if sameSlice(q.Jobs, db.Jobs) {
+		return nil, nil, nil
+	}
+	return rowChanges(q.Jobs, db.Jobs, func(j *Job) string { return j.ID }, q.position, sameJob)
+}
+
+// sameJob compares memory first: most tasks of a new list are plain copies
+// of the old ones, and comparing them field by field would take longer than
+// writing them. Different memory may still hold equal values.
+func sameJob(a, b *Job) bool {
+	const size = unsafe.Sizeof(Job{})
+	return *(*[size]byte)(unsafe.Pointer(a)) == *(*[size]byte)(unsafe.Pointer(b)) || reflect.DeepEqual(a, b)
+}
+
+// rowChanges compares two versions of a table by ID: changed rows, nil for
+// deleted ones, and the IDs of added rows in order. Bulk edits keep the
+// relative order of existing rows and add new ones, so a deletion doesn't
+// rewrite every row that followed it. find gives a position in old or -1.
+func rowChanges[T any](old, next []T, id func(*T) string, find func(string) int, same func(a, b *T) bool) (map[string]*T, []string, error) {
+	changed := map[string]*T{}
 	var added []string
-	// Bulk edits keep the relative order of existing files. Compare by ID
-	// so that a deletion doesn't rewrite every row that followed it.
 	prev := -1
-	for i := range db.Files {
-		f := &db.Files[i]
-		j, ok := q.catalog.files[f.ID]
-		if !ok {
-			if _, dup := changed[f.ID]; dup {
-				return nil, nil, fmt.Errorf("duplicate file ID")
+	for i := range next {
+		row := &next[i]
+		key := id(row)
+		j := find(key)
+		if j < 0 {
+			if _, dup := changed[key]; dup {
+				return nil, nil, fmt.Errorf("duplicate ID %q", key)
 			}
-			added = append(added, f.ID)
-			changed[f.ID] = f
+			added = append(added, key)
+			changed[key] = row
 			continue
 		}
 		if j <= prev {
-			return nil, nil, fmt.Errorf("duplicate or reordered file ID")
+			return nil, nil, fmt.Errorf("duplicate or reordered ID %q", key)
 		}
 		for k := prev + 1; k < j; k++ {
-			changed[q.Files[k].ID] = nil
+			changed[id(&old[k])] = nil
 		}
 		prev = j
-		if !reflect.DeepEqual(f, &q.Files[j]) {
-			changed[f.ID] = f
+		if !same(row, &old[j]) {
+			changed[key] = row
 		}
 	}
-	for k := prev + 1; k < len(q.Files); k++ {
-		changed[q.Files[k].ID] = nil
+	for k := prev + 1; k < len(old); k++ {
+		changed[id(&old[k])] = nil
 	}
 	return changed, added, nil
 }
@@ -284,15 +313,25 @@ func (q *queue) commit(db database, onlyChunks bool) error {
 	db.blobWrites, db.newFile = nil, nil
 	var data []byte
 	if q.pg != nil {
+		change := postgresChange{files: files, fileOrder: order, blobs: writes}
 		if !onlyChunks {
 			core := db
-			core.Blobs, core.Files = nil, nil
+			core.Blobs, core.Files, core.Jobs = nil, nil, nil
 			if data, err = json.Marshal(core); err != nil {
 				return err
 			}
+			if change.jobs, change.jobOrder, err = q.jobChanges(db); err != nil {
+				return err
+			}
+			if !bytes.Equal(data, q.savedCore) {
+				change.core = data
+			}
 		}
-		if err = q.pg.save(data, files, writes, order...); err != nil {
+		if err = q.pg.save(change); err != nil {
 			return err
+		}
+		if change.core != nil {
+			q.savedCore = change.core
 		}
 	} else {
 		if len(writes) > 0 {

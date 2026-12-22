@@ -363,12 +363,15 @@ type loadPoint struct {
 const historySize = 240 // 20 minutes at one sample per 5 seconds
 
 type queue struct {
+	jobs    jobIndex
 	history []loadPoint
 	sync.Mutex
 	file string
 	database
-	pg          *postgresStore
-	catalog     *storageCatalog
+	pg      *postgresStore
+	catalog *storageCatalog
+	// savedCore is the state PostgreSQL has, without its tables.
+	savedCore   []byte
 	repair      repairState
 	storageWake chan struct{}
 	bufferDirty atomic.Bool
@@ -394,7 +397,7 @@ type queue struct {
 	// each device was last compared with the catalogue.
 	unknown  map[string]map[string]unknownChunk
 	surveyed map[string]time.Time
-	views    map[string]panelView
+	views    map[string]*panelView
 	watch    watchState
 	davLocks map[string]*davLockInfo
 	cronRuns map[string]*cronRun
@@ -446,6 +449,7 @@ func openQueueWithDatabase(file, url string) (*queue, error) {
 		switch {
 		case errors.Is(e, os.ErrNotExist):
 			writeSeed = true
+			db.Settings.HistoryDays = newHistoryDays
 		case e != nil:
 			return database{}, e
 		case strings.HasPrefix(strings.TrimSpace(string(b)), "["):
@@ -626,9 +630,10 @@ func (q *queue) deadlines(now time.Time) {
 	}
 	db := q.database
 	db.Jobs = nil
-	for i, j := range q.Jobs {
-		l, ok := q.leases[j.ID]
-		if !ok || j.State != "pending" || now.Before(l.Started.Add(j.timeout()+deadlineGrace)) {
+	for _, i := range q.leased("") {
+		j := q.Jobs[i]
+		l := q.leases[j.ID]
+		if now.Before(l.Started.Add(j.timeout() + deadlineGrace)) {
 			continue
 		}
 		if db.Jobs == nil {
@@ -714,16 +719,11 @@ func (q *queue) poll(p Poll, now time.Time, key string) ([]Job, error) {
 		q.syncTopologyLocked(now)
 	}
 	q.stats.Polls++
-	var pos map[string]int
 	if len(p.Active)+len(p.Results) > 0 {
-		pos = make(map[string]int, len(q.Jobs))
-		for i, j := range q.Jobs {
-			pos[j.ID] = i
-		}
 		// After a restart of Main the agent keeps working. Re-adopt its tasks.
 		adopt := func(id string) {
-			i, ok := pos[id]
-			if !ok {
+			i := q.position(id)
+			if i < 0 {
 				return
 			}
 			j := q.Jobs[i]
@@ -748,8 +748,8 @@ func (q *queue) poll(p Poll, now time.Time, key string) ([]Job, error) {
 		db := q.database
 		db.Jobs = nil
 		for id, r := range p.Results {
-			i, ok := pos[id]
-			if !ok || q.leases[id].Owner != p.Session || q.Jobs[i].State != "pending" {
+			i := q.position(id)
+			if i < 0 || q.leases[id].Owner != p.Session || q.Jobs[i].State != "pending" {
 				continue
 			}
 			if db.Jobs == nil {
@@ -774,20 +774,20 @@ func (q *queue) poll(p Poll, now time.Time, key string) ([]Job, error) {
 		busy    map[string]bool
 	}
 	limits := map[string]*limit{}
-	for _, j := range q.Jobs {
-		if j.Plan != nil && j.State == "pending" {
-			limits[j.ID] = &limit{left: min(j.CPU/max(1, j.Plan.PartCPU), j.MiB/j.Plan.PartMiB), busy: map[string]bool{}}
+	idx := q.index()
+	if idx.groups {
+		for _, i := range idx.pending {
+			if j := &q.Jobs[i]; j.Plan != nil {
+				limits[j.ID] = &limit{left: min(j.CPU/max(1, j.Plan.PartCPU), j.MiB/j.Plan.PartMiB), started: idx.begun[j.ID], busy: map[string]bool{}}
+			}
 		}
 	}
-	for _, part := range q.Jobs {
+	leased := q.leased("")
+	for _, i := range leased {
+		part := &q.Jobs[i]
 		if g := limits[part.Parent]; g != nil {
-			if part.State == "done" {
-				g.started = true
-			}
-			if l, ok := q.leases[part.ID]; ok && part.State == "pending" {
-				g.left--
-				g.busy[l.Owner] = true
-			}
+			g.left--
+			g.busy[q.leases[part.ID].Owner] = true
 		}
 	}
 	free := p.Resources
@@ -818,17 +818,15 @@ func (q *queue) poll(p Poll, now time.Time, key string) ([]Job, error) {
 		assigned = append(assigned, j)
 	}
 	running := map[string]int{}
-	for _, j := range q.Jobs {
-		if j.State != "pending" {
-			delete(q.leases, j.ID)
-			continue
+	for id := range q.leases {
+		if i := q.position(id); i >= 0 && q.Jobs[i].State != "pending" {
+			delete(q.leases, id)
 		}
-		l, ok := q.leases[j.ID]
-		if !ok {
-			continue
-		}
+	}
+	for _, i := range leased {
+		j := q.Jobs[i]
 		running[j.root()]++
-		if l.Owner == p.Session {
+		if q.leases[j.ID].Owner == p.Session {
 			take(j)
 		}
 	}
@@ -844,8 +842,8 @@ func (q *queue) poll(p Poll, now time.Time, key string) ([]Job, error) {
 				if !seen {
 					root, _ := q.find(j.Parent)
 					waiting, started := 0, false
-					for _, x := range q.Jobs {
-						if x.Parent == j.Parent && x.Spec == "" && x.State == "pending" {
+					for _, i := range idx.pending {
+						if x := &q.Jobs[i]; x.Parent == j.Parent && x.Spec == "" {
 							if q.leases[x.ID].Owner == "" {
 								waiting++
 							} else {
@@ -885,8 +883,8 @@ func (q *queue) poll(p Poll, now time.Time, key string) ([]Job, error) {
 	}
 	if !q.Paused[p.Name] {
 		var candidates []int
-		for i, j := range q.Jobs {
-			if j.Plan == nil && j.State == "pending" && q.leases[j.ID].Owner == "" && q.eligible(j, p.Node) && q.depsState(j) == "done" {
+		for _, i := range idx.pending {
+			if j := q.Jobs[i]; j.Plan == nil && q.leases[j.ID].Owner == "" && q.eligible(j, p.Node) && q.depsState(j) == "done" {
 				candidates = append(candidates, i)
 			}
 		}
@@ -962,7 +960,7 @@ func (q *queue) poll(p Poll, now time.Time, key string) ([]Job, error) {
 			take(j)
 		}
 		// Spare room may outrun a slow part of a nearly finished group.
-		if len(assigned) < maxAssigned {
+		if len(assigned) < maxAssigned && q.pendingGroups() {
 			if c, ok := q.straggler(p.Node, free, &gpu, now); ok {
 				take(c)
 			}
@@ -998,8 +996,9 @@ func (q *queue) recordLoad(now time.Time) {
 		s.DiskMiB += p.DiskMiB
 		s.UsedDiskMiB += q.reservedDisk(session)
 	}
-	for _, j := range q.Jobs {
-		if j.State != "pending" || j.Plan != nil {
+	for _, i := range q.index().pending {
+		j := &q.Jobs[i]
+		if j.Plan != nil {
 			continue
 		}
 		if _, ok := q.leases[j.ID]; ok {
