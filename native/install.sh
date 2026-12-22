@@ -6,7 +6,8 @@
 # web servers, the firewall and an earlier installation. Then it shows a
 # plan. Safe steps run after one confirmation; steps that may interrupt
 # running services (restarts, firewall rules, web server reloads) ask one
-# by one and can be skipped or printed instead of run.
+# by one. The question comes before the step changes anything, so a skipped
+# step leaves the server as it was.
 #
 #   sudo ./install.sh                 the wizard
 #   sudo ./install.sh --dry-run       show the plan and the commands only
@@ -16,6 +17,11 @@
 
 set -Eeuo pipefail
 umask 077
+# Tools must answer in English for the checks below. Without a UTF-8 locale
+# bash compares bytes, so patterns must not hold Cyrillic in [brackets].
+# With pipefail "| grep -q" may fail on a match: send the output to /dev/null.
+if locale -a 2>/dev/null | grep -iE '^C\.utf-?8$' >/dev/null; then export LC_ALL=C.UTF-8; else export LC_ALL=C; fi
+unset LANGUAGE
 
 BUNDLE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 ETC=/etc/orbita
@@ -28,7 +34,8 @@ IMAGE=local/cluster-node:1.6
 ARGS=("$@")
 DRY=0 YES=0 UNINSTALL=0 PURGE=0
 MODE="" DOMAIN="" APPS="" PORT="" PROXY="" EMAIL="" CLUSTER_NAME=""
-DATABASE_ENV=""
+DATABASE_ENV="" AGENT="" RESTART=0
+BACKUPS=/var/backups/orbita
 
 usage() {
 	cat <<'EOF'
@@ -36,12 +43,14 @@ usage() {
 
   --dry-run            показать план и команды, ничего не меняя
   --yes                не спрашивать о безопасных шагах (рискованные всё равно спрашиваются)
+  --restart            при обновлении перезапустить Main без вопроса (для запуска без терминала)
   --mode docker|native способ установки Main (по умолчанию выбирается по системе)
   --database-env FILE  файл с ORBITA_DATABASE_URL для внешней БД PostgreSQL
   --domain NAME        адрес панели, например cluster.example.com (HTTPS)
   --apps NAME          домен для проектов, например apps.example.com
   --port N             локальный порт Main (по умолчанию первый свободный от 18080)
   --proxy caddy|nginx|none   как публиковать Main по HTTPS
+  --agent yes|no       запускать ли агент на этом сервере
   --email ADDR         адрес для Let's Encrypt (certbot)
   --name NAME          название кластера в панели
   --uninstall          удалить то, что добавил установщик (данные остаются)
@@ -49,18 +58,22 @@ usage() {
 EOF
 }
 
+# need OPTION VALUE...: the option takes a value.
+need() { [ $# -ge 2 ] && [ -n "$2" ] || { echo "Параметр $1 требует значения" >&2; exit 2; }; }
 while [ $# -gt 0 ]; do
 	case "$1" in
 	--dry-run) DRY=1 ;;
 	--yes | -y) YES=1 ;;
-	--mode) MODE=${2:-}; shift ;;
-	--database-env) DATABASE_ENV=${2:-}; shift ;;
-	--domain) DOMAIN=${2:-}; shift ;;
-	--apps) APPS=${2:-}; shift ;;
-	--port) PORT=${2:-}; shift ;;
-	--proxy) PROXY=${2:-}; shift ;;
-	--email) EMAIL=${2:-}; shift ;;
-	--name) CLUSTER_NAME=${2:-}; shift ;;
+	--restart) RESTART=1 ;;
+	--mode) need "$@"; MODE=$2; shift ;;
+	--database-env) need "$@"; DATABASE_ENV=$2; shift ;;
+	--domain) need "$@"; DOMAIN=$2; shift ;;
+	--apps) need "$@"; APPS=$2; shift ;;
+	--port) need "$@"; PORT=$2; shift ;;
+	--proxy) need "$@"; PROXY=$2; shift ;;
+	--agent) need "$@"; AGENT=$2; shift ;;
+	--email) need "$@"; EMAIL=$2; shift ;;
+	--name) need "$@"; CLUSTER_NAME=$2; shift ;;
 	--uninstall) UNINSTALL=1 ;;
 	--purge) PURGE=1 ;;
 	-h | --help) usage; exit 0 ;;
@@ -68,6 +81,9 @@ while [ $# -gt 0 ]; do
 	esac
 	shift
 done
+case "$PROXY" in "" | caddy | caddy-existing | nginx | none) ;; *) echo "--proxy: caddy, nginx или none" >&2; exit 2 ;; esac
+case "$AGENT" in "" | yes | no) ;; *) echo "--agent: yes или no" >&2; exit 2 ;; esac
+[ "$PURGE" = 0 ] || [ "$UNINSTALL" = 1 ] || { echo "--purge используется вместе с --uninstall" >&2; exit 2; }
 
 # ---- Output ----
 if [ -t 1 ]; then
@@ -81,34 +97,53 @@ good() { printf '  %s✓%s %s\n' "$G" "$N" "$*"; }
 warn() { printf '  %s!%s %s\n' "$Y" "$N" "$*"; }
 fail() { printf '%sОшибка:%s %s\n' "$R" "$N" "$*" >&2; exit 1; }
 log() { [ "$DRY" = 1 ] || printf '%s %s\n' "$(date '+%F %T')" "$*" >>"$LOG" 2>/dev/null || true; }
-trap 'fail "команда на строке $LINENO завершилась ошибкой; подробности в $LOG"' ERR
+failed() {
+	[ -s "$LOG" ] && [ "$DRY" = 0 ] && tail -n 5 "$LOG" | sed 's/^/    /' >&2
+	fail "команда на строке $1 завершилась ошибкой; подробности в $LOG"
+}
+trap 'failed $LINENO' ERR
 
 INTERACTIVE=0
 [ -t 0 ] && INTERACTIVE=1
 
-# ask QUESTION [default y|n]: a yes-or-no question.
+# confirm QUESTION [default y|n]: asks even with --yes. An unclear answer is
+# asked again; the end of input means no. The Russian letters are whole
+# patterns, never a [set]: see the locale above.
+confirm() {
+	local q=$1 def=${2:-n} a hint
+	if [ "$def" = y ]; then hint="Y/n"; else hint="y/N"; fi
+	while :; do
+		read -r -p "  $q [$hint] " a || { echo; return 1; }
+		case "${a:-$def}" in
+		y | Y | yes | Yes | YES | д | Д | да | Да) return 0 ;;
+		n | N | no | No | NO | н | Н | нет | Нет) return 1 ;;
+		*) info "Введите y (да) или n (нет)" ;;
+		esac
+	done
+}
+
+# ask QUESTION [default y|n]: a question about a safe step.
 ask() {
-	local q=$1 def=${2:-y} a hint
-	if [ "$def" = y ]; then hint="Д/н"; else hint="д/Н"; fi
+	local def=${2:-y}
 	if [ "$YES" = 1 ] && [ "$def" = y ]; then return 0; fi
 	if [ "$INTERACTIVE" = 0 ]; then [ "$def" = y ]; return; fi
-	read -r -p "  $q [$hint] " a || a=""
-	a=${a:-$def}
-	case "$a" in [yYдД]*) return 0 ;; *) return 1 ;; esac
+	confirm "$1" "$def"
 }
 
 # choose QUESTION DEFAULT OPTION...: one of the options, by number.
 choose() {
-	local q=$1 def=$2 i=1 a
+	local q=$1 def=$2 i=1 a o
 	shift 2
 	if [ "$INTERACTIVE" = 0 ] || [ "$YES" = 1 ]; then echo "$def"; return; fi
 	printf '  %s\n' "$q" >&2
 	for o in "$@"; do printf '    %d) %s%s\n' "$i" "${o#*|}" "$([ "${o%%|*}" = "$def" ] && echo '  (по умолчанию)')" >&2; i=$((i + 1)); done
-	read -r -p "  Выбор: " a || a=""
-	if [ -z "$a" ]; then echo "$def"; return; fi
-	i=1
-	for o in "$@"; do [ "$a" = "$i" ] && { echo "${o%%|*}"; return; }; i=$((i + 1)); done
-	echo "$def"
+	while :; do
+		read -r -p "  Номер [1-$#]: " a || a=""
+		if [ -z "$a" ]; then echo "$def"; return; fi
+		i=1
+		for o in "$@"; do [ "$a" = "$i" ] && { echo "${o%%|*}"; return; }; i=$((i + 1)); done
+		printf '  Введите число от 1 до %d\n' "$#" >&2
+	done
 }
 
 # prompt QUESTION DEFAULT: a line of text.
@@ -126,53 +161,114 @@ run() {
 	"$@" >>"$LOG" 2>&1
 }
 
-# risky LABEL CMD...: a step that may interrupt running services. The
-# administrator runs it, skips it or takes the commands to run later.
 # showcmd prints a command as it would be typed.
 showcmd() {
 	if [ "$1" = sh ] && [ "$2" = -c ]; then printf '%s' "$3"; else printf '%q ' "$@"; fi
 }
+
+# allow LABEL LATER: whether to make a step that may interrupt running
+# services. Ask before the step touches anything. LATER is what to run when
+# the step is skipped.
 SKIPPED=()
-risky() {
-	local label=$1 a
-	shift
+allow() {
+	local label=$1 later=$2 a
 	if [ "$DRY" = 1 ]; then
-		printf '  %s[риск]%s %s\n    %s$ %s%s\n' "$Y" "$N" "$label" "$D" "$(showcmd "$@")" "$N"
+		printf '  %s[риск]%s %s\n    %s$ %s%s\n' "$Y" "$N" "$label" "$D" "$later" "$N"
 		return 0
 	fi
 	if [ "$INTERACTIVE" = 0 ]; then
 		warn "Пропущено без подтверждения: $label"
-		SKIPPED+=("$label: $(showcmd "$@")")
+		SKIPPED+=("$label: $later")
 		return 1
 	fi
-	printf '\n  %s[риск]%s %s\n    $ %s\n' "$Y" "$N" "$label" "$(showcmd "$@")"
-	read -r -p "  Выполнить? [в]ыполнить / [п]ропустить / [к]оманды на потом (по умолчанию: п) " a || a=""
-	case "$a" in
-	[вВyY]*)
-		log "risky: $*"
-		if "$@" >>"$LOG" 2>&1; then
-			good "Выполнено"
-		else
-			warn "Команда завершилась ошибкой; подробности в $LOG"
-			SKIPPED+=("$label (ошибка): $(showcmd "$@")")
-			return 1
-		fi
-		;;
-	[кКcC]*) SKIPPED+=("$label: $(showcmd "$@")"); info "Команда сохранена в итоговом списке"; return 1 ;;
-	*) SKIPPED+=("$label: $(showcmd "$@")"); info "Пропущено"; return 1 ;;
-	esac
+	printf '\n  %s[риск]%s %s\n    $ %s\n' "$Y" "$N" "$label" "$later"
+	if confirm "Выполнить? y — да, n — пропустить" n; then return 0; fi
+	log "skipped: $label"
+	SKIPPED+=("$label: $later")
+	info "Пропущено; команда будет в итоговом списке"
+	return 1
 }
 
-# A skipped or failed restart leaves the old HTTP server reachable.
-# Stop the upgrade here instead of changing its settings or its agent.
-restart_main() {
-	local label="Перезапустить Main с новой версией"
-	if [ "$MODE" = docker ] && [ "$AGENT" = yes ]; then
-		label+=" и переподключить локальный агент с прежним томом"
+# risky LABEL CMD...: one command that may interrupt running services.
+risky() {
+	local label=$1
+	shift
+	allow "$label" "$(showcmd "$@")" || return 1
+	[ "$DRY" = 0 ] || return 0
+	log "risky: $*"
+	if "$@" >>"$LOG" 2>&1; then
+		good "Выполнено"
+	else
+		warn "Команда завершилась ошибкой; подробности в $LOG"
+		SKIPPED+=("$label (ошибка): $(showcmd "$@")")
+		return 1
 	fi
-	if ! risky "$label (короткий перерыв в работе)" "$@"; then
-		printf '  %s\n' "${SKIPPED[@]}"
-		fail "обновление не завершено. Проверьте журнал и повторите установку в терминале с подтверждением перезапуска"
+}
+
+# restart_main CMD...: the restart itself was confirmed before the first
+# change (section 3).
+restart_main() {
+	[ "$DRY" = 1 ] || info "Перезапуск Main…"
+	run "$@" || fail "Main не перезапущен; подробности в $LOG. Копия прежнего состояния: ${BACKUP:-нет}"
+}
+
+# main_api PATH BODY: a request with the administrator's key, which stays
+# out of the list of processes.
+main_api() {
+	curl --max-time 120 -fsS -K - "http://127.0.0.1:$PORT/$1" ${2:+-X POST -d "$2"} \
+		<<<"header = \"Authorization: Bearer $(sed -n 's/^CLUSTER_ADMIN_TOKEN=//p' "$ETC/main.env")\""
+}
+
+# backup_state saves what an update may change: keys, the program and the
+# state of Main. A newer Main may convert the database so that the previous
+# version no longer opens it.
+BACKUP=""
+backup_state() {
+	local pg saved="" id PORT=$PORT
+	[ -z "$(recall PORT)" ] || PORT=$(recall PORT) # --port may change it
+	BACKUP=$BACKUPS/$(date +%Y%m%d-%H%M%S)
+	mkdir -p "$BACKUP"
+	chmod 700 "$BACKUPS" "$BACKUP"
+	cp -a "$ETC/." "$BACKUP/etc"
+	[ ! -f "$OPT/compose.yaml" ] || cp -a "$OPT/compose.yaml" "$BACKUP/"
+	[ ! -f /etc/systemd/system/orbita-main.service ] || cp -a /etc/systemd/system/orbita-main.service "$BACKUP/"
+	if [ "$MODE" = docker ]; then
+		id=$(docker inspect -f '{{.Image}}' orbita-main 2>/dev/null || true)
+		[ -z "$id" ] || docker tag "$id" local/cluster-node:previous >>"$LOG" 2>&1 || true
+		pg=$(docker ps -q --filter label=com.docker.compose.project=orbita --filter label=com.docker.compose.service=postgres | head -1)
+		if [ -n "$pg" ]; then
+			if docker exec "$pg" pg_dump -U postgres -Fc orbita >"$BACKUP/orbita.dump" 2>>"$LOG" && [ -s "$BACKUP/orbita.dump" ]; then
+				saved="база PostgreSQL"
+			else
+				rm -f "$BACKUP/orbita.dump"
+			fi
+		fi
+		if docker cp orbita-main:/data/jobs.json "$BACKUP/" >>"$LOG" 2>&1 &&
+			! docker cp orbita-main:/data/jobs.json.postgres "$BACKUP/" >>"$LOG" 2>&1; then
+			saved=jobs.json
+		fi
+	else
+		cp -a /usr/local/bin/orbita "$BACKUP/orbita"
+		if [ -f "$DATA/jobs.json" ]; then
+			cp -a "$DATA/jobs.json" "$BACKUP/"
+			[ -f "$DATA/jobs.json.postgres" ] || saved=jobs.json
+		fi
+	fi
+	if [ -z "$saved" ]; then
+		if main_api backup "" >"$BACKUP/orbita-backup.json" 2>>"$LOG" && [ -s "$BACKUP/orbita-backup.json" ]; then
+			saved="резервная копия Main"
+		else
+			rm -f "$BACKUP/orbita-backup.json"
+		fi
+	fi
+	if [ -n "$saved" ]; then
+		good "Копия перед обновлением ($saved): $BACKUP"
+		return
+	fi
+	warn "Состояние Main сохранить не удалось (при входе с кодом ключ без кода не принимается). Скачайте резервную копию в панели: «Настройки»"
+	if [ "$INTERACTIVE" = 0 ] || ! confirm "Продолжить обновление без свежей копии?" n; then
+		info "Обновление отменено, установка не изменена."
+		exit 1
 	fi
 }
 
@@ -207,15 +303,26 @@ if [ "$UNINSTALL" = 1 ]; then
 	[ -n "$mode" ] || warn "Сведения об установке не найдены в $STATE; удаляется то, что найдено"
 	info "Будут остановлены и удалены Main, агент и Caddy, добавленные установщиком."
 	[ "$PURGE" = 1 ] && warn "Данные кластера (задачи, файлы на Main, ключи) будут удалены безвозвратно" || info "Данные остаются в $DATA и в томах Docker."
-	ask "Продолжить?" n || exit 0
+	[ "$INTERACTIVE" = 1 ] || [ "$DRY" = 1 ] || fail "удаление подтверждается в терминале"
+	[ "$DRY" = 1 ] || confirm "Продолжить?" n || { info "Ничего не изменено."; exit 0; }
+	stopped=1
+	if command -v docker >/dev/null && [ -n "$(docker ps -aq --filter 'name=^/orbita-agent$' 2>/dev/null)" ] && [ "$(recall AGENT)" != no ]; then
+		risky "Остановить и удалить контейнер агента" docker rm -f orbita-agent || stopped=0
+	fi
 	if command -v docker >/dev/null && [ -f "$OPT/compose.yaml" ]; then
-		risky "Остановить контейнеры Орбиты" docker compose -p orbita -f "$OPT/compose.yaml" down $([ "$PURGE" = 1 ] && echo -v) || true
+		risky "Остановить контейнеры Орбиты" docker compose -p orbita -f "$OPT/compose.yaml" down $([ "$PURGE" = 1 ] && echo -v) || stopped=0
 	fi
 	for unit in orbita-main orbita-agent; do
 		if [ -f "/etc/systemd/system/$unit.service" ]; then
-			risky "Остановить службу $unit" systemctl disable --now "$unit" || true
-			run rm -f "/etc/systemd/system/$unit.service"
+			risky "Остановить службу $unit" systemctl disable --now "$unit" || stopped=0
 		fi
+	done
+	if [ "$stopped" = 0 ]; then
+		warn "Не всё остановлено, поэтому файлы, ключи и данные не удаляются. Повторите удаление позже."
+		exit 1
+	fi
+	for unit in orbita-main orbita-agent; do
+		[ ! -f "/etc/systemd/system/$unit.service" ] || run rm -f "/etc/systemd/system/$unit.service"
 	done
 	command -v systemctl >/dev/null && run systemctl daemon-reload || true
 	if [ -f "$STATE" ]; then
@@ -231,7 +338,19 @@ if [ "$UNINSTALL" = 1 ]; then
 			risky "Перезагрузить Caddy без конфигурации Орбиты" systemctl reload caddy || true
 		fi
 	fi
-	run rm -f /usr/local/bin/orbita
+	if grep -qs "Written by install.sh" /etc/caddy/Caddyfile && [ -f "$ETC/Caddyfile.original" ]; then
+		if allow "Вернуть прежний /etc/caddy/Caddyfile и перезагрузить Caddy" "cp $ETC/Caddyfile.original /etc/caddy/Caddyfile && systemctl reload caddy"; then
+			run cp "$ETC/Caddyfile.original" /etc/caddy/Caddyfile
+			run systemctl reload caddy || warn "Caddy не перезагружен; подробности в $LOG"
+		fi
+	fi
+	run rm -f /usr/local/bin/orbita /usr/local/bin/orbita.new
+	if [ "$PURGE" = 1 ] && command -v docker >/dev/null; then
+		for volume in orbita-agent-data orbita_caddy_data orbita_caddy_config; do
+			docker volume inspect "$volume" >/dev/null 2>&1 || continue
+			run docker volume rm "$volume" || warn "Том $volume не удалён; подробности в $LOG"
+		done
+	fi
 	if [ "$PURGE" = 1 ]; then run rm -rf "$DATA" "$ETC" "$OPT"; else run rm -f "$STATE"; fi
 	good "Готово"
 	[ ${#SKIPPED[@]} -gt 0 ] && { title "Пропущенные шаги"; printf '  %s\n' "${SKIPPED[@]}"; }
@@ -246,11 +365,15 @@ OS_NAME=${PRETTY_NAME:-неизвестная система}
 ARCH=$(uname -m)
 CPUS=$(nproc 2>/dev/null || echo ?)
 MEM=$(awk '/MemTotal/ {printf "%.1f", $2/1048576}' /proc/meminfo 2>/dev/null || echo ?)
-DISK=$(df -BG --output=avail / 2>/dev/null | tail -1 | tr -dc 0-9 || echo ?)
+DISK=$(df -BG --output=avail /var 2>/dev/null | tail -1 | tr -dc 0-9 || true)
+DISK=${DISK:-?}
 info "Система: $OS_NAME, $ARCH, CPU $CPUS, память $MEM ГиБ, свободно на диске $DISK ГиБ"
 [ "$ARCH" = x86_64 ] || fail "комплект собран для x86_64 (amd64), а этот сервер — $ARCH"
-[ -x "$BUNDLE/bin/cluster" ] || [ -f "$BUNDLE/bin/cluster-amd64.tar" ] || fail "запустите установщик из распакованного комплекта: рядом нет bin/cluster"
-[ "${DISK:-0}" != "?" ] && [ "$DISK" -lt 2 ] && warn "На диске меньше 2 ГиБ: Main нужно место для состояния и временных файлов"
+[ -f "$BUNDLE/bin/cluster" ] || fail "запустите установщик из распакованного комплекта: рядом нет bin/cluster"
+for tool in curl ss sed awk; do
+	command -v "$tool" >/dev/null || fail "не найдена программа $tool; установите пакет $([ "$tool" = ss ] && echo iproute2 || echo "$tool") и повторите"
+done
+[ "$DISK" != "?" ] && [ "$DISK" -lt 2 ] && warn "На диске меньше 2 ГиБ: Main нужно место для состояния и временных файлов"
 
 HAS_SYSTEMD=0
 [ -d /run/systemd/system ] && HAS_SYSTEMD=1
@@ -307,13 +430,13 @@ done
 [ -n "$TRAEFIK" ] && [ -z "$WEB" ] && info "Обратный прокси в контейнере: $TRAEFIK"
 
 FW="нет" FW_KIND=""
-if command -v ufw >/dev/null && ufw status 2>/dev/null | grep -q "Status: active"; then
+if command -v ufw >/dev/null && ufw status 2>/dev/null | grep "Status: active" >/dev/null; then
 	FW="ufw (включён)" FW_KIND=ufw
 elif command -v firewall-cmd >/dev/null && firewall-cmd --state >/dev/null 2>&1; then
 	FW="firewalld (включён)" FW_KIND=firewalld
-elif command -v nft >/dev/null && nft list ruleset 2>/dev/null | grep -q 'hook input.*policy drop'; then
+elif command -v nft >/dev/null && nft list ruleset 2>/dev/null | grep 'hook input.*policy drop' >/dev/null; then
 	FW="nftables с запретом по умолчанию" FW_KIND=custom
-elif command -v iptables >/dev/null && iptables -S INPUT 2>/dev/null | grep -q '^-P INPUT DROP'; then
+elif command -v iptables >/dev/null && iptables -S INPUT 2>/dev/null | grep '^-P INPUT DROP' >/dev/null; then
 	FW="iptables с запретом по умолчанию" FW_KIND=custom
 fi
 info "Файрвол: $FW"
@@ -321,8 +444,14 @@ info "Файрвол: $FW"
 
 EXISTING=""
 if [ -f "$STATE" ]; then EXISTING=$(recall MODE); fi
-if [ -z "$EXISTING" ] && [ "$DOCKER_OK" = 1 ] && docker ps -a --format '{{.Names}}' | grep -qx orbita-main; then EXISTING=docker; fi
+if [ -z "$EXISTING" ] && [ "$DOCKER_OK" = 1 ] && docker ps -a --format '{{.Names}}' | grep -x orbita-main >/dev/null; then EXISTING=docker; fi
 if [ -z "$EXISTING" ] && [ -f /etc/systemd/system/orbita-main.service ]; then EXISTING=native; fi
+# Main that runs now is restarted by this run.
+UPDATING=0
+case "$EXISTING" in
+docker) [ "$DOCKER_OK" = 1 ] && docker ps --format '{{.Names}}' | grep -x orbita-main >/dev/null && UPDATING=1 ;;
+native) systemctl is-active --quiet orbita-main 2>/dev/null && UPDATING=1 ;;
+esac
 [ -n "$EXISTING" ] && warn "Орбита уже установлена ($EXISTING): будет обновление, ключи и данные сохраняются"
 
 # ---- 2. Questions ----
@@ -345,6 +474,7 @@ docker) [ "$DOCKER_OK" = 1 ] && [ "$HAS_COMPOSE" = 1 ] || fail "для уста�
 native) [ "$HAS_SYSTEMD" = 1 ] || fail "для установки службой нужен systemd; выберите --mode docker" ;;
 *) fail "--mode: docker или native" ;;
 esac
+[ "$MODE" != docker ] || [ -f "$BUNDLE/bin/cluster-amd64.tar" ] || fail "в комплекте нет bin/cluster-amd64.tar"
 good "Способ: $MODE"
 if [ ! -s "$ETC/main.env" ]; then
 	if [ -n "$EXISTING" ] || [ -f "$DATA/jobs.json" ] || [ -f "$DATA/jobs.json.postgres" ] ||
@@ -403,29 +533,40 @@ if [ -z "$PORT" ]; then
 	fi
 fi
 [[ "$PORT" =~ ^[1-9][0-9]{0,4}$ ]] && [ "$PORT" -le 65535 ] || fail "--port: укажите порт от 1 до 65535"
+if [ "$PORT" != "$(recall PORT)" ] && [ "$(port_owner "$PORT")" != "-" ] && { [ "$UPDATING" = 0 ] || [ -n "$(recall PORT)" ]; }; then
+	fail "порт $PORT занят: $(port_owner "$PORT")"
+fi
 good "Main будет слушать 127.0.0.1:$PORT (снаружи недоступен напрямую)"
 
-[ -n "$DOMAIN" ] || DOMAIN=$(recall DOMAIN)
-if [ -z "$DOMAIN" ]; then
+OLD_DOMAIN=$(recall DOMAIN)
+OLD_APPS=$(recall APPS)
+[ -n "$OLD_APPS" ] || OLD_APPS=$(sed -n 's/^ORBITA_HOSTING_DOMAIN=//p' "$ETC/main.env" 2>/dev/null | tail -1 || true)
+[ -n "$APPS" ] || APPS=$OLD_APPS
+[ -n "$DOMAIN" ] || DOMAIN=$OLD_DOMAIN
+# Both names go into configuration files.
+valid_domain() { [[ "$1" =~ ^([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z0-9-]{2,}$ ]]; }
+if [ -z "$DOMAIN" ] && [ -z "$EXISTING" ]; then
 	info "Адрес панели нужен, чтобы открывать её по HTTPS и подключать устройства с других компьютеров."
 	DOMAIN=$(prompt "Адрес панели (например cluster.example.com; пусто — только через SSH-туннель)" "")
 fi
 DOMAIN=${DOMAIN,,}
+[ -z "$DOMAIN" ] || valid_domain "$DOMAIN" || fail "адрес панели — имя вида cluster.example.com, без https:// и пути; получено «$DOMAIN»"
 if [ -n "$DOMAIN" ]; then
 	ips=$(getent ahostsv4 "$DOMAIN" 2>/dev/null | awk '{print $1}' | sort -u | paste -sd' ' - || true)
 	mine=$(ip -4 -o addr show scope global 2>/dev/null | awk '{print $4}' | cut -d/ -f1 | paste -sd' ' - || true)
 	if [ -z "$ips" ]; then
 		warn "$DOMAIN пока не указывает ни на какой адрес: создайте DNS-запись A на этот сервер ($mine), иначе сертификат не выпустится"
-	elif ! printf '%s\n' $mine | grep -qxF -f <(printf '%s\n' $ips); then
+	elif ! printf '%s\n' $mine | grep -xF -f <(printf '%s\n' $ips) >/dev/null; then
 		warn "$DOMAIN указывает на $ips, а у сервера адреса $mine (за NAT это нормально)"
 	else
 		good "$DOMAIN указывает на этот сервер"
 	fi
-	[ -n "$APPS" ] || APPS=$(recall APPS)
-	[ -n "$APPS" ] || APPS=$(prompt "Домен для проектов хостинга (например apps.example.com; пусто — не нужно)" "")
-	APPS=${APPS,,}
-	[ -n "$CLUSTER_NAME" ] || [ -n "$(recall MODE)" ] || CLUSTER_NAME=$(prompt "Название кластера (пусто — «Орбита»)" "")
+	[ -n "$APPS" ] || [ -n "$EXISTING" ] || APPS=$(prompt "Домен для проектов хостинга (например apps.example.com; пусто — не нужно)" "")
+	[ -n "$CLUSTER_NAME" ] || [ -n "$EXISTING" ] || CLUSTER_NAME=$(prompt "Название кластера (пусто — «Орбита»)" "")
 fi
+
+APPS=${APPS,,}
+[ -z "$APPS" ] || valid_domain "$APPS" || fail "домен проектов — имя вида apps.example.com; получено «$APPS»"
 
 # How Main reaches the internet over HTTPS.
 if [ -z "$PROXY" ]; then
@@ -444,9 +585,24 @@ if [ -z "$PROXY" ]; then
 	fi
 fi
 [ -n "$PROXY" ] || PROXY=none
+[ "$PROXY" = none ] || [ -n "$DOMAIN" ] || fail "для --proxy $PROXY укажите адрес панели: --domain cluster.example.com"
+# default_caddyfile: the Caddyfile is ours, empty or from the package, so it
+# may be replaced. A server with sites of its own keeps its Caddyfile.
+default_caddyfile() {
+	local text
+	grep -qs "Written by install.sh" /etc/caddy/Caddyfile && return 0
+	text=$(grep -vsE '^[[:space:]]*(#|$)' /etc/caddy/Caddyfile | tr -d '[:space:]' || true)
+	[ -z "$text" ] || [ "$text" = ':80{root*/usr/share/caddyfile_server}' ]
+}
+if [ "$PROXY" = caddy ] && [ "$MODE" = native ] && command -v caddy >/dev/null && ! default_caddyfile; then PROXY=caddy-existing; fi
+[ "$PROXY" != caddy-existing ] || [ -f /etc/caddy/Caddyfile ] || fail "не найден /etc/caddy/Caddyfile"
+[ "$PROXY" != nginx ] || command -v nginx >/dev/null || fail "nginx не установлен на этом сервере"
+if [ "$PROXY" = caddy ] && [ "$(recall HTTPS)" != yes ]; then
+	for o in "$P80" "$P443"; do case "$o" in - | caddy) ;; *) fail "порты 80 и 443 нужны Caddy, но заняты: $P80 и $P443. Выберите --proxy nginx или none" ;; esac; done
+fi
 good "HTTPS: $(case "$PROXY" in caddy) echo "Caddy (новый)" ;; caddy-existing) echo "существующий Caddy" ;; nginx) echo "nginx" ;; *) echo "не настраивается" ;; esac)"
 
-AGENT=$(recall AGENT)
+[ -n "$AGENT" ] || AGENT=$(recall AGENT)
 if [ -z "$AGENT" ] && [ -f "$ETC/agent.env" ]; then AGENT=yes; fi
 if [ -z "$AGENT" ]; then
 	if ask "Запустить на этом сервере ещё и агент (сервер будет выполнять задачи и хранить данные)?" n; then AGENT=yes; else AGENT=no; fi
@@ -494,17 +650,24 @@ esac
 [ "$AGENT" = yes ] && info "  • агент на этом сервере"
 info "Не будет затронуто: другие контейнеры и проекты compose, существующие сайты, правила файрвола без вашего подтверждения, SSH."
 [ "$DRY" = 1 ] && { title "Команды (пробный запуск)"; }
-[ "$DRY" = 1 ] || ask "Начать установку?" y || exit 0
+if [ "$UPDATING" = 1 ]; then
+	info "Перед изменениями состояние и ключи копируются в $BACKUPS."
+	restart_note="Main будет перезапущен: короткий перерыв в работе панели, сайтов и задач$([ "$MODE" = docker ] && [ "$AGENT" = yes ] && echo ', локальный агент переподключится' || true)"
+	if [ "$DRY" = 1 ]; then
+		printf '  %s[риск]%s %s\n' "$Y" "$N" "$restart_note"
+	elif [ "$RESTART" = 0 ]; then
+		[ "$INTERACTIVE" = 1 ] || fail "обновление перезапускает Main: запустите в терминале или с параметром --restart. Ничего не изменено"
+		warn "$restart_note"
+		confirm "Обновить сейчас?" n || { info "Обновление отменено, ничего не изменено."; exit 0; }
+	fi
+	[ "$DRY" = 1 ] || backup_state
+elif [ "$DRY" = 0 ]; then
+	[ "$INTERACTIVE" = 1 ] || [ "$YES" = 1 ] || fail "запустите в терминале или с параметром --yes. Ничего не изменено"
+	ask "Начать установку?" y || { info "Установка отменена, ничего не изменено."; exit 0; }
+fi
 
 # ---- 4. Installation ----
 title "4. Установка"
-remember MODE "$MODE"
-remember PORT "$PORT"
-remember DOMAIN "$DOMAIN"
-remember APPS "$APPS"
-remember PROXY "$PROXY"
-remember AGENT "$AGENT"
-
 run mkdir -p "$ETC" "$DATA" "$OPT"
 run chmod 700 "$ETC"
 run install -m 755 "$BUNDLE/bin/cluster" "$OPT/cluster"
@@ -516,19 +679,27 @@ if [ ! -f "$ETC/main.env" ]; then
 	if [ "$DRY" = 1 ]; then
 		printf '    %s$ (создать ключ администратора в %s)%s\n' "$D" "$ETC/main.env" "$N"
 	else
-		key=$("$BUNDLE/bin/cluster" key)
+		key=$("$OPT/cluster" key)
 		[ "${#key}" -ge 32 ] || fail "не удалось создать ключ"
 		printf 'CLUSTER_ADMIN_TOKEN=%s\n' "$key" >"$ETC/main.env"
 		chmod 600 "$ETC/main.env"
 		good "Ключ администратора создан"
 	fi
 fi
-if [ "$DRY" = 0 ]; then
+if [ "$DRY" = 0 ] && [ -n "$APPS" ] && ! grep -qxF "ORBITA_HOSTING_DOMAIN=$APPS" "$ETC/main.env"; then
 	grep -v '^ORBITA_HOSTING_DOMAIN=' "$ETC/main.env" >"$ETC/main.env.tmp" || true
-	[ -n "$APPS" ] && printf 'ORBITA_HOSTING_DOMAIN=%s\n' "$APPS" >>"$ETC/main.env.tmp"
+	printf 'ORBITA_HOSTING_DOMAIN=%s\n' "$APPS" >>"$ETC/main.env.tmp"
 	mv "$ETC/main.env.tmp" "$ETC/main.env"
 	chmod 600 "$ETC/main.env"
 fi
+
+# From here on a repeated run is an update: the keys exist.
+remember MODE "$MODE"
+remember PORT "$PORT"
+remember DOMAIN "$DOMAIN"
+remember APPS "$APPS"
+remember PROXY "$PROXY"
+remember AGENT "$AGENT"
 
 database_file=""
 case "$DATABASE" in
@@ -536,8 +707,8 @@ managed)
 	run install -m 644 "$BUNDLE/postgres-init.sql" "$OPT/postgres-init.sql"
 	if [ "$DRY" = 0 ]; then
 		if [ ! -f "$ETC/postgres.env" ]; then
-			admin_password=$("$BUNDLE/bin/cluster" key)
-			app_password=$("$BUNDLE/bin/cluster" key)
+			admin_password=$("$OPT/cluster" key)
+			app_password=$("$OPT/cluster" key)
 			[ "${#admin_password}" -ge 32 ] && [ "${#app_password}" -ge 32 ] || fail "не удалось создать пароли PostgreSQL"
 			printf 'POSTGRES_PASSWORD=%s\nORBITA_PG_PASSWORD=%s\n' "$admin_password" "$app_password" >"$ETC/postgres.env"
 		fi
@@ -622,10 +793,10 @@ EOF
 				echo "  queue: {}"
 			fi
 		} >"$compose"
-		docker compose -p orbita -f "$compose" config --quiet || fail "проверьте конфигурацию Compose"
+		docker compose -p orbita -f "$compose" config --quiet >>"$LOG" 2>&1 || fail "проверьте конфигурацию Compose"
 		created "$compose"
 	fi
-	if docker ps --format '{{.Names}}' 2>/dev/null | grep -qx orbita-main || [ -n "$old_agent" ]; then
+	if [ "$UPDATING" = 1 ]; then
 		restart_main docker compose -p orbita -f "$compose" up -d main
 	else
 		run docker compose -p orbita -f "$compose" up -d main
@@ -671,9 +842,7 @@ ReadWritePaths=$DATA
 WantedBy=multi-user.target
 EOF
 	fi
-	upgrading=0
-	[ -f /usr/local/bin/orbita ] && systemctl is-active --quiet orbita-main 2>/dev/null && upgrading=1
-	if [ "$upgrading" = 1 ]; then
+	if [ "$UPDATING" = 1 ]; then
 		run install -m 755 "$BUNDLE/bin/cluster" /usr/local/bin/orbita.new
 		[ "$DRY" = 1 ] || mv "$unit.new" "$unit"
 		run systemctl daemon-reload
@@ -682,16 +851,18 @@ EOF
 		run install -m 755 "$BUNDLE/bin/cluster" /usr/local/bin/orbita
 		[ "$DRY" = 1 ] || { mv "$unit.new" "$unit"; created "$unit"; }
 		run systemctl daemon-reload
-		run systemctl enable --now orbita-main
+		run systemctl enable orbita-main
+		run systemctl restart orbita-main # it may be stuck in restarts
 	fi
 fi
 
 # Main answers on its port.
 if [ "$DRY" = 0 ]; then
 	tries=0
+	info "Ожидание запуска Main (перенос большой базы может занять несколько минут)…"
 	until health=$(curl --max-time 3 -fsS "http://127.0.0.1:$PORT/healthz" 2>/dev/null); do
 		tries=$((tries + 1))
-		[ "$tries" -lt 300 ] || fail "Main не отвечает на 127.0.0.1:$PORT. Проверьте ход миграции: $([ "$MODE" = docker ] && echo "docker logs orbita-main" || echo "journalctl -u orbita-main")"
+		[ "$tries" -lt 300 ] || fail "Main не отвечает на 127.0.0.1:$PORT. Копия прежнего состояния: ${BACKUP:-нет}. Проверьте ход миграции: $([ "$MODE" = docker ] && echo "docker logs orbita-main" || echo "journalctl -u orbita-main")"
 		sleep 1
 	done
 	backend=PostgreSQL
@@ -709,7 +880,7 @@ $DOMAIN {
 	reverse_proxy 127.0.0.1:$PORT
 }
 EOF
-	if [ -n "$APPS" ]; then
+	if [ "$1" = yes ]; then
 		cat <<EOF
 
 # Projects at NAME.$APPS and users' own domains: certificates are issued
@@ -723,82 +894,143 @@ https:// {
 EOF
 	fi
 }
+# The Caddyfile of a Caddy that serves nothing but Orbita.
+caddyfile() {
+	echo "# Written by install.sh"
+	if [ -n "$APPS" ]; then
+		printf '{\n\ton_demand_tls {\n\t\task http://127.0.0.1:%s/hosting/ask\n\t}\n}\n\n' "$PORT"
+		caddy_site yes
+	else
+		caddy_site no
+	fi
+}
+# put_back FILE BACKUP: the file as it was, or none if there was none.
+put_back() { if [ -f "$2" ]; then cp -p "$2" "$1"; else rm -f "$1"; fi; }
+again="sudo ./install.sh --proxy $PROXY"
+
+HTTPS=no
 case "$PROXY" in
 caddy)
 	title "5. HTTPS через Caddy"
-	if [ "$DRY" = 1 ]; then printf '    %s$ (записать Caddyfile)%s\n' "$D" "$N"; fi
-	conf=$ETC/Caddyfile
-	[ "$MODE" = native ] && conf=/etc/caddy/Caddyfile
-	if [ "$MODE" = native ] && ! command -v caddy >/dev/null; then
-		if command -v apt-get >/dev/null && apt-cache show caddy >/dev/null 2>&1; then
-			risky "Установить пакет caddy из репозитория системы" apt-get install -y caddy || PROXY=none
-		elif command -v dnf >/dev/null; then
-			risky "Установить пакет caddy (dnf)" dnf install -y caddy || PROXY=none
+	if [ "$MODE" = docker ]; then
+		conf=$ETC/Caddyfile
+		if [ "$DRY" = 1 ]; then
+			printf '    %s$ (записать %s и запустить контейнер orbita-caddy)%s\n' "$D" "$conf" "$N"
 		else
-			warn "Пакет caddy недоступен в репозиториях этой системы; установите Caddy вручную или выберите --mode docker"
-			PROXY=none
-		fi
-	fi
-	if [ "$PROXY" = caddy ] && [ "$DRY" = 0 ]; then
-		{
-			[ -n "$APPS" ] && printf '{\n\ton_demand_tls {\n\t\task http://127.0.0.1:%s/hosting/ask\n\t}\n}\n\n' "$PORT"
-			caddy_site
-		} >"$conf.orbita"
-		if [ "$MODE" = native ] && [ -s "$conf" ] && ! grep -q "Written by install.sh" "$conf" && ! grep -q '^:80' "$conf"; then
-			warn "$conf уже содержит сайты; Орбита добавляется отдельным файлом"
-			mv "$conf.orbita" /etc/caddy/orbita.caddy
-			created /etc/caddy/orbita.caddy
-			grep -q 'import /etc/caddy/orbita.caddy' "$conf" || { printf '\nimport /etc/caddy/orbita.caddy\n' >>"$conf"; remember CADDY_IMPORT yes; }
-		else
-			{ echo "# Written by install.sh"; cat "$conf.orbita"; } >"$conf"
-			rm -f "$conf.orbita"
-			[ "$MODE" = docker ] && created "$conf"
-		fi
-		chmod 644 "$conf"
-		if [ "$MODE" = docker ]; then
+			caddyfile >"$conf.new"
+			changed=0
+			cmp -s "$conf.new" "$conf" || changed=1
+			# The container sees this very file: write into it, not over it.
+			cat "$conf.new" >"$conf"
+			rm -f "$conf.new"
+			chmod 644 "$conf"
+			created "$conf"
+			caddy_ran=$(docker ps -q --filter 'name=^/orbita-caddy$')
 			run docker compose -p orbita -f "$OPT/compose.yaml" up -d caddy
-		else
-			caddy validate --config "$conf" >>"$LOG" 2>&1 || fail "Caddy отклонил конфигурацию; подробности в $LOG"
-			risky "Перезагрузить Caddy с новой конфигурацией" systemctl reload-or-restart caddy || true
+			if [ "$changed" = 1 ] && [ -n "$caddy_ran" ]; then
+				run docker exec orbita-caddy caddy reload --config /etc/caddy/Caddyfile
+			fi
+			HTTPS=yes
 		fi
-		good "Caddy выпустит сертификат для $DOMAIN при первом обращении"
+	else
+		conf=/etc/caddy/Caddyfile
+		if ! command -v caddy >/dev/null; then
+			if command -v apt-get >/dev/null && apt-cache show caddy >/dev/null 2>&1; then
+				risky "Установить пакет caddy из репозитория системы" apt-get install -y caddy || PROXY=skipped
+			elif command -v dnf >/dev/null; then
+				risky "Установить пакет caddy (dnf)" dnf install -y caddy || PROXY=skipped
+			else
+				warn "Пакет caddy недоступен в репозиториях этой системы; установите Caddy вручную и повторите: $again"
+				PROXY=skipped
+			fi
+		fi
+		if [ "$PROXY" = caddy ] && [ "$DRY" = 0 ]; then
+			caddyfile >"$ETC/Caddyfile.new"
+			if cmp -s "$ETC/Caddyfile.new" "$conf" && systemctl is-active --quiet caddy; then
+				good "Caddy уже настроен, изменений нет"
+				HTTPS=yes
+			elif allow "Записать $conf и перезагрузить Caddy" "$again"; then
+				if [ -f "$conf" ] && ! grep -q "Written by install.sh" "$conf"; then cp -p "$conf" "$ETC/Caddyfile.original"; fi
+				rm -f "$ETC/Caddyfile.old"
+				[ ! -f "$conf" ] || cp -p "$conf" "$ETC/Caddyfile.old"
+				install -m 644 "$ETC/Caddyfile.new" "$conf"
+				if caddy validate --config "$conf" --adapter caddyfile >>"$LOG" 2>&1 && systemctl reload-or-restart caddy >>"$LOG" 2>&1; then
+					HTTPS=yes
+				else
+					put_back "$conf" "$ETC/Caddyfile.old"
+					warn "Caddy не принял конфигурацию; прежний файл возвращён. Подробности в $LOG"
+				fi
+			fi
+			rm -f "$ETC/Caddyfile.new" "$ETC/Caddyfile.old"
+		fi
 	fi
+	if [ "$HTTPS" = yes ]; then good "Caddy выпустит сертификат для $DOMAIN при первом обращении"; fi
 	;;
 caddy-existing)
 	title "5. HTTPS через существующий Caddy"
-	if [ "$DRY" = 1 ]; then
-		printf '    %s$ (записать /etc/caddy/orbita.caddy, добавить import, проверить caddy validate)%s\n' "$D" "$N"
-		risky "Перезагрузить Caddy (действующие сайты продолжат работать)" systemctl reload caddy
-	else
-		caddy_site >/etc/caddy/orbita.caddy
-		chmod 644 /etc/caddy/orbita.caddy
-		created /etc/caddy/orbita.caddy
-		cp /etc/caddy/Caddyfile "$ETC/Caddyfile.before-orbita"
-		grep -q 'import /etc/caddy/orbita.caddy' /etc/caddy/Caddyfile || { printf '\nimport /etc/caddy/orbita.caddy\n' >>/etc/caddy/Caddyfile; remember CADDY_IMPORT yes; }
-		if caddy validate --config /etc/caddy/Caddyfile >>"$LOG" 2>&1; then
-			risky "Перезагрузить Caddy (действующие сайты продолжат работать)" systemctl reload caddy || true
-		else
-			cp "$ETC/Caddyfile.before-orbita" /etc/caddy/Caddyfile
-			warn "Caddy отклонил конфигурацию; прежний Caddyfile восстановлен. Подробности в $LOG"
+	conf=/etc/caddy/Caddyfile
+	part=/etc/caddy/orbita.caddy
+	# Names of projects need on_demand_tls among the global options, which
+	# only the owner of the Caddyfile can add.
+	demand=no
+	if [ -n "$APPS" ]; then
+		if grep -q on_demand_tls "$conf"; then demand=yes; else
+			warn "Для проектов на *.$APPS добавьте в глобальные параметры $conf: on_demand_tls { ask http://127.0.0.1:$PORT/hosting/ask } и повторите: $again"
 		fi
-		[ -n "$APPS" ] && warn "Для проектов на *.$APPS добавьте в глобальные параметры Caddy: on_demand_tls { ask http://127.0.0.1:$PORT/hosting/ask }"
+	fi
+	if [ "$DRY" = 1 ]; then
+		allow "Записать $part, добавить import в $conf и перезагрузить Caddy (действующие сайты продолжат работать)" "$again" || true
+	else
+		caddy_site "$demand" >"$ETC/orbita.caddy.new"
+		if cmp -s "$ETC/orbita.caddy.new" "$part" && grep -q "import $part" "$conf"; then
+			good "Caddy уже настроен, изменений нет"
+			HTTPS=yes
+		elif allow "Записать $part, добавить import в $conf и перезагрузить Caddy (действующие сайты продолжат работать)" "$again"; then
+			rm -f "$ETC/orbita.caddy.old"
+			cp -p "$conf" "$ETC/Caddyfile.old"
+			[ ! -f "$part" ] || cp -p "$part" "$ETC/orbita.caddy.old"
+			install -m 644 "$ETC/orbita.caddy.new" "$part"
+			grep -q "import $part" "$conf" || printf '\nimport %s\n' "$part" >>"$conf"
+			if caddy validate --config "$conf" --adapter caddyfile >>"$LOG" 2>&1 && systemctl reload caddy >>"$LOG" 2>&1; then
+				created "$part"
+				remember CADDY_IMPORT yes
+				HTTPS=yes
+				good "Орбита добавлена в Caddy"
+			else
+				put_back "$conf" "$ETC/Caddyfile.old"
+				put_back "$part" "$ETC/orbita.caddy.old"
+				warn "Caddy не принял конфигурацию; прежние файлы возвращены. Подробности в $LOG"
+			fi
+		fi
+		rm -f "$ETC/orbita.caddy.new" "$ETC/orbita.caddy.old" "$ETC/Caddyfile.old"
 	fi
 	;;
 nginx)
 	title "5. HTTPS через nginx"
 	site=/etc/nginx/conf.d/orbita.conf
-	[ -d /etc/nginx/sites-available ] && site=/etc/nginx/sites-available/orbita.conf
+	link=""
+	if [ -d /etc/nginx/sites-available ]; then
+		site=/etc/nginx/sites-available/orbita.conf
+		link=/etc/nginx/sites-enabled/orbita.conf
+	fi
+	names="$DOMAIN${APPS:+ .$APPS}"
+	question="Записать $site и перезагрузить nginx (действующие сайты продолжат работать)"
 	if [ "$DRY" = 1 ]; then
-		printf '    %s$ (записать %s и проверить nginx -t)%s\n' "$D" "$site" "$N"
-		risky "Перезагрузить nginx (действующие сайты продолжат работать)" systemctl reload nginx
+		allow "$question" "$again" || true
 		if command -v certbot >/dev/null; then risky "Выпустить сертификат Let's Encrypt для $DOMAIN" certbot --nginx -d "$DOMAIN"; fi
-	else
+	elif [ -f "$site" ] && grep -qF "server_name $names;" "$site" && grep -qF "proxy_pass http://127.0.0.1:$PORT;" "$site"; then
+		# certbot keeps the certificate in this file: leave it alone.
+		good "nginx уже настроен, файл $site не меняется"
+		HTTPS=yes
+	elif allow "$question" "$again"; then
+		rm -f "$ETC/nginx.old"
+		[ ! -f "$site" ] || cp -p "$site" "$ETC/nginx.old"
 		cat >"$site" <<EOF
 # Written by install.sh: Orbita at $DOMAIN.
 server {
     listen 80;
     listen [::]:80;
-    server_name $DOMAIN${APPS:+ .$APPS};
+    server_name $names;
     client_max_body_size 0;
     proxy_request_buffering off;
     proxy_buffering off;
@@ -817,21 +1049,27 @@ server {
 }
 EOF
 		chmod 644 "$site"
-		created "$site"
-		remember NGINX_SITE "$site"
-		if [ -d /etc/nginx/sites-enabled ]; then
-			ln -sf "$site" /etc/nginx/sites-enabled/orbita.conf
-			created /etc/nginx/sites-enabled/orbita.conf
-		fi
-		if nginx -t >>"$LOG" 2>&1; then
-			risky "Перезагрузить nginx (действующие сайты продолжат работать)" systemctl reload nginx || true
+		linked=0
+		if [ -n "$link" ] && [ ! -e "$link" ]; then ln -s "$site" "$link"; linked=1; fi
+		if nginx -t >>"$LOG" 2>&1 && systemctl reload nginx >>"$LOG" 2>&1; then
+			created "$site"
+			[ -z "$link" ] || created "$link"
+			remember NGINX_SITE "$site"
+			HTTPS=yes
+			good "Орбита добавлена в nginx"
 		else
-			rm -f "$site" /etc/nginx/sites-enabled/orbita.conf
-			warn "nginx отклонил конфигурацию; файл Орбиты удалён, прежняя конфигурация не изменена. Подробности в $LOG"
+			put_back "$site" "$ETC/nginx.old"
+			[ "$linked" = 0 ] || rm -f "$link"
+			warn "nginx не принял конфигурацию; прежние файлы возвращены. Подробности в $LOG"
 		fi
+		rm -f "$ETC/nginx.old"
+	fi
+	if [ "$HTTPS" = yes ] && ! grep -q ssl_certificate "$site"; then
+		HTTPS=http
 		if command -v certbot >/dev/null; then
-			mail=${EMAIL:+-m $EMAIL}
-			risky "Выпустить сертификат Let's Encrypt для $DOMAIN (certbot изменит файл Орбиты в nginx)" certbot --nginx -d "$DOMAIN" --non-interactive --agree-tos ${mail:---register-unsafely-without-email} --redirect || true
+			mail=(--register-unsafely-without-email)
+			[ -z "$EMAIL" ] || mail=(-m "$EMAIL")
+			if risky "Выпустить сертификат Let's Encrypt для $DOMAIN (certbot изменит файл Орбиты в nginx)" certbot --nginx -d "$DOMAIN" --non-interactive --agree-tos "${mail[@]}" --redirect; then HTTPS=yes; fi
 		else
 			warn "certbot не найден: сертификат нужно выпустить отдельно (например, apt-get install certbot python3-certbot-nginx)"
 		fi
@@ -861,9 +1099,12 @@ EOF
 	;;
 esac
 
+remember HTTPS "$HTTPS"
+
 # The address and the project domain go to the settings of the cluster, so
-# the panel, links and webhooks use them without further setup.
-if [ -n "$DOMAIN" ]; then
+# the panel, links and webhooks use them without further setup. An update
+# leaves alone what may have been changed in the panel since.
+if [ -n "$DOMAIN" ] && { [ -z "$EXISTING" ] || [ "$DOMAIN" != "$OLD_DOMAIN" ] || [ "$APPS" != "$OLD_APPS" ] || [ -n "$CLUSTER_NAME" ]; }; then
 	set_args=(-server "http://127.0.0.1:$PORT" -public-url "https://$DOMAIN")
 	[ -n "$APPS" ] && set_args+=(-apps "$APPS")
 	[ -n "$CLUSTER_NAME" ] && set_args+=(-name "$CLUSTER_NAME")
@@ -880,19 +1121,22 @@ if [ -n "$DOMAIN" ]; then
 fi
 
 # ---- 6. Firewall ----
-if [ "$PROXY" != none ] && [ -n "$DOMAIN" ]; then
+if [ "$HTTPS" != no ] || { [ "$DRY" = 1 ] && [ "$PROXY" != none ]; }; then
 	title "6. Файрвол"
 	case "$FW_KIND" in
 	ufw)
-		if ufw status | grep -qE '^(80|443)(/tcp)?[[:space:]].*ALLOW|^(Nginx|Apache|WWW).*Full.*ALLOW'; then
+		rules=$(ufw status)
+		if grep -qE '^(Nginx|Apache|WWW) Full .*ALLOW|^80,443/tcp .*ALLOW' <<<"$rules" ||
+			{ grep -qE '^80(/tcp)? .*ALLOW' <<<"$rules" && grep -qE '^443(/tcp)? .*ALLOW' <<<"$rules"; }; then
 			good "ufw уже пропускает HTTP/HTTPS"
 		else
 			risky "Разрешить в ufw входящие 80/tcp и 443/tcp (остальные правила не меняются)" sh -c 'ufw allow 80/tcp && ufw allow 443/tcp' || true
 		fi
 		;;
 	firewalld)
-		if firewall-cmd --list-services | grep -qw https; then
-			good "firewalld уже пропускает HTTPS"
+		rules=$(firewall-cmd --list-services)
+		if grep -qw https <<<"$rules" && grep -qwE 'http( |$)' <<<"$rules"; then
+			good "firewalld уже пропускает HTTP/HTTPS"
 		else
 			risky "Разрешить в firewalld http и https (постоянно; применение без разрыва соединений)" sh -c 'firewall-cmd --permanent --add-service=http --add-service=https && firewall-cmd --reload' || true
 		fi
@@ -908,7 +1152,6 @@ fi
 # ---- 7. Agent on this server ----
 if [ "$AGENT" = yes ]; then
 	title "7. Агент на этом сервере"
-	adm=$(sed -n 's/^CLUSTER_ADMIN_TOKEN=//p' "$ETC/main.env" 2>/dev/null || true)
 	name=$agent_name
 	if [ "$DRY" = 1 ]; then
 		if [ -f "$ETC/agent.env" ]; then
@@ -916,8 +1159,9 @@ if [ "$AGENT" = yes ]; then
 		else
 			info "Выпустить ключ устройства $name и запустить агент"
 		fi
-	elif [ -f "$ETC/agent.env" ] && [ "$MODE" = native ]; then
-		good "Агент уже настроен"
+	elif [ "$MODE" = native ] && [ -f "$ETC/agent.env" ] && systemctl is-active --quiet orbita-agent &&
+		grep -qF "http://127.0.0.1:$PORT " /etc/systemd/system/orbita-agent.service; then
+		good "Агент уже работает и обновится сам, когда освободится от задач"
 	elif [ -n "$old_agent" ] &&
 		[ "$(docker inspect -f '{{.State.Running}} {{.Image}} {{.HostConfig.NetworkMode}}' "$old_agent")" = \
 		  "$(docker inspect -f 'true {{.Image}} container:{{.Id}}' orbita-main)" ]; then
@@ -926,8 +1170,8 @@ if [ "$AGENT" = yes ]; then
 		good "Агент $name уже запущен с текущим Main"
 	else
 		if [ ! -f "$ETC/agent.env" ]; then
-			tok=$(curl -fsS -X POST -H "Authorization: Bearer $adm" -d "{\"Action\":\"issue\",\"Name\":\"$name\"}" "http://127.0.0.1:$PORT/action" | sed -n 's/.*"Token":"\([^"]*\)".*/\1/p')
-			[ -n "$tok" ] || fail "Main не выпустил ключ устройства (возможно, устройство $name уже есть)"
+			tok=$(main_api action "{\"Action\":\"issue\",\"Name\":\"$name\"}" 2>>"$LOG" | sed -n 's/.*"Token":"\([^"]*\)".*/\1/p' || true)
+			[ -n "$tok" ] || fail "Main не выпустил ключ устройства (устройство $name уже есть или включён вход с кодом). Подключите сервер через «Подключить устройство» в панели"
 			printf 'CLUSTER_WORKER_TOKEN=%s\n' "$tok" >"$ETC/agent.env"
 			chmod 600 "$ETC/agent.env"
 		fi
@@ -968,7 +1212,8 @@ EOF
 			run install -m 755 "$BUNDLE/bin/cluster" "$DATA/agent/bin/orbita"
 			run chown -R orbita:orbita "$DATA/agent"
 			run systemctl daemon-reload
-			run systemctl enable --now orbita-agent
+			run systemctl enable orbita-agent
+			run systemctl restart orbita-agent
 		fi
 		good "Агент $name запущен. Проверьте подключение на вкладке «Устройства»"
 	fi
@@ -980,8 +1225,12 @@ if [ "$DRY" = 1 ]; then
 	info "Это был пробный запуск: ничего не изменено. Уберите --dry-run, чтобы установить."
 	exit 0
 fi
-if [ -n "$DOMAIN" ] && [ "$PROXY" != none ]; then
+if [ "$HTTPS" = yes ]; then
 	info "Панель:  ${C}https://$DOMAIN${N}"
+elif [ "$HTTPS" = http ]; then
+	info "Панель:  ${C}http://$DOMAIN${N}  (без сертификата: не вводите ключ, пока не включён HTTPS)"
+elif [ -n "$DOMAIN" ] && [ "$PROXY" = none ]; then
+	info "Панель откроется на https://$DOMAIN, когда настроен ваш прокси; на сервере: http://127.0.0.1:$PORT"
 else
 	info "Панель доступна только с сервера. С вашего компьютера откройте туннель:"
 	info "  ssh -L $PORT:127.0.0.1:$PORT $(whoami)@<адрес сервера>    и затем http://127.0.0.1:$PORT"
@@ -990,6 +1239,7 @@ info "Ключ администратора: sudo grep '^CLUSTER_ADMIN_TOKEN=' $
 info "Журнал Main: $([ "$MODE" = docker ] && echo "docker logs -f orbita-main" || echo "journalctl -u orbita-main -f")"
 info "Журнал установки: $LOG; удаление: sudo ./install.sh --uninstall"
 if [ -n "$EXISTING" ]; then
+	[ -z "$BACKUP" ] || info "Копия состояния до обновления: $BACKUP (содержит ключи; удалите, когда убедитесь, что всё работает)"
 	info "Проверьте устройства, задания и скачивание файлов в панели. Сохраните новую резервную копию в «Настройках»."
 else
 	info "После входа откроется мастер первоначальной настройки. Скачайте резервную копию в «Настройках»."
