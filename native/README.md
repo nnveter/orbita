@@ -735,4 +735,6 @@ clang --target=wasm32 -O3 -nostdlib -Wl,--no-entry -Wl,--export=_start -Wl,--str
 
 ### 14.3. Сторонние компоненты
 
+Код Орбиты распространяется по [лицензии MIT](https://github.com/nnveter/orbita/blob/main/LICENSE). © 2026 nnveter.
+
 Лицензии используемых компонентов приведены в файлах `LICENSE-Go.txt`, `LICENSE-wazero.txt`, `LICENSE-x-sys.txt`, `LICENSE-PostgreSQL-client.txt` и `LICENSE-Manrope.txt`.
