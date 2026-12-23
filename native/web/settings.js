@@ -4,19 +4,20 @@
 
 function settingsLede() {
   const s = data.Settings || {};
-  return `${esc(s.Name || 'Орбита')}${s.PublicURL ? `, <code>${esc(s.PublicURL)}</code>` : ''}. Изменения применяются без перезапуска Main.`;
+  return s.PublicURL ? `${esc(s.Name || 'Орбита')}, <code>${esc(s.PublicURL)}</code>` : esc(s.Name || 'Орбита');
 }
 
 const setSections = [
   ['general', 'settings', 'Общие'],
-  ['notify', 'journal', 'Уведомления'],
   ['storage', 'storage', 'Хранилище'],
-  ['tasks', 'tasks', 'Задачи'],
-  ['devices', 'devices', 'Устройства'],
   ['hosting', 'globe', 'Хостинг'],
   ['security', 'key', 'Безопасность'],
-  ['system', 'devices', 'О системе'],
+  ['system', 'devices', 'Система'],
 ];
+const setTab = () => {
+  const t = location.hash.split('/')[1];
+  return setSections.some(([id]) => id === t) ? t : 'general';
+};
 // setRow is one setting: its name and explanation, then the control.
 const setRow = (label, hint, control, id = '') =>
   `<div class="setRow"><div class="setText"><label ${id ? `for="${id}"` : ''}>${label}</label>${hint ? `<small>${hint}</small>` : ''}</div><div class="setControl">${control}</div></div>`;
@@ -29,146 +30,112 @@ const toggle = (id, on, label) => `<label class="switch"><input type="checkbox" 
 // their account page.
 const securityRows = (sec) =>
   setRow(
-    'Вход с кодом подтверждения',
+    'Двухфакторная аутентификация',
     sec.TwoFactor
       ? `Включён ${new Date(sec.Since * 1000).toLocaleDateString('ru-RU')}. Резервных кодов осталось: ${sec.RecoveryLeft}.`
-      : 'Кроме ключа вход требует шестизначный код из приложения-аутентификатора. Ключ без кода перестаёт действовать в панели, API, WebDAV и командной строке.',
+      : 'Помимо ключа требуется код из приложения-аутентификатора. Для API, WebDAV и командной строки используются токены доступа.',
     sec.TwoFactor
       ? `<span class="btnRow"><span class="badgeState ok">включён</span><button type="button" data-tfa-codes>Новые резервные коды</button><button type="button" class="danger" data-tfa-off>Отключить</button></span>`
-      : `<span class="btnRow"><span class="badgeState warn">выключен</span><button type="button" class="primary" data-tfa-on>${icon('key', 16)}Включить</button></span>`,
+      : `<span class="btnRow"><span class="badgeState warn">выключена</span><button type="button" class="primary" data-tfa-on>${icon('key', 16)}Включить</button></span>`,
   ) +
-    `<div class="setRow tokRow"><div class="setText"><label>Токены доступа</label><small>Для командной строки, скриптов, Prometheus и WebDAV, когда включён вход с кодом. Токен действует как ваш ключ, но не управляет безопасностью.</small></div><div class="setControl"><button type="button" data-tok-new>${icon('plus', 16)}Создать токен</button></div>${
+    `<div class="setRow tokRow"><div class="setText"><label>Токены доступа</label><small>Заменяют ключ в командной строке, скриптах, Prometheus и WebDAV при включённом входе с кодом.</small></div><div class="setControl"><button type="button" data-tok-new>${icon('plus', 16)}Создать токен</button></div>${
       sec.Tokens?.length
         ? `<ul class="tokList">${sec.Tokens.map((t) => `<li>${icon('key', 16)}<b>${esc(t.Name)}</b><span class="muted">создан ${new Date(t.Created * 1000).toLocaleDateString('ru-RU')}</span><button type="button" class="ghost danger" data-tok-del="${esc(t.ID)}" data-name="${esc(t.Name)}">Отозвать</button></li>`).join('')}</ul>`
         : ''
     }</div>` +
     setRow(
       'Сеансы панели',
-      'Сеанс после входа с кодом действует 12 часов. Выход на всех устройствах завершает остальные сеансы.',
-      `<button type="button" data-logout-all>${icon('exit', 16)}Выйти на всех устройствах</button>`,
+      'Продолжительность сеанса составляет 12 часов.',
+      `<button type="button" data-logout-all>${icon('exit', 16)}Завершить другие сеансы</button>`,
     );
 
 function renderSettings() {
   // The form is not rebuilt under the administrator's hands.
-  if (settingsDirty && $('clusterForm')) return;
+  if (settingsDirty && $('clusterForm')) return markSetNav();
   const s = data.Settings || {};
   const sec = mySecurity();
   const md = data.MainDisk;
   const scrub = s.ScrubMinutes || 0;
-  const section = (id, title, intro, rows) =>
-    `<section class="setSection" id="set-${id}"><header><h2>${title}</h2>${intro ? `<p>${intro}</p>` : ''}</header><div class="setRows">${rows}</div></section>`;
+  const section = (id, title, rows) => `<section class="setSection" id="set-${id}"><header><h2>${title}</h2></header><div class="setRows">${rows}</div></section>`;
   put(
     $('settingsBody'),
     `<div class="setLayout">
-<nav class="setNav" aria-label="Разделы настроек">${setSections.map(([id, ic, t]) => `<a href="#set-${id}" data-set-nav="${id}">${icon(ic, 16)}${t}</a>`).join('')}
-<button type="button" class="ghost" data-cs-wizard>${icon('rocket', 16)}Мастер настройки</button></nav>
+<nav class="setNav" aria-label="Разделы настроек">${setSections.map(([id, ic, t]) => `<a href="#settings${id === 'general' ? '' : '/' + id}" data-set-nav="${id}">${icon(ic, 16)}${t}</a>`).join('')}</nav>
 <form id="clusterForm" class="setMain">
 ${section(
   'general',
   'Общие',
-  '',
-  setRow('Название кластера', 'Отображается в панели.', `<input id="csName" maxlength="64" value="${esc(s.Name || '')}" placeholder="Орбита">`, 'csName') +
+  setRow('Название кластера', '', `<input id="csName" maxlength="64" value="${esc(s.Name || '')}" placeholder="Орбита">`, 'csName') +
     setRow(
-      'Публичный адрес Main',
-      `По нему подключаются устройства с других компьютеров, приходят webhook GitHub и проверяются DNS-записи доменов.${!s.PublicURL && location.protocol === 'https:' ? ` <button type="button" class="link" data-cs-origin>Подставить ${esc(location.origin)}</button>` : ''}`,
+      'Публичный адрес',
+      `Используется при подключении устройств, для webhook GitHub и проверки доменов.${!s.PublicURL && location.protocol === 'https:' ? ` <button type="button" class="link" data-cs-origin>Указать ${esc(location.origin)}</button>` : ''}`,
       `<input id="csURL" value="${esc(s.PublicURL || '')}" placeholder="https://cluster.example.com" autocomplete="off" spellcheck="false">`,
       'csURL',
-    ),
-)}
-${section(
-  'notify',
-  'Уведомления',
-  'Об ошибках задач, устройствах, которые перестали отвечать, и нехватке места на Main.',
-  setRow('Куда сообщать', 'Входящий адрес Slack, Discord или Mattermost. Для Telegram: <code>https://api.telegram.org/bot…/sendMessage?chat_id=…</code>', `<span class="${s.Notify ? 'pair' : 'wide'}"><input id="csNotify" type="url" value="${esc(s.Notify || '')}" placeholder="https://…" autocomplete="off">${s.Notify ? '<button type="button" class="ghost" data-cs-notify>Проверить</button>' : ''}</span>`, 'csNotify'),
+    ) +
+    setRow(
+      'Уведомления',
+      'Адрес для сообщений об ошибках и отказах: Slack, Discord, Mattermost или <code>https://api.telegram.org/bot…/sendMessage?chat_id=…</code>',
+      `<span class="${s.Notify ? 'pair' : 'wide'}"><input id="csNotify" type="url" value="${esc(s.Notify || '')}" placeholder="https://…" autocomplete="off">${s.Notify ? '<button type="button" class="ghost" data-cs-notify>Проверить</button>' : ''}</span>`,
+      'csNotify',
+    ) +
+    setRow(
+      'Хранение истории задач',
+      'По истечении срока задачи удаляются вместе с результатами. Задачи с расписанием сохраняются.',
+      options('csHistory', [[0, 'Без ограничения'], [7, '7 дней'], [30, '30 дней'], [90, '90 дней'], [365, '1 год']], s.HistoryDays || 0),
+      'csHistory',
+    ) +
+    setRow('Автоматическое обновление агентов', 'Выполняется при отсутствии задач на устройстве. Агенты в Docker обновляются вместе с образом.', toggle('csUpdates', s.AgentUpdates !== false, 'Автоматическое обновление агентов'), 'csUpdates'),
 )}
 ${section(
   'storage',
   'Хранилище',
-  'Файлы делятся на части и хранятся в нескольких копиях на разных компьютерах.',
-  setRow('Копий по умолчанию', 'Для папок без собственной настройки.', unitInput('csCopies', s.Copies || 2, 'шт.', `min="1" max="${s.MaxCopies || 10}"`), 'csCopies') +
+  setRow('Число копий', 'Копии размещаются на разных компьютерах. Для папки можно задать отдельное значение.', unitInput('csCopies', s.Copies || 2, 'шт.', `min="1" max="${s.MaxCopies || 10}"`), 'csCopies') +
+    setRow('Число версий файла', 'Прежние версии, сохраняемые при перезаписи. Значение 0 отключает хранение версий.', unitInput('csVersions', s.Versions ?? 10, 'шт.', 'min="0" max="100"'), 'csVersions') +
+    setRow('Срок хранения в корзине', '', unitInput('csTrash', s.TrashDays || 7, 'дней', 'min="1" max="365"'), 'csTrash') +
     setRow(
-      'Размер части',
-      'Распределённая задача обрабатывает каждую часть отдельным запуском. Автоматически: от 64 МиБ, крупнее для больших файлов.',
+      'Размер части файла',
+      'Распределённая задача обрабатывает каждую часть отдельным запуском.',
       options('csChunk', [[0, 'Автоматически'], [16, '16 МиБ'], [32, '32 МиБ'], [64, '64 МиБ'], [128, '128 МиБ'], [256, '256 МиБ'], [512, '512 МиБ'], [1024, '1 ГиБ']], s.ChunkMiB || 0),
       'csChunk',
     ) +
-    setRow('Версии файла', 'Сколько прежних версий хранить при перезаписи; 0 — не хранить.', unitInput('csVersions', s.Versions ?? 10, 'шт.', 'min="0" max="100"'), 'csVersions') +
-    setRow('Корзина', 'Через сколько дней удалённые файлы стираются окончательно.', unitInput('csTrash', s.TrashDays || 7, 'дней', 'min="1" max="365"'), 'csTrash') +
     setRow(
       'Проверка целостности',
-      'Main периодически читает копии и восстанавливает повреждённые с исправных.',
-      `<span class="pair">${options('csScrub', [[10, 'каждые 10 минут'], [30, 'каждые 30 минут'], [60, 'каждый час'], [360, 'каждые 6 часов'], [1440, 'раз в сутки'], [10080, 'раз в неделю'], [-1, 'выключена']], scrub > 0 ? scrub : -1)}${unitInput('csScrubCopies', s.ScrubCopies || 200, 'копий', 'min="1" max="1000000" aria-label="Копий за проверку"')}</span>`,
+      'Повреждённые копии восстанавливаются автоматически.',
+      `<span class="pair">${options('csScrub', [[10, 'каждые 10 минут'], [30, 'каждые 30 минут'], [60, 'каждый час'], [360, 'каждые 6 часов'], [1440, 'раз в сутки'], [10080, 'раз в неделю'], [-1, 'отключена']], scrub > 0 ? scrub : -1)}${unitInput('csScrubCopies', s.ScrubCopies || 200, 'копий', 'min="1" max="1000000" aria-label="Число копий за одну проверку"')}</span>`,
       'csScrub',
     ),
 )}
 ${section(
-  'tasks',
-  'Задачи',
-  '',
-  setRow(
-    'История задач',
-    'Завершённые задачи вместе с результатами удаляются по истечении срока. Задачи с расписанием сохраняются.',
-    options('csHistory', [[0, 'Хранить всегда'], [7, '7 дней'], [30, '30 дней'], [90, '90 дней'], [365, 'Год']], s.HistoryDays || 0),
-    'csHistory',
-  ),
-)}
-${section(
-  'devices',
-  'Устройства',
-  '',
-  setRow(
-    'Автообновление агентов',
-    'Агент сам загружает новую версию с Main, когда на нём нет выполняющихся задач, и перезапускается. Агенты в Docker обновляются вместе с образом.',
-    toggle('csUpdates', s.AgentUpdates !== false, 'Автообновление агентов'),
-    'csUpdates',
-  ),
-)}
-${section(
   'hosting',
   'Хостинг',
-  '',
   setRow(
     'Домен проектов',
-    `Проекты получают адреса вида <code>имя.домен</code>; нужна DNS-запись <code>*.домен</code> на сервер.${s.EnvDomain ? ` При запуске задан <code>${esc(s.EnvDomain)}</code>.` : ''}`,
+    `Проекты получают адреса вида <code>имя.домен</code>. Требуется DNS-запись <code>*.домен</code>.${s.EnvDomain ? ` При запуске задан <code>${esc(s.EnvDomain)}</code>.` : ''}`,
     `<input id="csDomain" value="${esc(s.DomainSetting || '')}" placeholder="${esc(s.EnvDomain || 'apps.example.com')}" autocomplete="off" spellcheck="false">`,
     'csDomain',
   ) +
     setRow(
-      'Засыпание проектов',
-      'Проекты с включённым засыпанием останавливаются без посетителей и запускаются первым запросом.',
-      options('csSleep', [[5, 'через 5 минут'], [15, 'через 15 минут'], [30, 'через 30 минут'], [60, 'через час'], [180, 'через 3 часа'], [1440, 'через сутки']], s.SleepMinutes || 15),
+      'Остановка неактивных проектов',
+      'Применяется к проектам с включённым режимом ожидания. Первый запрос запускает проект.',
+      options('csSleep', [[5, 'через 5 минут'], [15, 'через 15 минут'], [30, 'через 30 минут'], [60, 'через 1 час'], [180, 'через 3 часа'], [1440, 'через сутки']], s.SleepMinutes || 15),
       'csSleep',
     ) +
-    `<details class="setDetails"><summary>Адреса проектов и настройка Caddy</summary>${projectAddresses(data.Hosting || {})}</details>`,
+    `<details class="setDetails"><summary>Настройка адресов и Caddy</summary>${projectAddresses(data.Hosting || {})}</details>`,
 )}
 ${section(
   'security',
   'Безопасность',
-  'Файлы и код в хранилище зашифрованы всегда, у каждого куска свой ключ.',
   (role === 'admin' ? securityRows(sec) : '') +
-    setRow(
-    'Только зашифрованные диски',
-    'Код задач, сборки и проекты выполняются только на устройствах с BitLocker, FileVault или LUKS: пока код работает, он лежит на диске устройства в открытом виде.',
-    toggle('csCrypt', data.RequireDiskCrypt, 'Только зашифрованные диски'),
-    'csCrypt',
-  ) +
-    setRow(
-      'Резервная копия',
-      'Состояние Main и ключ шифрования хранилища: без неё зашифрованные данные не восстановить после потери сервера. Храните её отдельно.',
-      `<button type="button" data-cs-backup>${icon('download', 16)}Скачать</button>`,
-    ) +
-    setRow(
-      'Ключи доступа',
-      'Ключ администратора и общий ключ агентов задаются при запуске Main (файл main.env). Ключи отдельных устройств выпускаются и отзываются на вкладке «Устройства».',
-      `<span class="badgeState ${s.SharedKey ? 'warn' : 'ok'}">${s.SharedKey ? 'общий ключ агентов включён' : 'только ключи устройств'}</span>`,
-    ),
+    setRow('Требовать шифрование диска', 'Код выполняется только на устройствах с BitLocker, FileVault или LUKS.', toggle('csCrypt', data.RequireDiskCrypt, 'Требовать шифрование диска'), 'csCrypt'),
 )}
-<section class="setSection" id="set-system"><header><h2>О системе</h2></header><dl class="facts setFacts">
-<dt>Версия</dt><dd>${esc(data.Version || '')}</dd>
-<dt>Состояние Main</dt><dd>${s.Database === 'PostgreSQL' ? 'PostgreSQL' : `JSON · <code>${esc(s.State || '')}</code>`}</dd>
-${md?.Total ? `<dt>Диск Main</dt><dd>свободно ${gib(md.Free)} из ${gib(md.Total)}</dd>` : ''}
-<dt>Запуск</dt><dd>${data.InDocker ? 'в контейнере Docker' : 'программа на сервере'}</dd>
-<dt>Домен проектов</dt><dd>${s.Domain ? `<code>${esc(s.Domain)}</code>` : 'не задан, проекты доступны по пути /s/имя/'}</dd>
+<section class="setSection" id="set-system"><header><h2>Система</h2></header><div class="setRows">
+${setRow('Резервная копия', 'Содержит состояние кластера и ключ шифрования. Без ключа восстановление данных невозможно.', `<button type="button" data-cs-backup>${icon('download', 16)}Скачать</button>`)}
+${setRow('Мастер первоначальной настройки', '', `<button type="button" data-cs-wizard>Открыть</button>`)}
+</div><dl class="facts setFacts">
+<dt>Версия</dt><dd>${esc(data.Version || '')}, ${data.InDocker ? 'контейнер Docker' : 'системная служба'}</dd>
+<dt>Состояние</dt><dd>${s.Database === 'PostgreSQL' ? 'PostgreSQL' : `файл <code>${esc(s.State || '')}</code>`}</dd>
+${md?.Total ? `<dt>Диск</dt><dd>свободно ${gib(md.Free)} из ${gib(md.Total)}</dd>` : ''}
+<dt>Подключение агентов</dt><dd>${s.SharedKey ? '<span class="warnText">допускается общий ключ</span> (переменная CLUSTER_WORKER_TOKEN)' : 'по отдельным ключам и общим токенам'}</dd>
 </dl></section>
 <div class="saveBar" id="saveBar" hidden><span>Есть несохранённые изменения</span><button type="button" class="ghost" data-cs-reset>Отменить</button><button class="primary">Сохранить</button></div>
 </form></div>`,
@@ -223,6 +190,23 @@ document.addEventListener('input', (e) => {
 document.addEventListener('change', (e) => {
   if (e.target.closest?.('#clusterForm')) markDirty();
 });
+// A wrong value may be in a section that is not shown.
+let invalidShown = false;
+document.addEventListener(
+  'invalid',
+  (e) => {
+    const box = e.target.closest?.('#clusterForm .setSection[hidden]');
+    if (!box || invalidShown) return;
+    // The browser cannot point at a field of a closed tab: open it, then ask again.
+    invalidShown = true;
+    go('settings/' + box.id.slice(4));
+    setTimeout(() => {
+      e.target.reportValidity();
+      invalidShown = false;
+    }, 60);
+  },
+  true,
+);
 document.addEventListener('submit', async (e) => {
   if (e.target.id !== 'clusterForm') return;
   e.preventDefault();
@@ -237,12 +221,6 @@ document.addEventListener('submit', async (e) => {
   }
 });
 document.addEventListener('click', async (e) => {
-  const nav = e.target.closest('[data-set-nav]');
-  if (nav) {
-    e.preventDefault();
-    $('set-' + nav.dataset.setNav)?.scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block: 'start' });
-    return;
-  }
   const b = e.target.closest('[data-cs-notify],[data-cs-origin],[data-cs-backup],[data-cs-wizard],[data-cs-reset]');
   if (!b) return;
   try {
@@ -271,19 +249,19 @@ function useSession(token) {
   sessionStorage.setItem('admin', key);
 }
 const recoveryList = (codes) =>
-  `<p class="hint">Каждый код подходит для входа один раз, если телефон недоступен. Сохраните их в надёжном месте: повторно они не показываются.</p><pre id="tfaCodes" class="secret codes">${esc(codes.join('\n'))}</pre><div class="actions"><button type="button" data-copy="tfaCodes">${icon('copy', 16)}Скопировать</button><button type="button" class="primary" data-close-modal>Готово</button></div>`;
+  `<p class="hint">Коды предназначены для входа при недоступности телефона, каждый действует однократно. Сохраните их в надёжном месте: повторно они не отображаются.</p><pre id="tfaCodes" class="secret codes">${esc(codes.join('\n'))}</pre><div class="actions"><button type="button" data-copy="tfaCodes">${icon('copy', 16)}Скопировать</button><button type="button" class="primary" data-close-modal>Готово</button></div>`;
 const codeInput = (id, label = 'Код из приложения') =>
   `<label>${label}<input id="${id}" class="otp" inputmode="numeric" autocomplete="one-time-code" maxlength="11" required placeholder="000000" spellcheck="false"></label>`;
 
 async function tfaSetup() {
   const s = await api('auth/setup');
   formModal(
-    'Вход с кодом подтверждения',
+    'Двухфакторная аутентификация',
     `<form class="grid tfa"><div class="tfaPair"><div class="qr" role="img" aria-label="QR-код для приложения-аутентификатора">${s.QR}</div>
 <ol class="tfaSteps"><li><b>Отсканируйте QR-код</b><span>в приложении-аутентификаторе: Google Authenticator, Яндекс Ключ, Microsoft Authenticator, Aegis и других.</span></li>
 <li><b>Или введите ключ вручную</b><span class="keyline"><pre id="tfaSecret" class="secret">${esc(s.Secret)}</pre><button type="button" class="ghost icon" data-copy="tfaSecret" title="Скопировать ключ" aria-label="Скопировать ключ">${icon('copy', 16)}</button></span></li>
 <li><b>Подтвердите кодом</b>${codeInput('tfaCode', '<span class="sr">Код из приложения</span>')}</li></ol></div>
-<p class="hint">После включения ваш ключ без кода не принимается. Для скриптов и командной строки создайте токены доступа.</p>
+<p class="hint">После включения ключ без кода не принимается. Для скриптов и командной строки создайте токены доступа.</p>
 <div class="actions"><button type="button" class="ghost" data-close-modal>Отмена</button><button class="primary">Включить</button></div></form>`,
     async () => {
       const out = await api('auth/enable', { Code: $('tfaCode').value });
@@ -324,7 +302,7 @@ const securityActions = {
         const t = await api('auth/token-create', { Name: $('tokName').value.trim() });
         modal(
           'Токен создан',
-          `<p class="hint">Сохраните токен: он показывается один раз. Указывайте его вместо своего ключа.</p><div class="keyline"><pre id="tokValue" class="secret">${esc(t.Token)}</pre><button type="button" class="ghost icon" data-copy="tokValue" title="Скопировать токен" aria-label="Скопировать токен">${icon('copy', 16)}</button></div>
+          `<p class="hint">Токен отображается однократно и используется вместо ключа.</p><div class="keyline"><pre id="tokValue" class="secret">${esc(t.Token)}</pre><button type="button" class="ghost icon" data-copy="tokValue" title="Скопировать токен" aria-label="Скопировать токен">${icon('copy', 16)}</button></div>
 <h3>Командная строка</h3><pre class="secret">${esc(`CLUSTER_ADMIN_TOKEN=${t.Token} cluster storage ls -server ${location.origin}`)}</pre>
 <div class="actions"><button type="button" class="primary" data-close-modal>Готово</button></div>`,
         );
@@ -355,17 +333,13 @@ document.addEventListener('click', async (e) => {
   }
 });
 
-// markSetNav marks the section in view in the list on the left.
+// markSetNav shows one section at a time. The others stay in the form, so
+// changes made in several sections are saved together.
 function markSetNav() {
-  if (view !== 'settings') return;
-  let current = setSections[0][0];
-  for (const [id] of setSections) {
-    const el = $('set-' + id);
-    if (el && el.getBoundingClientRect().top < 160) current = id;
-  }
-  document.querySelectorAll('[data-set-nav]').forEach((a) => a.toggleAttribute('aria-current', a.dataset.setNav === current));
+  const current = setTab();
+  for (const [id] of setSections) if ($('set-' + id)) $('set-' + id).hidden = id !== current;
+  document.querySelectorAll('[data-set-nav]').forEach((a) => (a.dataset.setNav === current ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current')));
 }
-addEventListener('scroll', markSetNav, { passive: true });
 
 /* First-run wizard */
 
@@ -379,10 +353,10 @@ function setupWizard(step) {
   const s = { ...(data.Settings || {}), ...wizardState };
   const https = location.protocol === 'https:';
   const steps = {
-    1: `<p class="lead">Несколько шагов, чтобы подготовить кластер к работе. Всё можно изменить позже в разделе «Настройки».</p>
+    1: `<p class="lead">Первоначальная подготовка кластера к работе. Все параметры доступны для изменения в разделе «Настройки».</p>
 <label>Название кластера<input id="wzName" maxlength="64" value="${esc(s.Name || '')}" placeholder="Орбита"></label>
 <label>Публичный адрес Main<input id="wzURL" value="${esc(s.PublicURL || (https ? location.origin : ''))}" placeholder="https://cluster.example.com" autocomplete="off" spellcheck="false"></label>
-<p class="hint">По этому адресу подключаются устройства с других компьютеров и приходят webhook GitHub. Если Main пока доступен только локально, поле можно оставить пустым.</p>`,
+<p class="hint">По этому адресу подключаются устройства с других компьютеров и приходят webhook GitHub. Если Main доступен только локально, поле допускается оставить пустым.</p>`,
     2: `<div class="cols"><label>Копий каждого файла<input id="wzCopies" type="number" min="1" max="${s.MaxCopies || 10}" value="${s.Copies || 2}"></label><label>Корзина, дней<input id="wzTrash" type="number" min="1" max="365" value="${s.TrashDays || 7}"></label></div>
 <p class="hint">Копии размещаются на разных компьютерах: при отключении одного данные остаются доступны. Две копии подходят для большинства случаев.</p>
 <div class="wzNote">${icon('key', 18)}<div><b>Данные шифруются автоматически</b><span>Ключ шифрования хранится в состоянии Main. Скачайте резервную копию и храните её отдельно от сервера: без неё зашифрованные данные не восстановить.</span><button type="button" data-cs-backup>${icon('download', 16)}Скачать резервную копию</button></div></div>`,
@@ -390,7 +364,7 @@ function setupWizard(step) {
 <div class="wzDevices">${
       data.Nodes.length
         ? data.Nodes.map((n) => `<div><i class="dot idle"></i><b>${esc(n.Name)}</b><span class="muted">${n.Total.CPU} CPU, ${mib(n.Total.MiB)}</span></div>`).join('')
-        : '<p class="muted">Устройства ещё не подключены.</p>'
+        : '<p class="muted">Устройства не подключены.</p>'
     }</div>
 <div class="row"><button type="button" class="primary" data-wz-pair>${icon('link', 16)}Подключить устройство</button></div>`,
     4: `<div class="wzDone">${icon('check', 28)}<b>Кластер готов к работе</b><span>${data.Nodes.length ? `Подключено устройств: ${data.Nodes.length}.` : 'Устройство можно подключить позже кнопкой «Подключить устройство».'} Запустите первую задачу или загрузите файлы в хранилище.</span></div>`,
@@ -432,7 +406,7 @@ function setupWizard(step) {
         collect();
         await saveSettings({ ...wizardState, SetupDone: true });
         closeLayer($('modal'));
-        toast('Мастер можно запустить снова в разделе «Настройки»');
+        toast('Мастер доступен в разделе «Настройки», вкладка «Система»');
       }
       if (b.matches('[data-wz-pair]')) {
         collect();

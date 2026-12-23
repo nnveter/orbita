@@ -14,6 +14,7 @@ import (
 	"maps"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -25,6 +26,8 @@ import (
 type postgresStore struct {
 	mu   sync.Mutex
 	conn *pgx.Conn
+	// verified is when the session last answered, kept only with -ha.
+	verified atomic.Pointer[time.Time]
 }
 
 // Version 2 keeps tasks in orbita_jobs instead of the state's payload. An
@@ -82,6 +85,8 @@ func blobValues(d string, b *Blob) []any {
 	return []any{d, b.Size, b.Holders, b.Created, b.IV, b.PerChunk, b.Freed}
 }
 
+var errDatabaseDown = errors.New("PostgreSQL connection failed, check ORBITA_DATABASE_URL and database availability")
+
 func openPostgres(url string, seed func() (database, error)) (*postgresStore, database, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
@@ -90,9 +95,12 @@ func openPostgres(url string, seed func() (database, error)) (*postgresStore, da
 		// Driver parse errors can contain the connection string.
 		var pe *pgconn.PgError
 		if errors.As(err, &pe) {
-			return nil, database{}, fmt.Errorf("PostgreSQL connection failed (SQLSTATE %s)", pe.Code)
+			return nil, database{}, &pgconn.PgError{Severity: "FATAL", Code: pe.Code, Message: "PostgreSQL connection failed"}
 		}
-		return nil, database{}, errors.New("PostgreSQL connection failed, check ORBITA_DATABASE_URL and database availability")
+		if _, wrong := errors.AsType[*pgconn.ParseConfigError](err); wrong {
+			return nil, database{}, errors.New("invalid ORBITA_DATABASE_URL")
+		}
+		return nil, database{}, errDatabaseDown
 	}
 	s := &postgresStore{conn: conn}
 	var locked bool
@@ -101,7 +109,7 @@ func openPostgres(url string, seed func() (database, error)) (*postgresStore, da
 	err = conn.QueryRow(ctx, `SELECT pg_try_advisory_lock(hashtext('orbita.main'), oid::int)
 		FROM pg_namespace WHERE nspname = current_schema()`).Scan(&locked)
 	if err == nil && !locked {
-		err = errors.New("another Main already owns this PostgreSQL schema")
+		err = errMainBusy
 	}
 	if err == nil {
 		_, err = conn.Exec(ctx, "SELECT set_config('search_path', quote_ident(current_schema()), false)")
@@ -133,6 +141,10 @@ func openPostgres(url string, seed func() (database, error)) (*postgresStore, da
 		})
 	}
 	if err != nil {
+		// The session broke while the state was loading.
+		if lost := conn.IsClosed(); lost && !errors.Is(err, errMainBusy) {
+			err = errors.Join(err, errDatabaseDown)
+		}
 		s.close()
 		return nil, database{}, fmt.Errorf("opening Orbita on PostgreSQL: %w", err)
 	}
@@ -314,6 +326,7 @@ var upsertJob = postgresUpsert("orbita_jobs", "id,payload")
 // A nil map value deletes that row. The orders contain IDs of newly appended
 // files and tasks in their order.
 type postgresChange struct {
+	release   []string
 	core      []byte
 	files     map[string]*StoredFile
 	fileOrder []string
@@ -343,7 +356,7 @@ func inOrder[T any](rows map[string]*T, order []string, write func(string, *T) e
 	return nil
 }
 
-func (s *postgresStore) save(c postgresChange) error {
+func (s *postgresStore) save(c postgresChange) (err error) {
 	core, files, blobs := c.core, c.files, c.blobs
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -351,6 +364,13 @@ func (s *postgresStore) save(c postgresChange) error {
 	timeout := 30*time.Second + time.Duration((len(files)+len(blobs)+len(c.jobs))/batchSize)*time.Second
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
+	start := time.Now()
+	defer func() {
+		// A committed change proves the session as well as a ping does.
+		if err == nil && s.verified.Load() != nil {
+			s.verified.Store(&start)
+		}
+	}()
 	return pgx.BeginFunc(ctx, s.conn, func(tx pgx.Tx) error {
 		var batch pgx.Batch
 		flush := func() error {
@@ -400,6 +420,11 @@ func (s *postgresStore) save(c postgresChange) error {
 		}); err != nil {
 			return err
 		}
+		if len(c.release) > 0 {
+			if err := queue("DELETE FROM orbita_ha_claims WHERE job=ANY($1::text[])", c.release); err != nil {
+				return err
+			}
+		}
 		for d, b := range blobs {
 			var err error
 			if b == nil {
@@ -443,6 +468,7 @@ func (s *postgresStore) close() {
 	defer s.mu.Unlock()
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
+	s.verified.Store(nil)
 	_, _ = s.conn.Exec(ctx, "SELECT pg_advisory_unlock_all()")
 	_ = s.conn.Close(ctx)
 }

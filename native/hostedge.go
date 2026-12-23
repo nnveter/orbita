@@ -153,10 +153,19 @@ func headerName(s string) bool {
 const gateCookie = "orbita_gate"
 
 func (q *queue) gateToken(project, password string) string {
-	k := sha256.Sum256(append([]byte("orbita-gate:"), q.chunkMaster...))
-	m := hmac.New(sha256.New, k[:])
+	m := hmac.New(sha256.New, q.gateKey())
 	m.Write([]byte(project + ":" + password))
 	return hex.EncodeToString(m.Sum(nil))
+}
+
+// gateKey signs the cookies. Main and all gateways share it, so a visitor who
+// signed in stays so whoever answers next.
+func (q *queue) gateKey() []byte {
+	if q.edgeOnly {
+		return q.gateSecret
+	}
+	k := sha256.Sum256(append([]byte("orbita-gate:"), q.chunkMaster...))
+	return k[:]
 }
 
 func gateHash(project, plain string) string { return secretHash("gate:" + project + ":" + plain) }

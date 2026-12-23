@@ -38,6 +38,9 @@ type Progress struct {
 	Completed, Running int
 	Failed             int `json:",omitempty"`
 	Workers            []string
+	// MeshVia is the device that leads the exchange; MeshGone: it is away.
+	MeshVia  string `json:",omitempty"`
+	MeshGone bool   `json:",omitempty"`
 }
 type PartView struct {
 	Index         int
@@ -234,11 +237,17 @@ func (q *queue) submitGroup(a request, now time.Time) (Job, error) {
 			return Job{}, e
 		}
 	}
+	root.MeshSite = q.chooseMesh(root, part)
+	db.Jobs[len(q.Jobs)].MeshSite = root.MeshSite
 	return root, q.save(db)
 }
 
 func (q *queue) groupView(root Job, parts []Job, full bool) GroupView {
 	view := GroupView{Job: root}
+	view.MeshToken = ""
+	if s := root.MeshSite; s != nil && s.Name != "" {
+		view.MeshVia, view.MeshGone = s.Name, root.State == "pending" && !q.meshOnline(root)
+	}
 	names := map[string]bool{}
 	for _, p := range parts {
 		if l, ok := q.leases[p.ID]; ok && p.State == "pending" {
@@ -456,8 +465,16 @@ func (q *queue) changeGroup(root Job, a request, now time.Time) (any, error) {
 			return nil, err
 		}
 		copyRoot := Job{Task: root.Task, InputBytes: root.InputBytes, Plan: root.Plan, State: "pending", Created: now.Unix(), ID: rand.Text()}
+		if copyRoot.Plan.Mesh && len(parts) > 0 {
+			copyRoot.MeshToken = rand.Text() + rand.Text()
+			copyRoot.MeshSite = q.chooseMesh(copyRoot, parts[0].Task)
+		}
+		if a.lostMesh {
+			copyRoot.Retries--
+		}
 		db.Jobs = append(db.Jobs, copyRoot)
 		for _, p := range parts {
+			p.MeshToken, p.Retries = copyRoot.MeshToken, copyRoot.Retries
 			db.Jobs = append(db.Jobs, Job{Task: p.Task, Parent: copyRoot.ID, Index: p.Index, State: "pending", Created: now.Unix(), ID: rand.Text()})
 		}
 		return copyRoot, q.save(db)

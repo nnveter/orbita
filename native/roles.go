@@ -196,7 +196,7 @@ func actionPerm(a request) string {
 		return permDevicesRevoke
 	case "audit":
 		return permAuditView
-	case "cluster-settings", "notify-test":
+	case "cluster-settings", "notify-test", "gateway-issue", "gateway-revoke", "gateway-device", "gateway-check", "peer-check":
 		return permSettings
 	case "group":
 		if a.Group != nil {
@@ -464,7 +464,7 @@ func (q *queue) addStaffStatus(t *Tenant, out, full map[string]any) {
 	if p.may(permSettings) {
 		settings = maps.Clone(all)
 		delete(settings, "Security")
-		out["MainDisk"], out["InDocker"], out["RequireDiskCrypt"] = full["MainDisk"], full["InDocker"], full["RequireDiskCrypt"]
+		out["MainDisk"], out["InDocker"], out["RequireDiskCrypt"], out["Control"] = full["MainDisk"], full["InDocker"], full["RequireDiskCrypt"], full["Control"]
 	}
 	if len(p) > 0 {
 		out["Settings"] = settings

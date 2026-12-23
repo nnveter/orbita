@@ -108,7 +108,7 @@ function renderStorage() {
     ...(role === 'tenant' || (st.Files || []).some((f) => f.Shared) ? [['shared', 'Доступные мне']] : []),
     ['trash', `Корзина${trashCount ? ` <em>${trashCount}</em>` : ''}`],
     ['access', 'Доступ и подключение'],
-    ['place', may('storage.manage') ? 'Место и устройства' : 'Занятое место'],
+    ['place', may('storage.manage') ? 'Размещение' : 'Занятое место'],
   ].filter(([k]) => files || k === 'place');
   const nav = `<nav class="tabsBar" aria-label="Разделы хранилища">${sections.map(([k, t]) => `<button data-fsec="${k}" aria-pressed="${sec === k}">${t}</button>`).join('')}</nav>`;
   const body = sec === 'access' ? `${connectBlock()}${linksSection()}` : sec === 'place' ? `${may('storage.manage') ? devicesSection() : ''}${files ? usageSection() : ''}` : filesSection();
@@ -129,7 +129,7 @@ function renderStorage() {
 }
 
 function crumbs() {
-  if (fsState.section === 'trash') return `<div class="crumbs"><span class="muted">Файлы стираются через ${data.Storage?.TrashDays || 7} дней после удаления</span></div>`;
+  if (fsState.section === 'trash') return `<div class="crumbs"><span class="muted">Файлы удаляются через ${data.Storage?.TrashDays || 7} дней после перемещения в корзину</span></div>`;
   const parts = fsState.cwd ? fsState.cwd.split('/') : [];
   const root = fsState.section === 'shared' ? 'Доступные мне' : 'Мои файлы';
   return `<div class="crumbs"><button class="link" data-fcd="" data-fdrop="">${root}</button>${parts
@@ -163,7 +163,7 @@ ${trash ? `<button class="ghost danger" data-fempty ${sectionFiles().length ? ''
         ? 'Корзина пуста.'
         : searching
           ? 'Совпадений не найдено.'
-          : `<b>Перетащите сюда файлы или папки</b><span>или нажмите «Загрузить». Каждый файл хранится в нескольких копиях на разных компьютерах, и его можно сразу обработать задачей.</span>`
+          : `<b>Перетащите сюда файлы или папки</b><span>или используйте кнопку «Загрузить».</span>`
     }</div>`;
   const check = (id) => `<input type="checkbox" data-fsel="${esc(id)}" ${sel.has(id) ? 'checked' : ''} aria-label="Выбрать">`;
   const grid = fsState.view === 'grid';
@@ -202,7 +202,7 @@ function linksSection() {
               `<div class="hostrow"><div class="who"><b><span>${icon(s.Folder ? 'folder' : 'file', 16)} ${esc(s.Label || s.Folder)}</span></b><small>${s.Expires ? 'действует до ' + stamp(s.Expires) : 'бессрочно'}${s.Password ? ', с паролем' : ''}, открытий ${s.Downloads}</small></div><div></div><div class="ops"><button class="ghost danger" data-fsharedel="${s.ID}">Отключить</button></div></div>`,
           )
           .join('')}</div>`
-      : '<p class="quiet">Публичных ссылок нет. Ссылка создаётся в меню файла или папки (⋯, «Публичная ссылка»); по ней файл можно скачать без входа в панель.</p>'
+      : '<p class="quiet">Публичных ссылок нет. Ссылка создаётся в меню файла или папки (⋯, «Публичная ссылка»); по ней файл доступен для загрузки без входа в панель.</p>'
   }</div>
 <div class="block"><div class="head"><h2>Общий доступ к папкам</h2></div>${
     grants.length
@@ -212,7 +212,7 @@ function linksSection() {
               `<div class="hostrow"><div class="who"><b><span>${icon('folder', 16)} ${esc(g.Path)}</span></b><small>${esc(g.OwnerName || 'администратор')} → ${esc(g.ToName)}, ${g.Write ? 'чтение и запись' : 'только чтение'}</small></div><div></div><div class="ops"><button class="ghost danger" data-fgrantdel="${g.ID}">Отозвать</button></div></div>`,
           )
           .join('')}</div>`
-      : '<p class="quiet">Папки ни с кем не разделены. Доступ выдаётся в меню папки (⋯, «Дать доступ пользователю»).</p>'
+      : '<p class="quiet">Общие папки отсутствуют. Доступ выдаётся в меню папки (⋯, «Дать доступ пользователю»).</p>'
   }</div>`;
 }
 
@@ -226,20 +226,20 @@ function connectBlock() {
   const cmd = (id, text) => `<div class="cmdbox"><pre id="${id}" class="cmd">${esc(text)}</pre><button type="button" class="ghost icon" data-copy="${id}" title="Скопировать" aria-label="Скопировать">${icon('copy', 16)}</button></div>`;
   const how = {
     windows: `<ol class="todo"><li>Откройте Проводник, «Этот компьютер», «Подключить сетевой диск».</li><li>В поле «Папка» вставьте адрес:${cmd('davURL', url)}</li><li>Введите имя и пароль, полученные кнопкой выше.</li></ol>${
-      https ? '' : `<p class="fit wait">Сейчас панель открыта без HTTPS, а Windows по умолчанию отказывается отправлять пароль на такие адреса. Откройте панель по HTTPS или разрешите это в PowerShell от имени администратора:</p>${cmd('davReg', "Set-ItemProperty HKLM:\\SYSTEM\\CurrentControlSet\\Services\\WebClient\\Parameters BasicAuthLevel 2; Restart-Service WebClient")}`
-    }<details class="more"><summary>Файлы больше 50 МБ не открываются</summary><p class="hint">Это ограничение Windows. Поднять его до 4 ГБ можно в PowerShell от имени администратора:</p>${cmd('davBig', "Set-ItemProperty HKLM:\\SYSTEM\\CurrentControlSet\\Services\\WebClient\\Parameters FileSizeLimitInBytes 0xffffffff -Type DWord; Restart-Service WebClient")}</details>`,
+      https ? '' : `<p class="fit wait">Панель открыта без HTTPS. По умолчанию Windows не передаёт пароль на такие адреса. Откройте панель по HTTPS или разрешите передачу в PowerShell от имени администратора:</p>${cmd('davReg', "Set-ItemProperty HKLM:\\SYSTEM\\CurrentControlSet\\Services\\WebClient\\Parameters BasicAuthLevel 2; Restart-Service WebClient")}`
+    }<details class="more"><summary>Ограничение размера файла 50 МБ</summary><p class="hint">Это ограничение Windows. Предел увеличивается до 4 ГБ в PowerShell от имени администратора:</p>${cmd('davBig', "Set-ItemProperty HKLM:\\SYSTEM\\CurrentControlSet\\Services\\WebClient\\Parameters FileSizeLimitInBytes 0xffffffff -Type DWord; Restart-Service WebClient")}</details>`,
     macos: `<ol class="todo"><li>В Finder нажмите ⌘K («Переход», «Подключение к серверу»).</li><li>Вставьте адрес:${cmd('davURL', url)}</li><li>Введите имя и пароль, полученные кнопкой выше.</li></ol>`,
     linux: `<ol class="todo"><li>В «Файлах» GNOME: «Другие места», адрес ${cmd('davURL', url.replace(/^http/, 'dav'))}</li><li>Или через rclone:${cmd('davRclone', `rclone config create orbita webdav url=${url} vendor=other user=ИМЯ pass=$(rclone obscure ПАРОЛЬ)\nrclone mount orbita: ~/orbita --vfs-cache-mode writes`)}</li></ol>`,
   }[os];
   return `<div class="block drive"><div class="head"><h2>Хранилище как диск</h2><button class="primary" data-fdrivekey>${icon('key', 16)}Получить имя и пароль</button></div>
-<p class="prose">Файлы хранилища открываются в проводнике, как обычная папка. Удалённое с диска попадает в корзину.</p>
+<p class="prose">Доступ к файлам через проводник. Удалённые файлы перемещаются в корзину.</p>
 <div class="segmented" role="radiogroup" aria-label="Система">${[['windows', 'Windows'], ['macos', 'macOS'], ['linux', 'Linux']].map(([k, t]) => `<label><input type="radio" name="driveOS" value="${k}" ${k === os ? 'checked' : ''}>${icon(k === 'macos' ? 'apple' : k, 16)}${t}</label>`).join('')}</div>${how}</div>
 <div class="block drive"><div class="head"><h2>S3</h2><button class="ghost" data-fs3new>${icon('plus', 16)}Создать ключ</button></div>
 <p class="prose">Для программ резервного копирования и скриптов. Адрес <code>${esc(location.origin)}</code>, адресация по пути (path-style), регион любой. Бакет соответствует папке верхнего уровня.</p>
 <h3>Выданные ключи</h3>${
     keys.length
       ? `<div class="hostlist">${keys.map((k) => `<div class="hostrow"><div class="who"><b><code>${esc(k.ID)}</code></b><small>${esc(k.Name || 'без названия')}, создан ${ago(k.Created)}</small></div><div></div><div class="ops"><button class="ghost danger" data-fs3del="${esc(k.ID)}">Удалить</button></div></div>`).join('')}</div>`
-      : '<p class="quiet">Ключей пока нет. Один ключ подходит и для диска, и для S3.</p>'
+      : '<p class="quiet">Ключи отсутствуют. Один ключ применим к диску и S3.</p>'
   }</div>`;
 }
 document.addEventListener('change', (e) => {
@@ -266,24 +266,24 @@ function usageSection() {
   if (!u) return '<p class="quiet">Подсчёт…</p>';
   const lost = (u.Unknown || []).reduce((s, x) => s + x.Size, 0);
   const groups = [
-    ['Files', 'Файлы', 222, 'Всё, что видно в «Моих файлах».'],
+    ['Files', 'Файлы', 222, 'Файлы раздела «Мои файлы».'],
     ['Versions', 'Прежние версии', 268, 'Сохраняются при перезаписи файла.'],
     ['Trash', 'Корзина', 325, `Стирается через ${data.Storage?.TrashDays || 7} дней.`],
-    ['Uploads', 'Незавершённые загрузки', 45, 'Стираются через сутки, если загрузку не продолжить.'],
-    ['Code', 'Код и сборки', 182, 'Программы задач и версии проектов. Уходят вместе с задачами и проектами.'],
-    ['Loose', 'Ожидает удаления', 20, 'Больше не нужно; устройства удаляют это в фоне.'],
+    ['Uploads', 'Незавершённые загрузки', 45, 'Удаляются через сутки.'],
+    ['Code', 'Код и сборки', 182, 'Программы задач и версии проектов.'],
+    ['Loose', 'Ожидает удаления', 20, 'Удаление выполняется в фоновом режиме.'],
   ].filter(([k]) => u[k].Count);
   const total = groups.reduce((s, [k]) => s + u[k].Stored, 0) + lost;
-  const all = [...groups.map(([k, t, h, d]) => ({ t, h, d, k, n: u[k].Count, size: u[k].Size, stored: u[k].Stored })), ...(lost ? [{ t: 'Лишнее на устройствах', h: 0, d: 'Части, о которых Main ничего не знает: остались от прерванной загрузки или прежней установки.', k: 'Unknown', n: u.Unknown.reduce((s, x) => s + x.Count, 0), size: lost, stored: lost }] : [])];
-  const items = (k, title, head, row, action = '') => (u[k].Items?.length ? `<details class="more fgroup usageGroup" ${usageState.open?.[k] ? 'open' : ''} data-ugroup="${k}"><summary>${title}<small>${count(u[k].Count, 'запись', 'записи', 'записей')}, ${size(u[k].Size)}</small></summary>${head}${action ? `<div class="row">${action}</div>` : ''}<div class="tableWrap"><table class="files"><tbody>${u[k].Items.map(row).join('')}</tbody></table></div>${u[k].Count > u[k].Items.length ? `<p class="hint">Показаны самые большие: ${u[k].Items.length} из ${u[k].Count}.</p>` : ''}</details>` : '');
+  const all = [...groups.map(([k, t, h, d]) => ({ t, h, d, k, n: u[k].Count, size: u[k].Size, stored: u[k].Stored })), ...(lost ? [{ t: 'Неучтённые данные', h: 0, d: 'Части, отсутствующие в каталоге Main.', k: 'Unknown', n: u.Unknown.reduce((s, x) => s + x.Count, 0), size: lost, stored: lost }] : [])];
+  const items = (k, title, head, row, action = '') => (u[k].Items?.length ? `<details class="more fgroup usageGroup" ${usageState.open?.[k] ? 'open' : ''} data-ugroup="${k}"><summary>${title}<small>${count(u[k].Count, 'запись', 'записи', 'записей')}, ${size(u[k].Size)}</small></summary>${head}${action ? `<div class="row">${action}</div>` : ''}<div class="tableWrap"><table class="files"><tbody>${u[k].Items.map(row).join('')}</tbody></table></div>${u[k].Count > u[k].Items.length ? `<p class="hint">Показаны наибольшие: ${u[k].Items.length} из ${u[k].Count}.</p>` : ''}</details>` : '');
   const who = (x) => (x.Owner && may('storage.files') ? ` <span class="ownerTag">${esc(x.Owner)}</span>` : '');
-  return `<div class="block"><div class="head"><h2>${may('storage.files') ? 'Чем занято место' : 'Занято'}: ${size(total)}</h2><button class="ghost" data-fusage>${icon('repeat', 16)}Пересчитать</button></div>
+  return `<div class="block"><div class="head"><h2>${may('storage.files') ? 'Использование' : 'Занято'}: ${size(total)}</h2><button class="ghost" data-fusage>${icon('repeat', 16)}Пересчитать</button></div>
 <div class="usageBar" role="img" aria-label="Состав хранилища">${all.map((x) => `<i style="flex:${Math.max(x.stored, total / 200)};--h:${x.h}" title="${x.t}: ${size(x.stored)}"></i>`).join('')}</div>
 <ul class="usageList">${all.map((x) => `<li><i style="--h:${x.h}"></i><span><b>${x.t}</b><small>${x.d}</small></span><span class="num"><b>${size(x.size)}</b><small>${x.stored !== x.size ? `с копиями ${size(x.stored)}` : count(x.n, 'запись', 'записи', 'записей')}</small></span></li>`).join('') || '<li><span style="grid-column: 1 / -1">Хранилище пусто.</span></li>'}</ul></div>
-${items('Versions', 'Прежние версии', '<p class="hint">«Без файла» означает, что самого файла уже нет, а версия осталась: её можно вернуть или удалить.</p>', (x) => `<tr><td><b>${esc(x.Name)}</b>${x.Lost ? ' <span class="warnTag">без файла</span>' : ''}${who(x)}</td><td>${size(x.Size)}</td><td class="muted">заменена ${ago(x.Time)}</td><td><div class="ops"><button class="ghost" data-fver="${x.ID}">Вернуть</button><button class="ghost danger" data-fverdel="${x.ID}">Удалить</button></div></td></tr>`, '<button class="ghost danger" data-fverdel="">Удалить все версии</button>')}
+${items('Versions', 'Прежние версии', '<p class="hint">Отметка «без файла» указывает на удалённый файл с сохранённой версией.</p>', (x) => `<tr><td><b>${esc(x.Name)}</b>${x.Lost ? ' <span class="warnTag">без файла</span>' : ''}${who(x)}</td><td>${size(x.Size)}</td><td class="muted">заменена ${ago(x.Time)}</td><td><div class="ops"><button class="ghost" data-fver="${x.ID}">Вернуть</button><button class="ghost danger" data-fverdel="${x.ID}">Удалить</button></div></td></tr>`, '<button class="ghost danger" data-fverdel="">Удалить все версии</button>')}
 ${items('Uploads', 'Незавершённые загрузки', '', (x) => `<tr><td><b>${esc(x.Name)}</b>${who(x)}</td><td>${size(x.Size)}</td><td class="muted">начата ${ago(x.Time)}</td><td><div class="ops"><button class="ghost danger" data-fupdel="${x.ID}">Удалить</button></div></td></tr>`)}
 ${items('Code', 'Код и сборки', '', (x) => `<tr><td><b>${esc(x.Name || 'Без названия')}</b>${who(x)}</td><td>${size(x.Size)}</td><td class="muted">${{ source: 'исходники проекта', build: 'сборка проекта', task: 'программа задачи' }[x.Kind]}, ${ago(x.Time)}</td><td><div class="ops">${x.Kind === 'task' ? `<button class="ghost" data-open="${x.ID}">Открыть задачу</button>` : `<a class="button ghost" href="#hosting/${x.ID}/deployments">Открыть проект</a>`}</div></td></tr>`)}
-${lost ? `<div class="block"><div class="head"><h2>Лишнее на устройствах</h2></div><p class="hint">Main не знает, что это за данные, и сам их не удаляет. Если вы недавно восстанавливали Main из резервной копии, сначала убедитесь, что все файлы на месте.</p><div class="hostlist">${u.Unknown.map((x) => `<div class="hostrow"><div class="who"><b><span>${esc(x.Device)}</span></b><small>${count(x.Count, 'часть', 'части', 'частей')}, ${size(x.Size)}</small></div><div></div><div class="ops"><button class="ghost danger" data-funknown="${esc(x.Device)}" ${x.Online ? '' : 'disabled title="Устройство не в сети"'}>Удалить с устройства</button></div></div>`).join('')}</div></div>` : ''}`;
+${lost ? `<div class="block"><div class="head"><h2>Неучтённые данные</h2></div><p class="hint">Данные не удаляются автоматически. После восстановления Main из резервной копии перед удалением проверьте наличие всех файлов.</p><div class="hostlist">${u.Unknown.map((x) => `<div class="hostrow"><div class="who"><b><span>${esc(x.Device)}</span></b><small>${count(x.Count, 'часть', 'части', 'частей')}, ${size(x.Size)}</small></div><div></div><div class="ops"><button class="ghost danger" data-funknown="${esc(x.Device)}" ${x.Online ? '' : 'disabled title="Устройство не в сети"'}>Удалить с устройства</button></div></div>`).join('')}</div></div>` : ''}`;
 }
 
 function devicesSection() {
@@ -300,9 +300,9 @@ function devicesSection() {
       const node = data.Nodes.find((n) => n.Name === d.Name);
       const tag = node ? groupTag(node, groups) : '';
       const pct = Math.min(100, (100 * d.StoredMiB) / Math.max(1, d.DiskMiB));
-      return `<div class="hostrow"><div class="who"><b><i class="dot ${d.Draining || d.Maintenance ? 'paused' : 'idle'}"></i><span title="${esc(d.Name)}">${esc(d.Name)}</span></b><div class="sub">${tag}<small>${[!tag && node ? esc(machineText(node)) : '', d.Shared ? 'для пользователей' : ''].filter(Boolean).join(', ')}</small></div></div>
+      return `<div class="hostrow"><div class="who"><b><i class="dot ${d.Draining || d.Maintenance ? 'paused' : 'idle'}"></i><span title="${esc(d.Name)}">${esc(d.Name)}</span></b><div class="sub">${tag}<small>${[d.Shared ? 'для пользователей' : ''].filter(Boolean).join(', ')}</small></div></div>
 <div class="meters"><div class="track thin"><span class="seg" style="left:0;width:${pct}%;--h:200"></span></div><small class="muted">${gib(d.StoredMiB)} из ${gib(d.DiskMiB)}, файлов ${d.Files}</small>${storeState(d) ? statusTag(storeState(d)) : ''}${d.Blocked ? '<small class="badText">Перенести данные некуда: подключите другой компьютер или бакет S3. Единственные копии с устройства не удаляются.</small>' : ''}${!d.Draining && d.Unknown ? `<small class="warnText">лишних данных ${gib(d.UnknownMiB)}, список ниже</small>` : ''}</div>
-<div class="ops"><button class="ghost" data-fdevset="${esc(d.Name)}">${icon('settings', 16)}Настроить</button>${holderButton(d.Name, d.Draining, d.Maintenance)}</div></div>`;
+<div class="ops">${node ? `<button class="ghost" data-fdevset="${esc(d.Name)}">${icon('settings', 16)}Настроить</button>` : ''}${holderButton(d.Name, d.Draining, d.Maintenance)}</div></div>`;
     })
     .join('');
   const buckets = targets
@@ -316,28 +316,49 @@ function devicesSection() {
     .join('');
   return `<div class="block"><div class="head"><h2>Устройства хранения</h2><button class="ghost" data-fscrub ${sc.Running ? 'disabled' : ''}>${icon('check', 16)}${sc.Running ? 'Идёт проверка' : 'Проверить целостность'}</button></div>
 ${scrubState(sc)}
-${repair.Unavailable ? `<p class="fit wait">${count(repair.Unavailable, 'часть', 'части', 'частей')} данных сейчас недоступны: включите устройства, где они хранятся.</p>` : ''}
-${repair.WaitingForDevice ? `<p class="fit wait">${count(repair.WaitingForDevice, 'часть', 'части', 'частей')} данных ${plural(repair.WaitingForDevice, 'хранится', 'хранятся', 'хранятся')} в меньшем числе копий, чем задано. Подключите ещё один компьютер или бакет S3.</p>` : ''}
-${repair.Grace ? `<p class="quiet">Недавно отключилось устройств: ${repair.Grace}. Через 5 минут их данные начнут восстанавливаться на других.</p>` : ''}
+${repair.Unavailable ? `<p class="fit wait">${count(repair.Unavailable, 'часть', 'части', 'частей')} данных недоступны. Требуется включить устройства, на которых они размещены.</p>` : ''}
+${repair.WaitingForDevice ? `<p class="fit wait">${count(repair.WaitingForDevice, 'часть', 'части', 'частей')} данных ${plural(repair.WaitingForDevice, 'хранится', 'хранятся', 'хранятся')} в меньшем числе копий, чем задано. Подключите дополнительный компьютер или бакет S3.</p>` : ''}
+${repair.Grace ? `<p class="quiet">Недавно отключилось устройств: ${repair.Grace}. Восстановление копий начнётся через 5 минут.</p>` : ''}
 ${repair.Checking || repair.Queued ? `<p class="quiet">Сверяется устройств: ${repair.Checking}, в очереди на перенос и очистку: ${count(repair.Queued, 'часть', 'части', 'частей')}.</p>` : ''}
-${devices.length ? `<div class="hostlist stores">${rows}</div>` : '<p class="fit wait">Устройства хранения не подключены. Пока их нет, загружаемые данные временно хранит Main.</p>'}
+${devices.length ? `<div class="hostlist stores">${rows}</div>` : '<p class="fit wait">Устройства хранения не подключены. Данные временно размещаются на Main.</p>'}
 </div>
 <div class="block"><div class="head"><h2>Внешние хранилища S3</h2><button class="ghost" data-fs3edit="">${icon('plus', 16)}Подключить</button></div>
-${buckets ? `<div class="hostlist">${buckets}</div>` : '<p class="quiet">Бакет S3 (AWS, Yandex Object Storage, MinIO, Cloudflare R2 и др.) хранит копии данных наравне с устройствами. Данные зашифрованы, прочитать их провайдер не может.</p>'}
-<p class="legend">Копии одних данных размещаются на разных компьютерах; бакет считается отдельным компьютером и заполняется после устройств.</p></div>`;
+${buckets ? `<div class="hostlist">${buckets}</div>` : '<p class="quiet">Хранилище S3 размещает зашифрованные копии данных наравне с устройствами.</p>'}
+</div>`;
 }
 
 // holderState describes a device or bucket taken out of service.
 function holderState(drain, maint, until, stored, bucket = false, extra = 0) {
   if (maint) return `; <b class="warnText">обслуживание${until ? ' до ' + new Date(until * 1000).toLocaleString('ru-RU', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : ', без срока, данные остаются на месте'}</b>`;
-  if (drain) return `; <b class="warnText">${stored ? `очищается, осталось ${gib(stored)}` : extra ? `удаляются остатки, ${gib(extra)}` : bucket ? 'очищено, можно удалить' : 'очищено, устройство можно отключать'}</b>`;
+  if (drain) return `; <b class="warnText">${stored ? `очищается, осталось ${gib(stored)}` : extra ? `удаляются остатки, ${gib(extra)}` : bucket ? 'очищено, допускается удаление' : 'очищено, допускается отключение устройства'}</b>`;
   return '';
 }
 // holderButton returns a device or bucket to service, or takes it out.
 function holderButton(holder, drain, maint, bucket = '') {
-  if (maint) return `<button class="ghost" data-fmaintoff="${esc(holder)}" title="Снова хранить здесь данные">Вернуть</button>${bucket ? '' : `<button class="ghost danger" data-fdrain="${esc(holder)}" data-on="1">Очистить навсегда</button>`}`;
+  if (maint) return `<button class="ghost" data-fmaintoff="${esc(holder)}" title="Возобновить хранение">Вернуть</button>${bucket ? '' : `<button class="ghost danger" data-fdrain="${esc(holder)}" data-on="1">Очистить навсегда</button>`}`;
   if (drain) return bucket ? `<button class="ghost" data-fs3drain="${bucket}" data-on="0">Вернуть</button>` : `<button class="ghost" data-fdrain="${esc(holder)}" data-on="0">Вернуть</button>`;
-  return `<button class="ghost" data-fout="${esc(holder)}" data-bucket="${bucket}">Приостановить…</button>`;
+  return `<button class="ghost" data-fout="${esc(holder)}" data-bucket="${bucket}">Вывести</button>`;
+}
+// storeDialog is the part of a device's settings that concerns the storage.
+function storeDialog(name) {
+  const n = data.Nodes.find((x) => x.Name === name);
+  if (!n) return toast('Устройство не в сети');
+  const s = data.Agents?.[name] || {};
+  formModal(
+    'Хранение: ' + name,
+    `<form class="devSet"><section class="setSection"><div class="setRows">
+${diskRows(n, s)}
+${setRow('Доступ пользователей', 'Файлы, задачи и проекты приглашённых пользователей.', toggle('aShared', n.Shared, 'Доступ пользователей'), 'aShared')}
+${setRow('Компьютер', 'Копии одного файла размещаются на разных компьютерах. Агентам одного компьютера назначается общее название.', `<input id="aMachine" maxlength="64" value="${esc(s.Machine || '')}" placeholder="Автоматически" autocomplete="off">`, 'aMachine')}
+</div></section>
+<div class="devActions"><button type="button" class="ghost" data-agent-settings="${esc(name)}">Все настройки устройства</button><span class="grow"></span><button class="primary">Сохранить</button></div></form>`,
+    async () => {
+      await configureDevice(name, { ...readDisk(), Machine: $('aMachine').value.trim() });
+      if ($('aShared').checked !== !!n.Shared) await api('hosting/admin', { Action: 'share', Name: name, Shared: $('aShared').checked });
+      toast('Параметры хранения сохранены');
+      closeLayer($('modal'));
+    },
+  );
 }
 // outDialog takes a device or bucket out: for a while, keeping its data,
 // or for good, moving the data away.
@@ -345,12 +366,12 @@ function holderButton(holder, drain, maint, bucket = '') {
 function outDialog(holder, bucket, group = null) {
   const name = holder.replace(/^s3:/, '');
   formModal(
-    group ? 'Приостановить хранение: ' + name : 'Приостановить ' + name,
+    'Вывод из хранения: ' + name,
     `<form class="grid">
-<label class="choice"><input type="radio" name="outMode" value="maint" checked><span><b>На время</b><small>Данные остаются на месте и пригодятся после возвращения. Новое сюда не записывается.</small>
+<label class="choice"><input type="radio" name="outMode" value="maint" checked><span><b>На время</b><small>Данные сохраняются, новые не записываются.</small>
 <select id="outHours" aria-label="Срок"><option value="1">на 1 час</option><option value="4" selected>на 4 часа</option><option value="12">на 12 часов</option><option value="24">на сутки</option><option value="72">на 3 суток</option><option value="168">на неделю</option><option value="720">на месяц</option></select></span></label>
-<label class="choice"><input type="radio" name="outMode" value="drain"><span><b>Навсегда, с очисткой</b><small>Данные переносятся на другие ${bucket ? 'хранилища и устройства' : 'устройства'}, затем стираются здесь. Если свободного места для второй копии нет, останется одна. Ход виден в списке; когда всё закончится, ${bucket ? 'хранилище можно удалить' : 'устройство можно отключить'}.</small></span></label>
-<div class="actions"><button class="primary">Приостановить</button></div></form>`,
+<label class="choice"><input type="radio" name="outMode" value="drain"><span><b>Бессрочно, с переносом данных</b><small>Данные переносятся на другие ${bucket ? 'хранилища и устройства' : 'устройства'}, затем удаляются с исходного. После завершения ${bucket ? 'хранилище можно удалить' : 'устройство можно отключить'}.</small></span></label>
+<div class="actions"><button class="primary">Вывести</button></div></form>`,
     async () => {
       const mode = $('modal').querySelector('input[name=outMode]:checked').value;
       if (group) {
@@ -379,8 +400,8 @@ function scrubState(sc) {
     return `<div class="scrub"><div class="line"><b>Проверка целостности: ${pct}%</b><span class="muted">${sc.Done} из ${count(sc.Total, 'копии', 'копий', 'копий')}${sc.Found ? `, <b class="badText">повреждённых ${sc.Found}</b>` : ''}</span></div><span class="progress wide"><i style="width:${pct}%"></i></span></div>`;
   }
   if (sc.Finished)
-    return `<p class="hint">Последняя проверка ${ago(sc.Finished)}: ${count(sc.Total, 'копия', 'копии', 'копий')}${sc.Full ? ', все' : ''}; ${sc.Found ? `<b class="badText">повреждённых ${sc.Found}, восстанавливаются с исправных копий</b>` : 'повреждений не найдено'}.</p>`;
-  return '<p class="hint">Проверка целостности ещё не выполнялась. Часть копий проверяется автоматически каждые 10 минут.</p>';
+    return `<p class="hint">Последняя проверка ${ago(sc.Finished)}: ${count(sc.Total, 'копия', 'копии', 'копий')}${sc.Full ? ' (все размещённые)' : ''}; ${sc.Found ? `<b class="badText">повреждённых ${sc.Found}, восстанавливаются с исправных копий</b>` : 'повреждений не найдено'}.</p>`;
+  return '<p class="hint">Проверка целостности не выполнялась.</p>';
 }
 
 // s3TargetDialog connects a bucket or edits one.
@@ -466,7 +487,7 @@ async function runUpload(u) {
         return;
       } catch (e) {
         if (u.state === 'cancel' || attempt >= 6) throw e;
-        u.note = 'связь прервалась, продолжаю с места остановки';
+        u.note = 'соединение прервано, выполняется возобновление';
         renderUploads();
         await new Promise((r) => setTimeout(r, Math.min(30000, 1000 * 2 ** attempt)));
       }
@@ -734,7 +755,7 @@ async function fileAction(act, folder, id, f) {
     const cur = data.Storage.Folders?.find((x) => x.Path === id)?.Replicas || '';
     return formModal(
       'Число копий: ' + baseName(id),
-      `<form class="grid"><label>Копий на разных компьютерах<input id="fsetCopies" type="number" min="0" max="${data.Storage?.MaxCopies || 10}" value="${cur}" placeholder="Как у родительской папки"></label><p class="hint">Применяется к файлам папки и вложенных папок, в том числе к уже загруженным: Main создаст недостающие копии или удалит лишние.</p><div class="actions"><button class="primary">Сохранить</button></div></form>`,
+      `<form class="grid"><label>Копий на разных компьютерах<input id="fsetCopies" type="number" min="0" max="${data.Storage?.MaxCopies || 10}" value="${cur}" placeholder="Как у родительской папки"></label><p class="hint">Применяется к файлам папки и вложенных папок, в том числе загруженным ранее. Main создаёт недостающие копии и удаляет избыточные.</p><div class="actions"><button class="primary">Сохранить</button></div></form>`,
       async () => {
         await fsApi({ Action: 'folder-settings', Path: id, Replicas: +$('fsetCopies').value || 0 });
         closeLayer($('modal'));
@@ -745,10 +766,10 @@ async function fileAction(act, folder, id, f) {
   if (act === 'share')
     return formModal(
       'Публичная ссылка',
-      `<form class="grid"><div class="cols"><label>Срок действия, дней<input id="shDays" type="number" min="0" max="365" value="7"></label><label>Пароль<input id="shPass" type="text" placeholder="Без пароля" autocomplete="off"></label></div><p class="hint">По ссылке ${folder ? 'папку можно просмотреть и скачать целиком или по файлам' : 'файл можно скачать'} без входа в панель. Срок 0 означает бессрочную ссылку.</p><div class="actions"><button class="primary">Создать ссылку</button></div></form>`,
+      `<form class="grid"><div class="cols"><label>Срок действия, дней<input id="shDays" type="number" min="0" max="365" value="7"></label><label>Пароль<input id="shPass" type="text" placeholder="Без пароля" autocomplete="off"></label></div><p class="hint">По ссылке ${folder ? 'папка доступна для просмотра и загрузки целиком или по файлам' : 'файл можно скачать'} без входа в панель. Срок 0 означает бессрочную ссылку.</p><div class="actions"><button class="primary">Создать ссылку</button></div></form>`,
       async () => {
         const r = await api('storage/share-create', { IDs: ids, Folder: folder ? id : '', Replicas: +$('shDays').value || 0, Name: $('shPass').value });
-        modal('Ссылка создана', `<p class="hint">Сохраните ссылку: она показывается один раз.</p><pre id="shLink" class="secret">${esc(location.origin + r.URL)}</pre><div class="actions"><button class="primary" data-copy="shLink">${icon('copy', 16)}Скопировать</button></div>`);
+        modal('Ссылка создана', `<p class="hint">Ссылка отображается однократно.</p><pre id="shLink" class="secret">${esc(location.origin + r.URL)}</pre><div class="actions"><button class="primary" data-copy="shLink">${icon('copy', 16)}Скопировать</button></div>`);
       },
     );
   if (act === 'grant') {
@@ -922,7 +943,7 @@ const fsClick = {
     if (act === 'copies')
       return formModal(
         'Число копий',
-        `<form class="grid"><label>Копий на разных компьютерах<input id="bulkCopies" type="number" min="1" max="${data.Storage?.MaxCopies || 10}" value="2" required></label><p class="hint">Для выбранных папок значение станет настройкой папки и применится к вложенным файлам.</p><div class="actions"><button class="primary">Применить</button></div></form>`,
+        `<form class="grid"><label>Копий на разных компьютерах<input id="bulkCopies" type="number" min="1" max="${data.Storage?.MaxCopies || 10}" value="2" required></label><p class="hint">Для выбранных папок значение сохраняется как настройка папки и применится к вложенным файлам.</p><div class="actions"><button class="primary">Применить</button></div></form>`,
         async () => {
           const n = +$('bulkCopies').value;
           for (const id of ids) await api('storage/update', { IDs: [id], Replicas: n });
@@ -947,7 +968,7 @@ const fsClick = {
     toast('Корзина очищена');
   },
   fmkdir: () =>
-    formModal('Новая папка', `<form class="grid"><label>Имя папки<input id="mkName" required maxlength="200" placeholder="Например: logs/2026"></label><p class="hint">Вложенные папки можно указать через «/».</p><div class="actions"><button class="primary">Создать</button></div></form>`, async () => {
+    formModal('Новая папка', `<form class="grid"><label>Имя папки<input id="mkName" required maxlength="200" placeholder="Например: logs/2026"></label><p class="hint">Вложенные папки разделяются знаком «/».</p><div class="actions"><button class="primary">Создать</button></div></form>`, async () => {
       await fsApi({ Action: 'mkdir', Path: joinPath(fsState.cwd, $('mkName').value.trim()) });
       closeLayer($('modal'));
     }),
@@ -956,7 +977,7 @@ const fsClick = {
   fimport: () =>
     formModal(
       'Загрузка по ссылке',
-      `<form class="grid"><label>Адрес файла<input id="impURL" type="url" required placeholder="https://example.com/data/access.log"></label><label>Имя в хранилище<input id="impName" placeholder="Как в адресе, в текущей папке"></label><p class="hint">Файл скачивает устройство хранения, а не браузер и не Main: данные сразу ложатся на устройство, затем копируются на другие компьютеры. Ход загрузки виден на вкладке «Задачи».</p><div class="actions"><button class="primary">Загрузить</button></div></form>`,
+      `<form class="grid"><label>Адрес файла<input id="impURL" type="url" required placeholder="https://example.com/data/access.log"></label><label>Имя в хранилище<input id="impName" placeholder="Как в адресе, в текущей папке"></label><p class="hint">Файл загружается устройством хранения. Состояние отображается в разделе «Задачи».</p><div class="actions"><button class="primary">Загрузить</button></div></form>`,
       async () => {
         const name = $('impName').value.trim();
         await api('storage/import', { Name: $('impURL').value.trim(), Path: name ? joinPath(fsState.cwd, name) : '', To: fsState.cwd, Replicas: +uploadOpts().copies || 0 });
@@ -967,7 +988,7 @@ const fsClick = {
   fusage: () => loadUsage(true),
   async fverdel(d) {
     const all = !d.fverdel;
-    if (!(await ask(all ? 'Удалить все прежние версии?' : 'Удалить версию?', all ? 'Сами файлы останутся. Вернуть прежнее содержимое будет нельзя.' : 'Вернуть её будет нельзя.', 'Удалить'))) return;
+    if (!(await ask(all ? 'Удалить все прежние версии?' : 'Удалить версию?', all ? 'Сами файлы останутся. Операция необратима.' : 'Операция необратима.', 'Удалить'))) return;
     await fsApi(all ? { Action: 'version-delete', Name: 'all' } : { Action: 'version-delete', IDs: [d.fverdel] });
     toast('Удалено');
     loadUsage(true);
@@ -978,16 +999,16 @@ const fsClick = {
     loadUsage(true);
   },
   async funknown(d) {
-    if (!(await ask('Удалить лишние данные с ' + d.funknown + '?', 'Сотрутся только части, которых нет в списках Main. Отменить нельзя.', 'Удалить'))) return;
+    if (!(await ask('Удалить лишние данные с ' + d.funknown + '?', 'Удаляются только неучтённые части. Операция необратима.', 'Удалить'))) return;
     const r = await api('storage/unknown-delete', { Name: d.funknown });
-    toast(r.Deleted ? `Освобождено ${size(r.Size)}` : 'Эти данные появились недавно; повторите через 10 минут');
+    toast(r.Deleted ? `Освобождено ${size(r.Size)}` : 'Данные появились недавно. Повторите операцию через 10 минут');
     loadUsage(true);
   },
   fdrivekey: async () => {
     const k = await api('storage/s3-key-create', { Name: 'Сетевой диск' });
     modal(
       'Имя и пароль для диска',
-      `<p class="hint">Сохраните пароль: он показывается один раз. Отключить доступ можно, удалив ключ в этом же разделе.</p>${[['Имя пользователя', 'dkUser', k.ID], ['Пароль', 'dkPass', k.Secret]].map(([t, id, v]) => `<h4>${t}</h4><div class="keyline"><pre id="${id}" class="secret">${esc(v)}</pre><button type="button" class="ghost icon" data-copy="${id}" aria-label="Скопировать" title="Скопировать">${icon('copy', 16)}</button></div>`).join('')}<div class="actions"><button type="button" class="primary" data-close-modal>Готово</button></div>`,
+      `<p class="hint">Пароль отображается однократно. Для отзыва доступа удалите ключ в этом разделе.</p>${[['Имя пользователя', 'dkUser', k.ID], ['Пароль', 'dkPass', k.Secret]].map(([t, id, v]) => `<h4>${t}</h4><div class="keyline"><pre id="${id}" class="secret">${esc(v)}</pre><button type="button" class="ghost icon" data-copy="${id}" aria-label="Скопировать" title="Скопировать">${icon('copy', 16)}</button></div>`).join('')}<div class="actions"><button type="button" class="primary" data-close-modal>Готово</button></div>`,
     );
   },
   fsharedel: async (d) => (await api('storage/share-delete', { Name: d.fsharedel }), toast('Ссылка отключена')),
@@ -998,7 +1019,7 @@ const fsClick = {
       const cfg = `[orbita]\ntype = s3\nprovider = Other\naccess_key_id = ${k.ID}\nsecret_access_key = ${k.Secret}\nendpoint = ${location.origin}\nforce_path_style = true`;
       modal(
         'Ключ создан',
-        `<p class="hint">Сохраните секрет: он показывается один раз.</p><div class="byWorker"><div><b>Access Key ID</b><span><code>${esc(k.ID)}</code></span></div><div><b>Secret Access Key</b><span><code>${esc(k.Secret)}</code></span></div></div>
+        `<p class="hint">Секрет отображается однократно.</p><div class="byWorker"><div><b>Access Key ID</b><span><code>${esc(k.ID)}</code></span></div><div><b>Secret Access Key</b><span><code>${esc(k.Secret)}</code></span></div></div>
 <h3>rclone</h3><pre id="s3Rclone" class="secret">${esc(cfg)}</pre><div class="actions"><button data-copy="s3Rclone">${icon('copy', 16)}Скопировать</button></div>
 <h3>aws</h3><pre id="s3Aws" class="secret">${esc(`AWS_ACCESS_KEY_ID=${k.ID} AWS_SECRET_ACCESS_KEY=${k.Secret} aws --endpoint-url ${location.origin} s3 ls`)}</pre><div class="actions"><button data-copy="s3Aws">${icon('copy', 16)}Скопировать</button></div>`,
       );
@@ -1009,7 +1030,7 @@ const fsClick = {
     toast('Ключ удалён');
   },
   fscrub: async () => (await api('storage/scrub', {}), toast('Проверка целостности запущена, ход виден в этом разделе')),
-  fdevset: (d) => agentSettings(d.fdevset),
+  fdevset: (d) => storeDialog(d.fdevset),
   fout: (d) => outDialog(d.fout, d.bucket),
   async fmaintoff(d) {
     await api('storage/maintenance', { Name: d.fmaintoff, Action: 'off' });
@@ -1027,7 +1048,7 @@ const fsClick = {
     toast('Хранилище удалено');
   },
   async fdrain(d) {
-    if (d.on === '1' && !(await ask('Очистить ' + d.fdrain + ' навсегда?', 'Данные перенесутся на другие компьютеры и сотрутся здесь. Единственные копии не удаляются, пока их некуда перенести.', 'Очистить'))) return;
+    if (d.on === '1' && !(await ask('Очистить ' + d.fdrain + ' навсегда?', 'Данные переносятся на другие компьютеры и удаляются с этого устройства. Единственные копии сохраняются до появления места для переноса.', 'Очистить'))) return;
     await api('storage/drain', { Name: d.fdrain, Replicas: +d.on });
     toast(d.on === '1' ? 'Данные переносятся, устройство очищается' : 'Устройство снова хранит данные');
   },
@@ -1108,7 +1129,7 @@ function dropOverlay(folder) {
     document.body.append(o);
   }
   const text = canUpload()
-    ? `<b>Отпустите, чтобы загрузить</b><span>в папку «${esc(folder || (fsState.section === 'shared' ? 'Доступные мне' : 'Мои файлы'))}»</span>`
+    ? `<b>Отпустите для загрузки</b><span>в папку «${esc(folder || (fsState.section === 'shared' ? 'Доступные мне' : 'Мои файлы'))}»</span>`
     : '<b>Загрузка доступна в разделе «Мои файлы»</b>';
   if (o.dataset.text !== text) {
     o.innerHTML = `<div>${icon('upload', 32)}${text}</div>`;

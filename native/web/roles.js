@@ -15,25 +15,25 @@ const permGroups = [
     ['devices.configure', 'Настройка устройств', 'Ресурсы, возможности, группы, метки и доступ для пользователей.'],
   ]],
   ['Задачи и проекты', [
-    ['tasks.view', 'Просмотр всех задач', 'Задачи других людей с параметрами и результатами.'],
+    ['tasks.view', 'Просмотр всех задач', 'Задачи других пользователей с параметрами и результатами.'],
     ['tasks.manage', 'Управление всеми задачами', 'Отмена, приоритет, повтор, удаление и расписания.'],
     ['hosting.view', 'Просмотр всех проектов', 'Состояние, статистика и журналы; значения переменных скрыты.'],
     ['hosting.manage', 'Управление всеми проектами', 'Публикация, настройки, домены, остановка и удаление.'],
   ]],
   ['Хранилище', [
     ['storage.manage', 'Управление хранением', 'Вывод устройств, бакеты S3, проверка целостности.'],
-    ['storage.files', 'Все файлы кластера', 'Чтение, изменение и удаление файлов всех людей.', true],
+    ['storage.files', 'Все файлы кластера', 'Чтение, изменение и удаление файлов всех пользователей.', true],
   ]],
   ['Пользователи', [
     ['users.view', 'Просмотр пользователей', 'Список, роли, лимиты и приглашения.'],
     ['users.invite', 'Приглашения', 'Создание и отзыв приглашений с любыми лимитами.'],
-    ['users.manage', 'Управление пользователями', 'Лимиты, приостановка и удаление тех, кто ниже по роли.'],
-    ['roles.manage', 'Управление ролями', 'Создание и выдача ролей ниже своей и только со своими правами.', true],
+    ['users.manage', 'Управление пользователями', 'Лимиты, приостановка и удаление пользователей с ролью ниже собственной.'],
+    ['roles.manage', 'Управление ролями', 'Создание и назначение ролей ниже собственной в пределах собственных прав.', true],
   ]],
   ['Кластер', [
     ['audit.view', 'Журнал', 'Кто, что и когда делал.'],
     ['settings.manage', 'Настройки кластера', 'Адреса, уведомления, хранение, обновления.'],
-    ['cluster.backup', 'Резервная копия', 'Содержит ключ шифрования: по ней можно прочитать все данные.', true],
+    ['cluster.backup', 'Резервная копия', 'Содержит ключ шифрования и предоставляет доступ ко всем данным.', true],
   ]],
   ['Полный доступ', [
     ['administrator', 'Администратор', 'Все права сразу. Недоступны только безопасность входа владельца и роли не ниже своей.', true],
@@ -46,11 +46,11 @@ const permIncludes = {
   'tasks.manage': 'tasks.view', 'hosting.manage': 'hosting.view', 'users.invite': 'users.view', 'users.manage': 'users.view', 'roles.manage': 'users.view',
 };
 const roleTemplates = [
-  ['Администратор', 0, ['administrator'], 'Второй человек с полным доступом'],
-  ['Оператор устройств', 222, ['devices.connect', 'devices.revoke', 'devices.pause', 'devices.configure', 'storage.manage'], 'Подключает и обслуживает компьютеры'],
-  ['Менеджер пользователей', 300, ['users.invite', 'users.manage', 'audit.view'], 'Приглашает людей и следит за лимитами'],
-  ['Инженер проектов', 182, ['hosting.manage', 'tasks.manage'], 'Следит за сайтами и задачами'],
-  ['Наблюдатель', 140, ['devices.view', 'tasks.view', 'hosting.view', 'users.view', 'audit.view'], 'Всё видит, ничего не меняет'],
+  ['Администратор', 0, ['administrator'], 'Полный доступ к кластеру'],
+  ['Оператор устройств', 222, ['devices.connect', 'devices.revoke', 'devices.pause', 'devices.configure', 'storage.manage'], 'Подключение и обслуживание устройств'],
+  ['Менеджер пользователей', 300, ['users.invite', 'users.manage', 'audit.view'], 'Приглашение пользователей и управление лимитами'],
+  ['Инженер проектов', 182, ['hosting.manage', 'tasks.manage'], 'Управление проектами и задачами'],
+  ['Наблюдатель', 140, ['devices.view', 'tasks.view', 'hosting.view', 'users.view', 'audit.view'], 'Просмотр без права изменения'],
 ];
 const roleHues = [0, 28, 48, 140, 182, 222, 268, 300, 330];
 
@@ -68,12 +68,13 @@ const roleChips = (ids) => allRoles().filter((r) => (ids || []).includes(r.ID)).
 /* Hiding what a role does not open */
 const guarded = {
   'devices.pause': '[data-do=pause],[data-do=resume],[data-gop=pause],[data-gop=resume]',
-  'devices.configure': '[data-agent-settings],[data-gop=settings],[data-fdevset],.check:has([data-gshare]),.check:has([data-share])',
+  'devices.configure': '[data-agent-settings],[data-gop=settings],[data-fdevset],[data-exchange],.check:has([data-gshare]),.check:has([data-share]),.check:has([data-hostset])',
   'devices.connect': '[data-pair],#add',
   'devices.revoke': '[data-do=revoke],[data-do=join-revoke]',
   'storage.manage': '[data-gop=store],[data-gop=return]',
   'users.invite': '[data-invite],[data-invite-revoke]',
   'roles.manage': '[data-role-new]',
+  'settings.manage': '[data-net=check],[data-net=gateway],[data-net=gateway-steps],[data-net=gw-revoke],[data-net=standby],[data-net=settings]',
   'cluster.backup': '.setRow:has([data-cs-backup])',
 };
 let guardKey = '';
@@ -121,7 +122,7 @@ function rolesTab() {
       const users = people(r.ID);
       const what = r.Perms?.includes('administrator') ? 'Полный доступ' : (r.Perms || []).map((p) => permNames[p] || p).join(', ') || 'Без прав: только метка';
       return `<div class="roleRow">
-<span class="rank" title="Старшинство: 1 — самая высокая роль">${i + 1}</span>
+<span class="rank" title="Старшинство: 1 — высшая роль">${i + 1}</span>
 <div class="who"><div>${roleChip(r)}</div><small>${esc(what)}</small></div>
 <span class="muted people" title="${esc(users.map((t) => t.Name).join(', '))}">${count(users.length, 'человек', 'человека', 'человек')}</span>
 <div class="ops">${
@@ -134,11 +135,11 @@ function rolesTab() {
   const staff = (hs().Tenants || []).filter((t) => (t.Roles || []).length);
   const bare = staff.filter((t) => !t.TwoFactor);
   const rule = me().Owner
-    ? `<div class="block codeRule">${setRow('Вход с кодом для ролей', `Права ролей действуют только у тех, кто включил вход с кодом из приложения.${bare.length ? ` Сейчас без кода: ${esc(bare.map((t) => t.Name).join(', '))}${me().StaffTwoFactor ? '; их роли сейчас не действуют' : ''}.` : staff.length ? ' Код включён у всех, у кого есть роль.' : ''}`, toggle('staffCode', me().StaffTwoFactor, 'Вход с кодом для ролей'), 'staffCode')}</div>`
+    ? `<div class="block codeRule">${setRow('Вход с кодом для ролей', `Права ролей действуют только при включённом входе с кодом из приложения.${bare.length ? ` Сейчас без кода: ${esc(bare.map((t) => t.Name).join(', '))}${me().StaffTwoFactor ? '; их роли не действуют' : ''}.` : staff.length ? ' Код включён у всех, у кого есть роль.' : ''}`, toggle('staffCode', me().StaffTwoFactor, 'Вход с кодом для ролей'), 'staffCode')}</div>`
     : '';
   return `${rule}<div class="block"><div class="head"><h2>Роли</h2><button class="primary" data-role-new>${icon('plus', 16)}Создать роль</button></div>
-<p class="legend">Роль — это набор прав, её можно выдать нескольким людям, а человеку — несколько ролей: права складываются. Чем роль выше в списке, тем она старше: управлять можно только ролями и людьми ниже себя. Владелец ключа администратора старше всех.</p>
-${roles.length ? `<div class="roleList">${rows}</div>` : `<div class="roleEmpty"><b>Ролей пока нет</b><span>Без роли человек видит только свои проекты, задачи и файлы.</span></div>`}
+<p class="legend">Роль представляет собой набор прав; права нескольких ролей суммируются. Порядок в списке определяет старшинство: управление доступно только в отношении нижестоящих ролей и пользователей. Владелец ключа администратора обладает высшим старшинством.</p>
+${roles.length ? `<div class="roleList">${rows}</div>` : `<div class="roleEmpty"><b>Роли не созданы</b><span>Без роли пользователю доступны только собственные проекты, задачи и файлы.</span></div>`}
 ${
   may('roles.manage')
     ? `<h3>Готовые наборы</h3><div class="roleTemplates">${roleTemplates
@@ -153,7 +154,7 @@ function roleDialog(r, readonly = false) {
   const has = new Set(r.Perms || []);
   const row = ([k, t, d, danger]) => {
     const allowed = !readonly && may(k);
-    return `<label class="permRow${danger ? ' danger' : ''}" ${allowed || readonly ? '' : 'title="У вас нет этого права, поэтому изменить его нельзя"'}><span><b>${t}${danger ? '<em>осторожно</em>' : ''}</b><small>${d}</small></span><span class="switch"><input type="checkbox" name="perm" value="${k}" ${has.has(k) ? 'checked' : ''} ${allowed ? '' : 'disabled'}><span aria-hidden="true"></span></span></label>`;
+    return `<label class="permRow${danger ? ' danger' : ''}" ${allowed || readonly ? '' : 'title="Право отсутствует у текущей учётной записи и недоступно для изменения"'}><span><b>${t}${danger ? '<em>осторожно</em>' : ''}</b><small>${d}</small></span><span class="switch"><input type="checkbox" name="perm" value="${k}" ${has.has(k) ? 'checked' : ''} ${allowed ? '' : 'disabled'}><span aria-hidden="true"></span></span></label>`;
   };
   const html = `<form class="roleForm">
 ${
@@ -169,7 +170,7 @@ ${readonly ? '' : `<div class="devActions"><span class="muted" id="permCount"></
     const Perms = [...f.querySelectorAll('input[name=perm]:checked')].map((x) => x.value);
     await hostApi('admin', { Action: 'role-save', Role: { ID: r.ID || '', Name: $('rName').value.trim(), Hue: +(f.querySelector('input[name=hue]:checked')?.value || 0), Perms } });
     closeLayer($('modal'));
-    toast(r.ID ? 'Роль сохранена, права уже действуют' : 'Роль создана. Выдайте её на вкладке «Люди»');
+    toast(r.ID ? 'Роль сохранена, права вступили в силу' : 'Роль создана. Назначьте её на вкладке «Учётные записи»');
   });
   const f = $('modal').querySelector('form');
   const sync = () => {
@@ -193,7 +194,7 @@ const rolePicker = (selected = []) =>
     .map((r, i) => {
       const on = selected.includes(r.ID);
       const free = belowMe(i) && (on || holdsAll(r.Perms));
-      return `<label class="rolePick" ${free ? '' : 'title="Роль не ниже вашей или даёт права, которых у вас нет"'}><input type="checkbox" name="giveRole" value="${r.ID}" ${on ? 'checked' : ''} ${free ? '' : 'disabled'}>${roleChip(r)}<small>${r.Perms?.includes('administrator') ? 'полный доступ' : count((r.Perms || []).length, 'право', 'права', 'прав')}</small></label>`;
+      return `<label class="rolePick" ${free ? '' : 'title="Роль не ниже собственной или предоставляет права, отсутствующие у текущей учётной записи"'}><input type="checkbox" name="giveRole" value="${r.ID}" ${on ? 'checked' : ''} ${free ? '' : 'disabled'}>${roleChip(r)}<small>${r.Perms?.includes('administrator') ? 'полный доступ' : count((r.Perms || []).length, 'право', 'права', 'прав')}</small></label>`;
     })
     .join('');
 const pickedRoles = () => [...document.querySelectorAll('input[name=giveRole]:checked')].map((x) => x.value);
@@ -205,7 +206,7 @@ function userRoles(id) {
     go('users/roles');
     return toast('Сначала создайте роль');
   }
-  formModal('Роли: ' + t.Name, `<form class="grid"><div class="rolePicks">${rolePicker(t.Roles)}</div><p class="hint">Права действуют сразу, входить заново не нужно.</p><div class="actions"><button class="primary">Сохранить</button></div></form>`, async () => {
+  formModal('Роли: ' + t.Name, `<form class="grid"><div class="rolePicks">${rolePicker(t.Roles)}</div><p class="hint">Права вступают в силу немедленно, повторный вход не требуется.</p><div class="actions"><button class="primary">Сохранить</button></div></form>`, async () => {
     const Roles = pickedRoles();
     const strong = allRoles().some((r) => Roles.includes(r.ID) && !(t.Roles || []).includes(r.ID) && r.Perms?.includes('administrator'));
     if (strong && !(await ask(`Дать «${t.Name}» полный доступ?`, 'Администратор управляет всем кластером, видит все файлы и задачи и может удалить данные.', 'Дать доступ'))) return;
@@ -220,7 +221,7 @@ function myRoles() {
   const m = me();
   const security = `<section class="setSection mySecurity"><header><h2>Безопасность входа</h2></header><div class="setRows">${securityRows(mySecurity())}</div></section>`;
   if (!(m.Roles || []).length) return security;
-  const wait = m.NeedsCode ? `<div class="fit wait codeWait"><span><b>Права ролей пока не действуют.</b> Владелец кластера требует вход с кодом подтверждения.</span><button class="primary" data-tfa-on>${icon('key', 16)}Включить</button></div>` : '';
+  const wait = m.NeedsCode ? `<div class="fit wait codeWait"><span><b>Права ролей не действуют.</b> Владелец кластера требует вход с кодом подтверждения.</span><button class="primary" data-tfa-on>${icon('key', 16)}Включить</button></div>` : '';
   const perms = (m.Perms || []).map((p) => `<span class="chipTag">${permNames[p] || p}</span>`).join('');
   return `${wait}<div class="block"><div class="head"><h2>Мои роли</h2>${may('cluster.backup') && !may('settings.manage') ? `<button data-cs-backup>${icon('download', 16)}Резервная копия</button>` : ''}</div><div class="chipsRow">${roleChips(m.Roles)}</div>${perms ? `<h3>Права</h3><div class="chipsRow">${perms}</div>` : ''}</div>${security}`;
 }
@@ -231,7 +232,7 @@ document.addEventListener('change', async (e) => {
     on = c.checked;
   const bare = (hs().Tenants || []).filter((t) => (t.Roles || []).length && !t.TwoFactor);
   try {
-    if (on && bare.length && !(await ask('Требовать вход с кодом?', `Роли перестанут действовать, пока код не включат: ${bare.map((t) => t.Name).join(', ')}. Доступ к своим проектам, задачам и файлам у них сохранится.`, 'Требовать'))) return void (c.checked = false);
+    if (on && bare.length && !(await ask('Требовать вход с кодом?', `Роли не будут действовать до включения входа с кодом: ${bare.map((t) => t.Name).join(', ')}. Доступ к собственным проектам, задачам и файлам сохраняется.`, 'Требовать'))) return void (c.checked = false);
     await hostApi('admin', { Action: 'require-staff-2fa', Shared: on });
     toast(on ? 'Роли действуют только со входом с кодом' : 'Вход с кодом для ролей необязателен');
   } catch (err) {
@@ -256,7 +257,7 @@ document.addEventListener('click', async (e) => {
     if (d.roleMove) return await hostApi('admin', { Action: 'role-move', ID: d.roleMove, Index: +d.to });
     if (d.roleDelete) {
       const r = find(d.roleDelete);
-      if (!(await ask(`Удалить роль «${r.Name}»?`, 'Люди с этой ролью потеряют её права; их учётные записи и данные сохранятся.', 'Удалить'))) return;
+      if (!(await ask(`Удалить роль «${r.Name}»?`, 'Пользователи с этой ролью утратят её права; учётные записи и данные сохранятся.', 'Удалить'))) return;
       await hostApi('admin', { Action: 'role-delete', ID: r.ID });
       toast('Роль удалена');
     }

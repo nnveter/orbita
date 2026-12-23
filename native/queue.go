@@ -20,11 +20,11 @@ import (
 	"time"
 )
 
-const version = "1.7"
+const version = "1.8"
 
 // agentLevel grows with what agents can do (storage, encryption per chunk,
 // disk encryption reports…); the panel asks to update agents below it.
-const agentLevel = 11
+const agentLevel = 12
 const leaseTTL = 30 * time.Second
 
 // Main fails a leased task once its own timeout plus this grace has elapsed,
@@ -202,10 +202,11 @@ type Result struct {
 	DurationMS    int64
 }
 type Job struct {
-	InputBytes int64  `json:",omitempty"`
-	Plan       *Plan  `json:",omitempty"`
-	Parent     string `json:",omitempty"`
-	Index      int    `json:",omitempty"`
+	MeshSite   *meshSite `json:",omitempty"`
+	InputBytes int64     `json:",omitempty"`
+	Plan       *Plan     `json:",omitempty"`
+	Parent     string    `json:",omitempty"`
+	Index      int       `json:",omitempty"`
 	Task
 	ID, Worker, State string
 	Created, Finished int64
@@ -233,7 +234,18 @@ func (j Job) root() string {
 }
 
 type Node struct {
-	InputStream bool
+	MeshHost      bool     `json:",omitempty"`
+	MeshAuto      bool     `json:",omitempty"` // may lead groups over the exchange port
+	MeshBytes     uint64   `json:",omitempty"`
+	PeerPort      int      `json:",omitempty"`
+	PeerAddrs     []string `json:",omitempty"`
+	PeerPin       string   `json:",omitempty"`
+	PeerReceived  uint64   `json:",omitempty"`
+	RelayReceived uint64   `json:",omitempty"`
+	PeerForwarded uint64   `json:",omitempty"`
+	Peer          bool     `json:",omitempty"`
+	PeerRelay     bool     `json:",omitempty"`
+	InputStream   bool
 	// Storage: the agent keeps chunks of files; ReadsBlobs: its tasks can
 	// read chunks as input.
 	Storage bool `json:",omitempty"`
@@ -277,6 +289,10 @@ type Node struct {
 	// Arch of the agent: amd64 or arm64; empty before 1.6.
 	Arch      string `json:",omitempty"`
 	ConfigRev int    `json:",omitempty"`
+	// CanGateway: the device may serve visitors; Edge is how that goes.
+	CanGateway bool           `json:",omitempty"`
+	Edge       *gatewayStatus `json:",omitempty"`
+	Container  bool           `json:",omitempty"`
 	// Builders lists container builders available with -allow-docker.
 	Builders []string `json:",omitempty"`
 }
@@ -297,6 +313,7 @@ type presence struct {
 	Node
 	Seen time.Time
 	Key  string
+	IP   string // where Main sees the device
 }
 type database struct {
 	Jobs   []Job
@@ -304,6 +321,8 @@ type database struct {
 	Paused map[string]bool
 	// JoinTokens each connect any number of devices (jointoken.go).
 	JoinTokens []JoinToken `json:",omitempty"`
+	// GatewayKeys let gateways in (control.go).
+	GatewayKeys []GatewayKey `json:",omitempty"`
 	// Hosting: services, invited users and devices open to their services.
 	Services []Service `json:",omitempty"`
 	Tenants  []Tenant  `json:",omitempty"`
@@ -347,6 +366,7 @@ type database struct {
 	newFile    *StoredFile
 }
 type counters struct {
+	DirectBytes, RelayBytes                                                 uint64
 	Polls, Results, Failed, Retried, Timeouts, Submitted, Saves, Speculated uint64
 	SaveSeconds                                                             float64
 	SavedBytes                                                              int
@@ -360,13 +380,33 @@ type loadPoint struct {
 	Running, Pending int
 	// Disk offered to the cluster and taken by tasks, copies and stored data.
 	DiskMiB, UsedDiskMiB int `json:",omitempty"`
+	GPUMiB, UsedGPUMiB   int `json:",omitempty"`
 }
 
 const historySize = 240 // 20 minutes at one sample per 5 seconds
 
 type queue struct {
-	jobs    jobIndex
-	history []loadPoint
+	edgeOnly     bool
+	hits         []siteHit // with edgeOnly: requests to report to Main
+	gatewayKey   string
+	gateways     map[string]*gatewayInfo
+	edgeChecks   map[string]gatewayCheck
+	certLeases   map[string]certificateLease
+	gateSecret   []byte // with edgeOnly: signs the password cookies of projects
+	peerLinks    map[string]peerLink
+	netWatch     netWatch
+	flow         []flowHour
+	mainBytes    atomic.Uint64
+	members      []member // controllers, with -ha
+	tookFrom     string   // the controller this one replaced
+	meshPeers    map[string]string
+	meshLost     map[string]time.Time // running groups without their coordinator, since
+	claims       map[string]claim
+	unconfirmed  map[string]bool // claims of the previous controller, until their agents report
+	recoverUntil time.Time
+	peers        map[string]string // administrator-defined listener addresses, immutable
+	jobs         jobIndex
+	history      []loadPoint
 	sync.Mutex
 	file string
 	database
@@ -693,7 +733,7 @@ func (q *queue) settleOne(db *database, i int, r Result, worker string, now time
 func (q *queue) eligible(j Job, n Node) bool {
 	return !q.Paused[n.Name] && (j.Stream == nil || n.InputStream) && (j.Blob == "" || n.ReadsBlobs) && (j.Target == "" || j.Target == n.Name) &&
 		(j.Kind != "image" || n.Code && slices.Contains(n.Builders, "image")) && (j.Kind != "fetch" || n.Storage && !q.Agents[n.Name].Drain) && (j.InputFrom == "" || n.ReadsBlobs) && q.hasLabels(j, n) &&
-		j.Resources.fits(n.Resources) && (n.Level >= attachLevel || len(j.Attach) == 0 && len(j.Packages) == 0 && !j.PerFile && j.Timeout <= 86400) && j.DiskMiB <= n.DiskMiB && (!j.GPU || n.GPU != "" && j.GPUMiB <= n.GPUMiB) && (j.Kind != "local" || slices.Contains(n.Profiles, j.Profile)) && (j.Kind != "program" && j.Kind != "build" || n.Code) &&
+		j.Resources.fits(n.Resources) && (n.Level >= attachLevel || len(j.Attach) == 0 && len(j.Packages) == 0 && !j.PerFile && j.Timeout <= 86400) && j.DiskMiB <= n.DiskMiB && q.videoFits(j, n) && (j.Kind != "local" || slices.Contains(n.Profiles, j.Profile)) && (j.Kind != "program" && j.Kind != "build" || n.Code) &&
 		(j.OS == "" || j.OS == n.OS) && (!j.Shared || q.Shared[n.Name]) && q.cryptOK(j, n)
 }
 
@@ -716,7 +756,10 @@ func (q *queue) poll(p Poll, now time.Time, key string) ([]Job, error) {
 		}
 		defer q.notify()
 	}
-	q.nodes[p.Session] = presence{p.Node, now, key}
+	q.nodes[p.Session] = presence{p.Node, now, key, old.IP}
+	if known && p.PeerReceived >= old.PeerReceived && p.RelayReceived >= old.RelayReceived && p.MeshBytes >= old.MeshBytes {
+		q.addFlow(now, flowHour{Direct: p.PeerReceived - old.PeerReceived, Relay: p.RelayReceived - old.RelayReceived, Mesh: p.MeshBytes - old.MeshBytes})
+	}
 	if !known || old.Storage != p.Storage || !slices.Equal(old.HWIDs, p.HWIDs) {
 		if old.Storage && !p.Storage {
 			q.dropStoreLocked(p.Session)
@@ -735,7 +778,16 @@ func (q *queue) poll(p Poll, now time.Time, key string) ([]Job, error) {
 			if j.State != "pending" || j.Plan != nil || q.leases[id].Owner != "" || j.Target != "" && j.Target != p.Name || j.Kind == "local" && !slices.Contains(p.Profiles, j.Profile) || (j.Kind == "program" || j.Kind == "build") && !p.Code {
 				return
 			}
-			q.leases[id] = lease{Owner: p.Session, Until: now.Add(leaseTTL), Started: now}
+			start := now
+			if q.claims != nil {
+				c, ok := q.claims[id]
+				if !ok || c.session != p.Session || c.name != p.Name || c.key != key {
+					return
+				}
+				start = c.started
+				delete(q.unconfirmed, id)
+			}
+			q.leases[id] = lease{Owner: p.Session, Until: now.Add(leaseTTL), Started: start}
 		}
 		for _, id := range p.Active {
 			adopt(id)
@@ -803,7 +855,7 @@ func (q *queue) poll(p Poll, now time.Time, key string) ([]Job, error) {
 	// Disk: the offered budget minus what runs here, never more than is free now.
 	disk := p.DiskMiB - q.reservedDisk(p.Session)
 	measured := p.FreeDiskMiB
-	gpu := newGPURoom(p.Node)
+	gpu := newGPURoom(p.Node, q.videoMiB(p.Node))
 	assigned := []Job{}
 	take := func(j Job) {
 		l := q.leases[j.ID]
@@ -846,17 +898,17 @@ func (q *queue) poll(p Poll, now time.Time, key string) ([]Job, error) {
 				ok, seen := gang[j.Parent]
 				if !seen {
 					root, _ := q.find(j.Parent)
-					waiting, started := 0, false
+					waiting, started := 0, idx.begun[j.Parent]
 					for _, i := range idx.pending {
 						if x := &q.Jobs[i]; x.Parent == j.Parent && x.Spec == "" {
-							if q.leases[x.ID].Owner == "" {
+							if q.leases[x.ID].Owner == "" && !q.unconfirmed[x.ID] {
 								waiting++
 							} else {
 								started = true
 							}
 						}
 					}
-					ok = started || q.gangReady(root, waiting)
+					ok = started || q.gangReady(root, waiting) && q.meshReady(root, j.Task, now)
 					gang[j.Parent] = ok
 				}
 				if !ok {
@@ -889,7 +941,7 @@ func (q *queue) poll(p Poll, now time.Time, key string) ([]Job, error) {
 	if !q.Paused[p.Name] {
 		var candidates []int
 		for _, i := range idx.pending {
-			if j := q.Jobs[i]; j.Plan == nil && q.leases[j.ID].Owner == "" && q.eligible(j, p.Node) && q.depsState(j) == "done" {
+			if j := q.Jobs[i]; j.Plan == nil && q.leases[j.ID].Owner == "" && !q.heldForRecovery(j.ID, now) && q.eligible(j, p.Node) && q.depsState(j) == "done" {
 				candidates = append(candidates, i)
 			}
 		}
@@ -933,7 +985,8 @@ func (q *queue) poll(p Poll, now time.Time, key string) ([]Job, error) {
 			b := budgets[j.Owner]
 			return b != nil && j.CPU <= b.cpu && j.MiB <= b.mib && j.DiskMiB <= b.disk && b.hours > 0
 		}
-		for len(assigned) < maxAssigned {
+		slots := q.taskSlots(p.Name)
+		for len(assigned) < slots {
 			best := -1
 			for _, i := range candidates {
 				j := q.Jobs[i]
@@ -965,13 +1018,17 @@ func (q *queue) poll(p Poll, now time.Time, key string) ([]Job, error) {
 			take(j)
 		}
 		// Spare room may outrun a slow part of a nearly finished group.
-		if len(assigned) < maxAssigned && q.pendingGroups() {
+		if len(assigned) < slots && q.pendingGroups() {
 			if c, ok := q.straggler(p.Node, free, &gpu, now); ok {
 				take(c)
 			}
 		}
 	}
 	for i := range assigned {
+		if assigned[i].MeshToken != "" {
+			root, _ := q.find(assigned[i].Parent)
+			assigned[i].MeshSite = root.MeshSite
+		}
 		if !slices.Contains(p.Active, assigned[i].ID) {
 			assigned[i].Attach = q.allAttached(assigned[i])
 		}
@@ -985,6 +1042,9 @@ func (q *queue) poll(p Poll, now time.Time, key string) ([]Job, error) {
 				assigned[i].LastError = ""
 			}
 		}
+	}
+	if err := q.recordClaims(assigned, p, key); err != nil {
+		return nil, err
 	}
 	return assigned, nil
 }
@@ -1000,6 +1060,10 @@ func (q *queue) recordLoad(now time.Time) {
 		s.UsedMiB += p.UsedMiB
 		s.DiskMiB += p.DiskMiB
 		s.UsedDiskMiB += q.reservedDisk(session)
+		if p.GPU != "" {
+			s.GPUMiB += p.GPUMiB
+			s.UsedGPUMiB += p.GPUUsedMiB
+		}
 	}
 	for _, i := range q.index().pending {
 		j := &q.Jobs[i]
@@ -1041,6 +1105,13 @@ type nodeTask struct {
 	Service  bool `json:",omitempty"`
 }
 type nodeStatus struct {
+	MeshHost                     bool   `json:",omitempty"`
+	Peer                         bool   `json:",omitempty"`
+	PeerRelay                    bool   `json:",omitempty"`
+	PeerReceived                 uint64 `json:",omitempty"`
+	RelayReceived                uint64 `json:",omitempty"`
+	PeerForwarded                uint64 `json:",omitempty"`
+	PeerPort                     int    `json:",omitempty"`
 	Tasks                        []nodeTask
 	Name, OS, GPU, Version       string
 	Level                        int
@@ -1071,6 +1142,10 @@ type nodeStatus struct {
 	// Video memory: of the card, in use now, and reserved by tasks.
 	GPUFound                       string `json:",omitempty"`
 	GPUMiB, GPUUsedMiB, GPUHeldMiB int
+	// Limits set in the panel, 0 without one.
+	GPULimitMiB, StorageLimitMiB, MaxTasks int            `json:",omitempty"`
+	CanGateway, Container                  bool           `json:",omitempty"`
+	Edge                                   *gatewayStatus `json:",omitempty"`
 }
 type summary struct {
 	Progress
@@ -1087,6 +1162,14 @@ func (q *queue) status() any {
 			DiskMiB: p.DiskMiB, FreeDiskMiB: p.FreeDiskMiB, DiskHeld: q.reservedDisk(session),
 			Capacity: p.Capacity, CapacityDiskMiB: p.CapacityDiskMiB, ConfigRev: p.ConfigRev, CanCode: p.CanCode, CanHosting: p.CanHosting, GPUName: p.GPUName, Builders: p.Builders, Shared: q.Shared[p.Name], Machine: q.machineOf(p.Name), Labels: q.labelsOf(p.Node), DiskCrypt: p.DiskCrypt,
 			Arch: p.Arch, GPUFound: p.GPUFound, GPUMiB: p.GPUMiB, GPUUsedMiB: p.GPUUsedMiB}
+		set := q.Agents[p.Name]
+		n.CanGateway, n.Container, n.Edge = p.CanGateway, p.Container, p.Edge
+		n.GPULimitMiB, n.StorageLimitMiB, n.MaxTasks = set.GPUMiB, set.StorageMiB, set.MaxTasks
+		n.Peer = p.Peer && q.peerOn()
+		n.PeerPort = p.PeerPort
+		n.MeshHost = q.leadsMesh(p) != nil
+		n.PeerRelay = n.Peer && p.PeerRelay && len(q.peerAddrs(p)) > 0
+		n.PeerReceived, n.RelayReceived, n.PeerForwarded = p.PeerReceived, p.RelayReceived, p.PeerForwarded
 		nodes[session] = n
 		list = append(list, n)
 	}
@@ -1162,7 +1245,7 @@ func (q *queue) status() any {
 	sort.Strings(keys)
 	return map[string]any{"Nodes": list, "Jobs": jobs, "Keys": keys, "JoinTokens": q.joinTokens(), "Version": version, "AgentLevel": agentLevel, "AgentBuilds": q.agentBuilds(), "Now": time.Now().UnixMilli(), "Since": q.started.Unix(), "History": q.history, "Hosting": q.hostingView(nil),
 		"Agents": q.Agents, "MainDisk": mainDisk(q.file), "InDocker": inDocker, "Storage": q.storageView(nil), "Schedules": q.Schedules, "RequireDiskCrypt": q.RequireDiskCrypt,
-		"Settings": q.settingsView(), "Me": q.me(nil), "Roles": q.Roles}
+		"Settings": q.settingsView(), "Me": q.me(nil), "Roles": q.Roles, "Control": q.controlView(time.Now())}
 }
 
 // inDocker tells the panel whether Main itself runs in a container, which

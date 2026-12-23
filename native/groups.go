@@ -4,6 +4,7 @@ package main
 // change is saved once: either every device gets it or none.
 
 import (
+	"fmt"
 	"maps"
 	"slices"
 	"strings"
@@ -17,8 +18,8 @@ type groupRequest struct {
 	// Hours of maintenance, 0 without an end.
 	Hours int `json:",omitempty"`
 	// For configure; what is nil stays as each device has it.
-	Machine, Code, Hosting, GPU *string  `json:",omitempty"`
-	AddLabels, DropLabels       []string `json:",omitempty"`
+	Machine, Code, Hosting, GPU, Peer *string  `json:",omitempty"`
+	AddLabels, DropLabels             []string `json:",omitempty"`
 }
 
 // configure checks settings from the panel and puts them over the old ones.
@@ -26,7 +27,10 @@ func (old AgentSettings) configure(s AgentSettings, now time.Time) (AgentSetting
 	if s.CPU < 0 || s.CPU > 4096 || s.MiB != 0 && (s.MiB < 128 || s.MiB > 1<<30) || s.DiskMiB < 0 || s.DiskMiB > 1<<30 {
 		return old, bad("Допустимы значения CPU от 1, памяти от 128 МиБ и неотрицательный объём диска")
 	}
-	for _, v := range []string{s.Code, s.Hosting, s.GPU} {
+	if s.GPUMiB < 0 || s.GPUMiB > 1<<21 || s.StorageMiB < 0 || s.StorageMiB > 1<<30 || s.MaxTasks < 0 || s.MaxTasks > maxAssigned {
+		return old, bad(fmt.Sprintf("Лимиты видеопамяти и хранилища неотрицательны, число одновременных задач — от 1 до %d", maxAssigned))
+	}
+	for _, v := range []string{s.Code, s.Hosting, s.GPU, s.Peer} {
 		if v != "" && v != "on" && v != "off" {
 			return old, bad("Переключатели: on, off или пусто")
 		}
@@ -39,7 +43,8 @@ func (old AgentSettings) configure(s AgentSettings, now time.Time) (AgentSetting
 	}
 	next := old
 	next.Rev, next.Updated = old.Rev+1, now.Unix()
-	next.CPU, next.MiB, next.DiskMiB, next.Code, next.Hosting, next.GPU = s.CPU, s.MiB, s.DiskMiB, s.Code, s.Hosting, s.GPU
+	next.CPU, next.MiB, next.DiskMiB, next.Code, next.Hosting, next.GPU, next.Peer = s.CPU, s.MiB, s.DiskMiB, s.Code, s.Hosting, s.GPU, s.Peer
+	next.GPUMiB, next.StorageMiB, next.MaxTasks = s.GPUMiB, s.StorageMiB, s.MaxTasks
 	next.Machine, next.Labels = strings.TrimSpace(s.Machine), s.Labels
 	return next, nil
 }
@@ -89,7 +94,7 @@ func (q *queue) groupAction(g *groupRequest, now time.Time) (any, error) {
 			db.Agents[name] = a
 		case "configure":
 			s := a
-			for _, f := range []struct{ to, from *string }{{&s.Machine, g.Machine}, {&s.Code, g.Code}, {&s.Hosting, g.Hosting}, {&s.GPU, g.GPU}} {
+			for _, f := range []struct{ to, from *string }{{&s.Machine, g.Machine}, {&s.Code, g.Code}, {&s.Hosting, g.Hosting}, {&s.GPU, g.GPU}, {&s.Peer, g.Peer}} {
 				if f.from != nil {
 					*f.to = *f.from
 				}

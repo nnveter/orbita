@@ -4,20 +4,20 @@
    devices, and what comes out. */
 
 const scenarios = {
-  run: ['local', 'Запустить программу', 'Один запуск скрипта, проекта из архива или контейнера: посчитать, обучить модель, собрать отчёт.'],
-  files: ['storage', 'Обработать большие данные', 'Журнал или таблица любого размера делится по строкам на части, устройства считают их одновременно, результат собирается в один.'],
-  each: ['image', 'Обработать каждый файл', 'Картинки, видео, документы: на каждый файл папки свой запуск. Готовые файлы складываются в одну папку.'],
-  sweep: ['repeat', 'Перебрать варианты', 'Один и тот же код запускается много раз с разными параметрами: из списка, таблицы или по номерам.'],
-  search: ['search', 'Найти текст', 'Подсчитать строки или вхождения в файлах любого размера. Программировать не нужно.'],
-  check: ['pi', 'Проверить кластер', 'Расчёт числа π на всех устройствах: сразу видно, что кластер работает и делит нагрузку.'],
+  run: ['local', 'Запустить программу', 'Однократное выполнение скрипта, проекта или контейнера.'],
+  files: ['storage', 'Обработать большой файл', 'Параллельная обработка частей файла с объединением результатов.'],
+  each: ['image', 'Обработать каждый файл', 'Отдельный запуск для каждого файла папки.'],
+  sweep: ['repeat', 'Перебрать варианты', 'Многократный запуск программы с различными параметрами.'],
+  search: ['search', 'Найти текст', 'Подсчёт строк или вхождений без написания программы.'],
+  check: ['pi', 'Проверить кластер', 'Расчёт числа π на всех доступных устройствах.'],
 };
 // Ready tasks: a starting point that runs as it is or after a small change.
 const examples = [
-  ['Уменьшить картинки', 'Все изображения папки до 1280 пикселей', { scenario: 'each', packages: 'pillow', code: { 'py:each': "import os\nfrom PIL import Image\n\nname = input()  # имя файла этого запуска\nimg = Image.open(name)\nimg.thumbnail((1280, 1280))\n\nout = os.path.join(os.environ['CLUSTER_OUTPUT'], os.path.basename(name))\nimg.save(out)\nprint(name, img.size)\n" } }],
-  ['Сжать видео', 'ffmpeg в контейнере, по устройству на ролик', { scenario: 'each', prog: 'image', image: 'linuxserver/ffmpeg:latest', imageCmd: '-i /input/{input} -c:v libx264 -crf 28 /output/{input}', size: 'custom', cpu: 4, mem: 4096, timeout: 14400 }],
+  ['Уменьшить изображения', 'Масштабирование до 1280 пикселей', { scenario: 'each', packages: 'pillow', code: { 'py:each': "import os\nfrom PIL import Image\n\nname = input()  # имя файла этого запуска\nimg = Image.open(name)\nimg.thumbnail((1280, 1280))\n\nout = os.path.join(os.environ['CLUSTER_OUTPUT'], os.path.basename(name))\nimg.save(out)\nprint(name, img.size)\n" } }],
+  ['Сжать видео', 'ffmpeg в контейнере', { scenario: 'each', prog: 'image', image: 'linuxserver/ffmpeg:latest', imageCmd: '-i /input/{input} -c:v libx264 -crf 28 /output/{input}', size: 'custom', cpu: 4, mem: 4096, timeout: 14400 }],
   ['Отчёт по таблице', 'pandas читает CSV из хранилища', { scenario: 'run', packages: 'pandas', code: { 'py:run': "import glob\nimport pandas as pd\n\n# Приложите CSV в поле «Файлы рядом с программой».\nfor name in glob.glob('*.csv'):\n    print(name)\n    print(pd.read_csv(name).describe())\n" } }],
   ['Перебор параметров модели', 'Скорость обучения и размер пакета', { scenario: 'sweep', list: '0.1; 16\n0.1; 32\n0.01; 16\n0.01; 32', merge: 'lines', code: { 'py:sweep': "lr, batch = input().split(';')\nlr, batch = float(lr), int(batch)\n\n# Здесь обучение; печатайте параметры и оценку.\nprint(lr, batch, round(1 / (1 + lr * batch), 4), sep='\\t')\n" } }],
-  ['Метод Монте-Карло', '100 независимых испытаний, сумма', { scenario: 'sweep', values: 'range', from: 1, to: 100, merge: 'sum', code: { 'py:sweep': "import random\n\nrandom.seed(int(input()))  # номер испытания\nhits = sum(random.random() ** 2 + random.random() ** 2 < 1 for _ in range(200_000))\nprint(4 * hits / 200_000 / 100)  # сумма по 100 запускам даёт число π\n" } }],
+  ['Метод Монте-Карло', '100 независимых испытаний', { scenario: 'sweep', values: 'range', from: 1, to: 100, merge: 'sum', code: { 'py:sweep': "import random\n\nrandom.seed(int(input()))  # номер испытания\nhits = sum(random.random() ** 2 + random.random() ** 2 < 1 for _ in range(200_000))\nprint(4 * hits / 200_000 / 100)  # сумма по 100 запускам даёт число π\n" } }],
   ['Проверить видеокарту', 'Название, память, загрузка', { scenario: 'run', gpuMode: 'whole', code: { 'py:run': "import subprocess\n\nprint(subprocess.run(['nvidia-smi'], capture_output=True, text=True).stdout)\n" } }],
 ];
 const codeLangs = {
@@ -28,8 +28,8 @@ const codeLangs = {
 const programKinds = { code: 'Написать код', upload: 'Загрузить файл', image: 'Контейнер', local: 'Программа на устройстве' };
 const sizes = { light: ['Лёгкая', 1, 512], medium: ['Средняя', 2, 2048], heavy: ['Тяжёлая', 4, 8192] };
 const mergeCards = {
-  sum: ['Сложить числа', '3 + 5 + 4 → 12', 'Каждый запуск печатает одно число.'],
-  lines: ['Соединить текст', 'строки по порядку', 'Вывод запусков склеивается в исходном порядке.'],
+  sum: ['Сложить числа', '3 + 5 + 4 → 12', 'Каждый запуск выводит одно число.'],
+  lines: ['Соединить текст', 'строки по порядку', 'Вывод объединяется в исходном порядке.'],
   json: ['Собрать в список', '["…", "…"]', 'Список JSON: по элементу на запуск.'],
   separate: ['Оставить отдельными', 'своя задача на каждый', 'Результаты не объединяются.'],
 };
@@ -248,10 +248,12 @@ function placement() {
     if (data.RequireDiskCrypt && hasProgram() && n.DiskCrypt !== 'on') return no('диск не зашифрован');
     if (!labels.every((l) => (n.Labels || []).includes(l))) return no('нет метки');
     if (wantsGPU() && !n.GPU) return no('нет видеокарты');
-    if (wantsGPU() && vram > n.GPUMiB) return no(`видеопамяти всего ${mib(n.GPUMiB)}`);
+    if (wantsGPU() && !vram && !wholeCard(n)) return no('видеопамять ограничена');
+    if (wantsGPU() && vram > videoOf(n)) return no(`видеопамяти всего ${mib(videoOf(n))}`);
     if (n.Total.CPU < cpu || n.Total.MiB < mem) return no(`всего ${n.Total.CPU} CPU, ${mib(n.Total.MiB)}`);
-    const gpus = (free) => (!wantsGPU() ? Infinity : !free && (n.GPUHeldMiB || !n.GPUFree) && !vram ? 0 : vram ? Math.floor(((free ? n.GPUMiB : n.GPUMiB - n.GPUHeldMiB) || 0) / vram) : 1);
-    const fit = (r, free) => Math.max(0, Math.min(Math.floor(r.CPU / cpu), Math.floor(r.MiB / mem), gpus(free)));
+    const gpus = (free) => (!wantsGPU() ? Infinity : !free && (n.GPUHeldMiB || !n.GPUFree) && !vram ? 0 : vram ? Math.floor(((free ? videoOf(n) : videoOf(n) - n.GPUHeldMiB) || 0) / vram) : 1);
+    const tasks = (free) => (n.MaxTasks ? n.MaxTasks - (free ? 0 : n.Running) : Infinity);
+    const fit = (r, free) => Math.max(0, Math.min(tasks(free), Math.floor(r.CPU / cpu), Math.floor(r.MiB / mem), gpus(free)));
     return { n, slots: fit(n.Free, false), max: fit(n.Total, true) };
   });
 }
@@ -268,28 +270,28 @@ function problem() {
     if (d.prog === 'image' && !d.image.trim()) return ['Укажите образ контейнера', 'ntImage'];
     if (d.prog === 'local' && !d.profile) return ['Выберите программу на устройстве', 'ntProfile'];
   }
-  if (usesFiles() && !picked()) return [storageInputs().length ? 'Выберите файл или папку' : 'В хранилище пока нет файлов', 'ntPick'];
+  if (usesFiles() && !picked()) return [storageInputs().length ? 'Выберите файл или папку' : 'Хранилище не содержит файлов', 'ntPick'];
   if (d.scenario === 'search' && !d.pattern) return ['Введите искомый текст', 'ntPattern'];
   if (d.scenario === 'search' && d.searchIn === 'text' && !d.text) return ['Вставьте текст, в котором искать', 'ntText'];
   if (d.scenario === 'sweep') {
     const n = sweepValues().length;
     if (!n) return ['Добавьте значения для перебора', d.values === 'list' ? 'ntList' : 'ntTo'];
-    if (n > maxRuns) return [`Больше ${maxRuns} запусков за раз нельзя: увеличьте шаг или разделите задачу`, d.values === 'list' ? 'ntList' : 'ntStep'];
-    if (mergeOf() === 'separate' && n > 500) return ['Отдельными задачами можно поставить до 500 запусков', 'ntList'];
+    if (n > maxRuns) return [`Больше ${maxRuns} запусков одновременно не допускается: увеличьте шаг или разделите задачу`, d.values === 'list' ? 'ntList' : 'ntStep'];
+    if (mergeOf() === 'separate' && n > 500) return ['Отдельными задачами создаётся не более 500 запусков', 'ntList'];
   }
-  if (usesFiles() && runCount() > maxRuns) return [`В папке больше ${maxRuns} частей: выберите папку поменьше`, 'ntPick'];
+  if (usesFiles() && runCount() > maxRuns) return [`В папке больше ${maxRuns} частей. Требуется папка меньшего размера`, 'ntPick'];
   if (d.scenario === 'run' && d.input === 'prev' && !d.prev) return ['Выберите задачу, результат которой взять', 'ntPrev'];
-  if (wantsGPU() && draft.gpuMode === 'part' && !(+draft.vram > 0)) return ['Укажите, сколько нужно видеопамяти', 'ntVRAM'];
+  if (wantsGPU() && draft.gpuMode === 'part' && !(+draft.vram > 0)) return ['Укажите требуемый объём видеопамяти', 'ntVRAM'];
   return null;
 }
 // waiting tells why nothing can start right now although the form is right:
 // the task may still be queued and starts when a device fits.
 function waiting() {
-  if (!data.Nodes.length) return 'Устройства не подключены: задача подождёт первого.';
+  if (!data.Nodes.length) return 'Устройства не подключены. Задача останется в очереди.';
   const can = placement().filter((x) => x.max > 0);
-  if (!can.length) return 'Сейчас ни одно устройство не подходит, причины указаны выше. Задача подождёт подходящего.';
-  if (draft.mesh && canMesh() && can.reduce((s, x) => s + x.max, 0) < runCount()) return 'Запуски обмениваются данными и должны идти одновременно, а столько места нет ни на каких устройствах.';
-  if (!placement().some((x) => x.slots)) return 'Устройства заняты: задача подождёт в очереди.';
+  if (!can.length) return 'Подходящие устройства отсутствуют. Задача останется в очереди.';
+  if (draft.mesh && canMesh() && can.reduce((s, x) => s + x.max, 0) < runCount()) return 'Недостаточно ресурсов для одновременного выполнения запусков, обменивающихся данными.';
+  if (!placement().some((x) => x.slots)) return 'Устройства заняты. Задача останется в очереди.';
   return '';
 }
 const canMesh = () => ['sweep', 'files', 'each'].includes(draft.scenario) && !isWasm() && mergeOf() !== 'separate';
@@ -318,7 +320,7 @@ function renderNew(force = false) {
   }
   box.dataset.kind = kind;
   if (!draft.scenario) return chooseScenario(box);
-  box.innerHTML = `<div class="nt"><form id="ntForm" class="ntForm" novalidate>${ntSections()}</form><aside class="ntPlan" aria-label="Как выполнится задача"><h2>Как это выполнится</h2><div id="ntPlan"></div>
+  box.innerHTML = `<div class="nt"><form id="ntForm" class="ntForm" novalidate>${ntSections()}</form><aside class="ntPlan" aria-label="План выполнения"><h2>План выполнения</h2><div id="ntPlan"></div>
 <label class="ntName">Название<input id="ntName" maxlength="120" value="${esc(draft.name)}" autocomplete="off"></label>
 <p id="ntState" class="ntState" role="status"></p>
 <button type="submit" form="ntForm" class="primary wide" id="ntGo">${icon('play', 16)}Запустить</button><p class="error" id="ntError" role="alert"></p></aside></div>`;
@@ -337,7 +339,7 @@ function chooseScenario(box) {
       : ''
   }${
     recent.length
-      ? `<section class="block"><div class="head"><h2>Повторить с изменениями</h2></div><div class="quick">${recent.map((j) => `<button type="button" data-ntedit="${j.ID}"><b>${esc(jobName(j))}</b><small>${states[j.State]}, ${ago(j.Finished || j.Created)}</small></button>`).join('')}</div></section>`
+      ? `<section class="block"><div class="head"><h2>На основе предыдущей задачи</h2></div><div class="quick">${recent.map((j) => `<button type="button" data-ntedit="${j.ID}"><b>${esc(jobName(j))}</b><small>${states[j.State]}, ${ago(j.Finished || j.Created)}</small></button>`).join('')}</div></section>`
       : ''
   }`;
 }
@@ -353,7 +355,7 @@ function ntSections() {
     check: [[sectCheck], [sectCheckExact]],
   }[s];
   let n = 0;
-  return `<p class="ntBack"><a href="#new">${icon('undo', 16)}Другое действие</a><b>${scenarios[s][1]}</b></p>
+  return `<p class="ntBack"><a href="#new">${icon('undo', 16)}Тип задачи</a><b>${scenarios[s][1]}</b></p>
 <div class="ntCols">${cols
     .map(
       (list) =>
@@ -370,10 +372,10 @@ function ntSections() {
 // extras: libraries and files that go with the program.
 function programExtras() {
   const att = attachedFiles().map((id) => storageInputs().find((x) => x.ID === id));
-  return `${isPython() ? `<label>Библиотеки Python<input id="ntPackages" data-d="packages" value="${esc(draft.packages)}" placeholder="Например: numpy pandas==2.2.*" autocomplete="off" spellcheck="false"></label><p class="hint">Установятся на устройстве один раз и останутся для следующих запусков.${draft.prog === 'upload' ? ' Слово <code>requirements.txt</code> возьмёт список из архива.' : ''}</p>` : ''}${
+  return `${isPython() ? `<label>Библиотеки Python<input id="ntPackages" data-d="packages" value="${esc(draft.packages)}" placeholder="Например: numpy pandas==2.2.*" autocomplete="off" spellcheck="false"></label><p class="hint">Устанавливаются однократно и сохраняются для последующих запусков.${draft.prog === 'upload' ? ' Слово <code>requirements.txt</code> возьмёт список из архива.' : ''}</p>` : ''}${
     canAttach()
       ? `<div class="attach"><span class="lab">Файлы рядом с программой</span><div class="chipsRow">${att.map((x) => `<span class="fileChip">${icon(x.folder ? 'folder' : 'file', 14)}${esc(baseName(x.Name))}<small>${size(x.Size)}</small><button type="button" data-ntdetach="${esc(x.ID)}" aria-label="Убрать ${esc(x.Name)}">${icon('close', 12)}</button></span>`).join('')}
-<button type="button" class="ghost" data-ntattach>${icon('plus', 16)}Из хранилища</button><label class="button ghost">${icon('upload', 16)}С компьютера<input type="file" multiple hidden id="ntAttachUp"></label></div><p class="hint">Модель, таблица, картинки: то, что нужно ${isMany() ? 'каждому запуску' : 'программе'}. ${draft.prog === 'image' ? 'В контейнере лежат в папке <code>/input</code>.' : draft.prog === 'code' ? 'Открываются по имени, как обычные файлы рядом со скриптом.' : 'Папка с ними указана в переменной <code>CLUSTER_FILES</code>.'}</p></div>`
+<button type="button" class="ghost" data-ntattach>${icon('plus', 16)}Из хранилища</button><label class="button ghost">${icon('upload', 16)}С компьютера<input type="file" multiple hidden id="ntAttachUp"></label></div><p class="hint">Дополнительные данные, доступные ${isMany() ? 'каждому запуску' : 'программе'}. ${draft.prog === 'image' ? 'В контейнере лежат в папке <code>/input</code>.' : draft.prog === 'code' ? 'Доступны по имени в рабочем каталоге.' : 'Папка с ними указана в переменной <code>CLUSTER_FILES</code>.'}</p></div>`
       : ''
   }`;
 }
@@ -392,8 +394,8 @@ function sectProgram() {
     code: () =>
       `<div class="codeBox"><div class="codeHead"><select id="ntLang" aria-label="Язык">${Object.entries(codeLangs).map(([k, [t]]) => opt(k, t, draft.lang)).join('')}</select><button type="button" class="ghost" data-ntreset>Вернуть пример</button></div><textarea id="ntCode" class="code" rows="11" spellcheck="false" autocapitalize="off" aria-label="Код программы">${esc(codeText())}</textarea></div><p class="hint">${io}</p>`,
     upload: () =>
-      `<label class="filePick" id="ntDrop"><input id="ntFile" type="file" class="sr">${icon('upload', 20)}<span>${draft.file ? `<b>${esc(draft.file.name)}</b><small>${size(draft.file.size)}. Нажмите, чтобы заменить</small>` : draft.reuse ? `<b>${esc(draft.reuse.File)}</b><small>Код прошлой задачи. Нажмите, чтобы взять другой файл</small>` : '<b>Выберите файл или перетащите его сюда</b><small>Скрипт .py, .js, .sh, программа .exe, модуль .wasm или zip-архив проекта, до 32 МиБ</small>'}</span></label>
-<label ${isWasm() ? 'hidden' : ''}>Команда запуска<input id="ntCommand" data-d="command" value="${esc(draft.command)}" placeholder="${{ sweep: 'Например: python main.py --lr {1} --batch {2}', each: 'Например: python main.py {input}' }[draft.scenario] || 'Например: python main.py'}" autocomplete="off" spellcheck="false"></label><p class="hint">Для одиночного скрипта команда не нужна. ${io}${mark}</p>`,
+      `<label class="filePick" id="ntDrop"><input id="ntFile" type="file" class="sr">${icon('upload', 20)}<span>${draft.file ? `<b>${esc(draft.file.name)}</b><small>${size(draft.file.size)}. Нажмите для замены</small>` : draft.reuse ? `<b>${esc(draft.reuse.File)}</b><small>Программа предыдущей задачи. Нажмите для замены</small>` : '<b>Выберите файл или перетащите его сюда</b><small>Скрипт .py, .js, .sh, программа .exe, модуль .wasm или zip-архив проекта, до 32 МиБ</small>'}</span></label>
+<label ${isWasm() ? 'hidden' : ''}>Команда запуска<input id="ntCommand" data-d="command" value="${esc(draft.command)}" placeholder="${{ sweep: 'Например: python main.py --lr {1} --batch {2}', each: 'Например: python main.py {input}' }[draft.scenario] || 'Например: python main.py'}" autocomplete="off" spellcheck="false"></label><p class="hint">Для одиночного скрипта команда не требуется. ${io}${mark}</p>`,
     image: () =>
       `<label>Образ<input id="ntImage" data-d="image" value="${esc(draft.image)}" placeholder="Например: python:3.13-slim" autocomplete="off" spellcheck="false"></label><label>Команда<input id="ntImageCmd" data-d="imageCmd" value="${esc(draft.imageCmd)}" placeholder="${{ sweep: 'Например: python -c &quot;print({input}**2)&quot;', each: 'Например: -i /input/{input} /output/{input}' }[draft.scenario] || 'Как в образе'}" autocomplete="off" spellcheck="false"></label><p class="hint">Образ загрузится из реестра на устройствах с Docker. Контейнер читает ${value} из stdin; файлы из папки <code>/output</code> сохранятся в хранилище.${mark}</p>`,
     local: () =>
@@ -401,7 +403,7 @@ function sectProgram() {
         ? `<label>Программа<select id="ntProfile" data-d="profile">${profiles.map((p) => opt(p, p, draft.profile)).join('')}</select></label><p class="hint">Программы установлены владельцами устройств; команда запуска задана там же.</p>`
         : `<p class="fit wait" id="ntProfile">На устройствах нет готовых программ. Их описывает файл профилей агента (параметр <code>-profiles</code>).</p>`,
   }[draft.prog]();
-  return ['Программа', '', tabsRow('ntProg', list, draft.prog, 'Откуда взять программу') + body + programExtras()];
+  return ['Программа', '', tabsRow('ntProg', list, draft.prog, 'Источник программы') + body + programExtras()];
 }
 
 function sectInput() {
@@ -418,12 +420,12 @@ function sectFiles() {
   if (draft.scenario === 'search' && draft.searchIn === 'text')
     return ['Где искать', '', searchTabs() + `<textarea id="ntText" data-d="text" rows="6" aria-label="Текст" placeholder="Вставьте текст">${esc(draft.text)}</textarea>`];
   const list = storageInputs();
-  const title = { search: 'Где искать', each: 'Папка с файлами' }[draft.scenario] || 'Что обработать';
+  const title = { search: 'Где искать', each: 'Папка с файлами' }[draft.scenario] || 'Входные данные';
   const top = draft.scenario === 'search' ? searchTabs() : '';
-  if (!list.length) return [title, '', `${top}<div class="fit wait" id="ntPick">В хранилище пока нет файлов. <a href="#storage">Загрузите их в хранилище</a> и вернитесь: введённое здесь сохранится.</div>`];
+  if (!list.length) return [title, '', `${top}<div class="fit wait" id="ntPick">Хранилище не содержит файлов. <a href="#storage">Загрузите их в хранилище</a> . Введённые данные сохранятся.</div>`];
   return [
     title,
-    { files: 'Файл режется по концам строк: подходит для текста, журналов, CSV и JSONL.', each: 'Файлы не режутся: каждый запуск получает один файл целиком.' }[draft.scenario] || '',
+    { files: 'Файл делится по границам строк. Поддерживаются текст, журналы, CSV и JSONL.', each: 'Каждый запуск получает один файл целиком.' }[draft.scenario] || '',
     `${top}<div class="picker" id="ntPick"><input type="search" id="ntPickQ" placeholder="Найти файл или папку" aria-label="Найти файл или папку" autocomplete="off"><div class="pickList" id="ntPickList" role="radiogroup" aria-label="Файлы">${pickRows('')}</div></div>`,
   ];
 }
@@ -459,7 +461,7 @@ function sectValues() {
 function sectMerge() {
   const list = Object.entries(mergeCards).filter(([k]) => k !== 'separate' || draft.scenario === 'sweep');
   return [
-    'Что сделать с результатами',
+    'Объединение результатов',
     '',
     `<div class="mergeCards" role="radiogroup" aria-label="Объединение">${list
       .map(([k, [t, ex, d]]) => `<label title="${d}"><input type="radio" name="ntMerge" value="${k}" ${mergeOf() === k ? 'checked' : ''}><span><b>${t}</b><code>${esc(ex)}</code><small>${d}</small></span></label>`)
@@ -475,7 +477,7 @@ function sectSize() {
   const gpuOK = !quota || quota.GPU;
   const u = timeUnit(+draft.timeout);
   return [
-    isMany() ? 'Ресурсы одного запуска' : 'Ресурсы',
+    isMany() ? 'Ресурсы запуска' : 'Ресурсы',
     '',
     `<div class="pills" id="ntSize" role="radiogroup" aria-label="Готовые размеры">${Object.entries(sizes)
       .map(([k, [t, c, m]]) => `<label title="${c} CPU, ${mib(m)}"><input type="radio" name="ntSize" value="${k}" ${draft.size === k ? 'checked' : ''}>${t}</label>`)
@@ -483,10 +485,10 @@ function sectSize() {
 <div class="resGrid"><label>Процессор<span class="unitInput"><input id="ntCPU" data-d="cpu" type="number" min="1" max="4096" value="${draft.cpu}" ${isWasm() ? 'disabled' : ''}><span>CPU</span></span></label>
 <label>Память<span class="unitInput"><input id="ntMem" data-gib="mem" type="number" min="0.125" step="0.125" value="${+(draft.mem / 1024).toFixed(3)}"><span>ГиБ</span></span></label>
 <label>Диск для временных файлов<span class="unitInput"><input id="ntDisk" data-d="disk" type="number" min="0" step="0.5" value="${draft.disk}"><span>ГиБ</span></span></label>
-<label>Не дольше<span class="unitInput"><input id="ntTimeout" type="number" min="1" value="${draft.timeout / u}"><select id="ntTimeUnit" aria-label="Единица времени">${Object.entries(timeUnits).map(([v, t]) => opt(v, t, u)).join('')}</select></span></label>
+<label>Ограничение времени<span class="unitInput"><input id="ntTimeout" type="number" min="1" value="${draft.timeout / u}"><select id="ntTimeUnit" aria-label="Единица времени">${Object.entries(timeUnits).map(([v, t]) => opt(v, t, u)).join('')}</select></span></label>
 <label>Видеокарта<select id="ntGPU" ${gpuOK && !isWasm() ? '' : 'disabled'}>${opt('none', 'Не нужна', draft.gpuMode)}${opt('part', 'Часть видеопамяти', draft.gpuMode)}${opt('whole', 'Вся карта', draft.gpuMode)}</select></label>
 <label class="${draft.gpuMode === 'part' ? '' : 'dim'}">Видеопамять<span class="unitInput"><input id="ntVRAM" data-d="vram" type="number" min="0.5" step="0.5" value="${draft.gpuMode === 'part' ? draft.vram : ''}" placeholder="${draft.gpuMode === 'whole' ? 'вся' : 'нет'}" ${draft.gpuMode === 'part' ? '' : 'disabled'}><span>ГиБ</span></span></label></div>
-<p class="hint">${!gpuOK ? 'Видеокарта не входит в ваши лимиты.' : gpus.length ? `Видеокарты в кластере: ${esc(gpus.join('; '))}.` : 'Сейчас в кластере нет устройств с разрешённой видеокартой NVIDIA.'}${draft.gpuMode === 'part' ? ' Несколько задач разделят карту, пока хватает её памяти.' : ''}</p>`,
+<p class="hint">${!gpuOK ? 'Видеокарта не входит в установленные лимиты.' : gpus.length ? `Видеокарты в кластере: ${esc(gpus.join('; '))}.` : 'Устройства с доступной видеокартой NVIDIA отсутствуют.'}${draft.gpuMode === 'part' ? ' Видеокарта разделяется между задачами в пределах её памяти.' : ''}</p>`,
   ];
 }
 
@@ -500,10 +502,10 @@ function sectSearch() {
 const checkLevels = { quick: ['Быстрая', 2e8], normal: ['Обычная', 2e9], long: ['Нагрузочная', 1e10], custom: ['Своя', 0] };
 const checkSteps = () => (draft.level === 'custom' ? +draft.steps || 2e9 : checkLevels[draft.level][1]);
 function sectCheck() {
-  return ['Насколько подробно', '', tabsRow('ntLevel', Object.entries(checkLevels).map(([k, [t]]) => [k, t]), draft.level, 'Проверка') + '<p class="hint">Все устройства, где есть место, посчитают свою долю числа π. Правильный ответ: 3,14159… Быстрая занимает секунды, нагрузочная загружает процессоры на несколько минут.</p>'];
+  return ['Точность', '', tabsRow('ntLevel', Object.entries(checkLevels).map(([k, [t]]) => [k, t]), draft.level, 'Проверка') + '<p class="hint">Расчёт распределяется между устройствами. Ожидаемый результат: 3,14159…</p>'];
 }
 function sectCheckExact() {
-  return ['Объём расчёта', '', `<div class="resGrid"><label>Шагов<input id="ntSteps" type="number" min="2" max="10000000000" value="${checkSteps()}"></label><label>Частей<input data-d="parts" type="number" min="2" max="${maxRuns}" value="${draft.parts}" placeholder="Автоматически"></label></div><p class="hint">Чем больше частей, тем ровнее нагрузка между быстрыми и медленными устройствами.</p>`];
+  return ['Объём расчёта', '', `<div class="resGrid"><label>Шагов<input id="ntSteps" type="number" min="2" max="10000000000" value="${checkSteps()}"></label><label>Частей<input data-d="parts" type="number" min="2" max="${maxRuns}" value="${draft.parts}" placeholder="Автоматически"></label></div><p class="hint">Большее число частей выравнивает нагрузку между устройствами разной производительности.</p>`];
 }
 
 function sectMore() {
@@ -515,12 +517,12 @@ function sectMore() {
     parts = many && d.scenario !== 'check' && d.scenario !== 'search';
   const group = (t, html) => (html ? `<fieldset><legend>${t}</legend><div class="grid">${html}</div></fieldset>` : '');
   return `<section class="ntSect ntMore" id="ntMore"><h2>Дополнительно</h2><div class="ntGroups">
-${group('Где выполнять', `<label>Устройство<select data-d="target"><option value="">Любое подходящее</option>${data.Nodes.map((n) => opt(n.Name, n.Name, d.target)).join('')}${d.target && !data.Nodes.some((n) => n.Name === d.target) ? opt(d.target, d.target + ' (не в сети)', d.target) : ''}</select></label><label>Метки устройств<input data-d="labels" value="${esc(d.labels)}" list="ntLabels" placeholder="${esc(labelsAll.join(', ') || 'Например: ssd')}" autocomplete="off"></label><datalist id="ntLabels">${labelsAll.map((l) => `<option value="${esc(l)}">`).join('')}</datalist>${many ? `<label>Одновременных запусков, не больше<input data-d="conc" type="number" min="1" max="${maxRuns}" value="${d.conc}" placeholder="Сколько поместится"></label>` : ''}`)}
+${group('Где выполнять', `<label>Устройство<select data-d="target"><option value="">Любое подходящее</option>${data.Nodes.map((n) => opt(n.Name, n.Name, d.target)).join('')}${d.target && !data.Nodes.some((n) => n.Name === d.target) ? opt(d.target, d.target + ' (не в сети)', d.target) : ''}</select></label><label>Метки устройств<input data-d="labels" value="${esc(d.labels)}" list="ntLabels" placeholder="${esc(labelsAll.join(', ') || 'Например: ssd')}" autocomplete="off"></label><datalist id="ntLabels">${labelsAll.map((l) => `<option value="${esc(l)}">`).join('')}</datalist>${many ? `<label>Одновременных запусков, не больше<input data-d="conc" type="number" min="1" max="${maxRuns}" value="${d.conc}" placeholder="Без ограничения"></label>` : ''}`)}
 ${group('Когда', `<label>После задачи<select data-d="after"><option value="">Сразу</option>${recent.map((j) => opt(j.ID, `${jobName(j)} (${states[j.State].toLowerCase()})`, d.after)).join('')}</select></label>
-<label>Повторять<select id="ntCronPreset">${[['', 'Не повторять'], ['*/15 * * * *', 'Каждые 15 минут'], ['0 * * * *', 'Каждый час'], ['0 3 * * *', 'Каждый день в 3:00'], ['0 9 * * 1-5', 'По будням в 9:00'], ['0 0 * * 0', 'Каждое воскресенье'], ...(d.cron && !['*/15 * * * *', '0 * * * *', '0 3 * * *', '0 9 * * 1-5', '0 0 * * 0'].includes(d.cron) ? [[d.cron, 'Своё расписание']] : [])].map(([v, t]) => opt(v, t, d.cron)).join('')}</select></label><label>Своё расписание cron<input id="ntCron" data-d="cron" value="${esc(d.cron)}" placeholder="0 3 * * *" autocomplete="off" spellcheck="false"></label>
+<label>Повторять<select id="ntCronPreset">${[['', 'Не повторять'], ['*/15 * * * *', 'Каждые 15 минут'], ['0 * * * *', 'Каждый час'], ['0 3 * * *', 'Каждый день в 3:00'], ['0 9 * * 1-5', 'По будням в 9:00'], ['0 0 * * 0', 'Каждое воскресенье'], ...(d.cron && !['*/15 * * * *', '0 * * * *', '0 3 * * *', '0 9 * * 1-5', '0 0 * * 0'].includes(d.cron) ? [[d.cron, 'Своё расписание']] : [])].map(([v, t]) => opt(v, t, d.cron)).join('')}</select></label><label>Расписание cron<input id="ntCron" data-d="cron" value="${esc(d.cron)}" placeholder="0 3 * * *" autocomplete="off" spellcheck="false"></label>
 <label>Приоритет, от −10 до 10<input data-d="priority" type="number" min="-10" max="10" value="${d.priority}"></label>`)}
-${group('Ошибки и уведомления', `<label>Повторов при ошибке<input data-d="retries" type="number" min="0" max="10" value="${d.retries}"></label>${parts ? `<label class="check"><input type="checkbox" data-d="keepGoing" ${d.keepGoing ? 'checked' : ''}>Продолжать, если часть запусков не удалась</label><label class="check"><input type="checkbox" data-d="spec" ${d.spec ? 'checked' : ''}>Дублировать отстающие запуски на свободных устройствах</label>` : ''}<label>Сообщить о завершении на адрес<input data-d="notify" type="url" value="${esc(d.notify)}" placeholder="https://…" autocomplete="off"></label>`)}
-${prog ? group('Данные программы', `${d.prog !== 'local' ? `<label>Переменные окружения<textarea data-d="env" rows="3" placeholder="KEY=значение, по одной в строке">${esc(d.env)}</textarea></label>` : ''}<label>Папка для файлов результата<input data-d="outDir" value="${esc(d.outDir)}" placeholder="По имени задачи" autocomplete="off"></label>${parts ? `<label class="check" id="ntMesh"><input type="checkbox" data-d="mesh" ${d.mesh ? 'checked' : ''}><span>Запуски обмениваются данными <small class="muted">класс Mesh из orbita.py, все стартуют вместе</small></span></label>` : ''}`) : ''}
+${group('Ошибки и уведомления', `<label>Повторов при ошибке<input data-d="retries" type="number" min="0" max="10" value="${d.retries}"></label>${parts ? `<label class="check"><input type="checkbox" data-d="keepGoing" ${d.keepGoing ? 'checked' : ''}>Продолжать при ошибках отдельных запусков</label><label class="check"><input type="checkbox" data-d="spec" ${d.spec ? 'checked' : ''}>Дублировать отстающие запуски</label>` : ''}<label>Адрес уведомления о завершении<input data-d="notify" type="url" value="${esc(d.notify)}" placeholder="https://…" autocomplete="off"></label>`)}
+${prog ? group('Данные программы', `${d.prog !== 'local' ? `<label>Переменные окружения<textarea data-d="env" rows="3" placeholder="KEY=значение, по одной в строке">${esc(d.env)}</textarea></label>` : ''}<label>Папка для файлов результата<input data-d="outDir" value="${esc(d.outDir)}" placeholder="По имени задачи" autocomplete="off"></label>${parts ? `<label class="check" id="ntMesh"><input type="checkbox" data-d="mesh" ${d.mesh ? 'checked' : ''}><span>Запуски обмениваются данными <small class="muted">класс Mesh из orbita.py, одновременный запуск</small></span></label>` : ''}`) : ''}
 </div></section>`;
 }
 
@@ -543,11 +545,11 @@ function renderPlan() {
     .map((x) => {
       const take = Math.min(x.slots, left);
       left -= take;
-      return `<li class="${x.max ? '' : 'off'}"><i class="dot ${x.max ? nodeState(x.n) : 'paused'}"></i><span>${esc(x.n.Name)}</span><small>${x.why || (x.slots ? (isMany() ? !n ? `есть место для ${x.slots}` : `сейчас ${count(take || 0, 'запуск', 'запуска', 'запусков')}` : 'может начать сразу') : 'занято, подождёт')}</small></li>`;
+      return `<li class="${x.max ? '' : 'off'}"><i class="dot ${x.max ? nodeState(x.n) : 'paused'}"></i><span>${esc(x.n.Name)}</span><small>${x.why || (x.slots ? (isMany() ? !n ? `доступно запусков: ${x.slots}` : `одновременно ${count(take || 0, 'запуск', 'запуска', 'запусков')}` : 'доступно') : 'занято, ожидание')}</small></li>`;
     })
     .join('');
   const runs = isMany()
-    ? `${n ? `<div class="dots" aria-hidden="true">${Array.from({ length: dots }, (_, i) => `<i class="${i < now ? 'on' : ''}"></i>`).join('')}</div>` : ''}<b>${n ? count(n, 'запуск', 'запуска', 'запусков') : 'Запусков пока нет'}</b><small>${cpu} CPU и ${mib(mem)}${wantsGPU() ? `, видеокарта ${vramMiB() ? mib(vramMiB()) : 'целиком'}` : ''} каждому${n > now && now ? `; одновременно ${now}, остальные по очереди` : ''}</small>`
+    ? `${n ? `<div class="dots" aria-hidden="true">${Array.from({ length: dots }, (_, i) => `<i class="${i < now ? 'on' : ''}"></i>`).join('')}</div>` : ''}<b>${n ? count(n, 'запуск', 'запуска', 'запусков') : 'Число запусков не определено'}</b><small>${cpu} CPU и ${mib(mem)}${wantsGPU() ? `, видеокарта ${vramMiB() ? mib(vramMiB()) : 'целиком'}` : ''} каждому${n > now && now ? `; одновременно ${now}, остальные по очереди` : ''}</small>`
     : `<b>Один запуск</b><small>${cpu} CPU, ${mib(mem)}${wantsGPU() ? `, видеокарта ${vramMiB() ? mib(vramMiB()) : 'целиком'}` : ''}</small>`;
   const out = draft.scenario === 'check' ? 'Число π' : draft.scenario === 'search' ? (draft.count === 'matches' ? 'Число вхождений' : 'Число строк') : !isMany() ? 'Вывод программы' : { sum: 'Сумма чисел', lines: 'Общий текст', json: 'Список JSON', separate: 'Результат у каждой задачи' }[mergeOf()];
   put(
@@ -561,7 +563,7 @@ ${src ? `<li><span class="lbl2">Данные</span><b>${esc(baseName(src.Name))}
   $('ntName').placeholder = defaultName();
   const wait = bad ? '' : waiting();
   $('ntState').className = 'ntState ' + (bad || wait ? 'wait' : 'ok');
-  put($('ntState'), bad ? (bad[1] ? `<button type="button" class="link" data-ntfix="${bad[1]}">${esc(bad[0])}</button>` : esc(bad[0])) : wait || 'Всё готово, запуск начнётся сразу.');
+  put($('ntState'), bad ? (bad[1] ? `<button type="button" class="link" data-ntfix="${bad[1]}">${esc(bad[0])}</button>` : esc(bad[0])) : wait || 'Задача готова к запуску.');
 }
 function defaultName() {
   const d = draft;

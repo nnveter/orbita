@@ -27,6 +27,12 @@ import (
 type agentConfig struct {
 	AgentSettings
 	Update string `json:",omitempty"` // SHA-256 of the current agent, when updates are on
+	// Exchange between devices: "on", "off" or "" as the agent was started.
+	Exchange string `json:",omitempty"`
+	// Gateways a hosting agent keeps tunnels to, besides ORBITA_GATEWAYS.
+	Gateways []string `json:",omitempty"`
+	// Gateway makes this device one of them.
+	Gateway *gatewayOrder `json:",omitempty"`
 }
 
 /* Main */
@@ -177,6 +183,7 @@ func (a *agent) selfUpdate(want string) error {
 		os.Remove(next)
 		return err
 	}
+	a.gate.end()
 	// Services hosted here stop, so the new agent can take their ports.
 	if a.hoster != nil {
 		a.hoster.stopAll()
@@ -187,14 +194,18 @@ func (a *agent) selfUpdate(want string) error {
 		// A running file cannot be replaced on Windows, but it can be
 		// renamed; the new agent runs in this console and this process
 		// waits for it.
-		old := exe + ".old"
-		os.Remove(old)
+		// Every update gets a name of its own: the file of an agent that
+		// still waits for its successor cannot be removed or replaced.
+		old := fmt.Sprintf("%s.old-%d", exe, time.Now().UnixNano())
 		if err := os.Rename(exe, old); err != nil {
 			return err
 		}
 		if err := os.Rename(next, exe); err != nil {
 			os.Rename(old, exe)
 			return err
+		}
+		if os.Getenv(detachedEnv) == "worker" {
+			os.Exit(0) // the keeper starts the new file
 		}
 		cmd := exec.Command(exe, os.Args[1:]...)
 		cmd.Stdin, cmd.Stdout, cmd.Stderr, cmd.Env = os.Stdin, os.Stdout, os.Stderr, os.Environ()
@@ -210,6 +221,16 @@ func (a *agent) selfUpdate(want string) error {
 		return err
 	}
 	return execSelf(exe)
+}
+
+// removeOldAgents deletes what earlier updates left on Windows.
+func removeOldAgents() {
+	if exe, err := os.Executable(); err == nil && runtime.GOOS == "windows" {
+		list, _ := filepath.Glob(exe + ".old*")
+		for _, f := range list {
+			os.Remove(f)
+		}
+	}
 }
 
 // maybeUpdate runs between polls: an idle agent that runs another build

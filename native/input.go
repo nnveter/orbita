@@ -214,31 +214,75 @@ var streamClient = &http.Client{CheckRedirect: client.CheckRedirect}
 
 func openInput(ctx context.Context, base, key string, n Node, j Job) (io.ReadCloser, error) {
 	if j.Blob != "" {
-		// A chunk kept here is read from disk; otherwise Main relays it from
-		// a device that keeps it.
-		if f, ok := openLocalBlob(j.Blob); ok && !j.BlobRelay {
-			return agentDecryptor(j, f), nil
+		mode := ""
+		if !j.BlobRelay {
+			if f, ok := openLocalBlob(j.Blob); ok {
+				return agentDecryptor(j, f), nil
+			}
+			if n.Peer && j.BlobKey != "" {
+				mode = "direct"
+			}
 		}
 		b, err := json.Marshal(Poll{Node: n})
 		if err != nil {
 			return nil, err
 		}
-		req, err := http.NewRequestWithContext(ctx, "POST", base+"/storage/blob?id="+j.ID, bytes.NewReader(b))
-		if err != nil {
-			return nil, err
-		}
-		req.Header.Set("Authorization", "Bearer "+key)
-		req.Header.Set("Content-Type", "application/json")
-		resp, err := streamClient.Do(req)
-		if err != nil {
-			return nil, err
-		}
-		if resp.StatusCode != 200 {
-			msg, _ := io.ReadAll(io.LimitReader(resp.Body, 300))
+		var suspectSize int64
+		for {
+			path := base + "/storage/blob?id=" + j.ID
+			if mode != "" {
+				path += "&peer=" + mode
+			}
+			req, err := http.NewRequestWithContext(ctx, "POST", path, bytes.NewReader(b))
+			if err != nil {
+				return nil, err
+			}
+			req.Header.Set("Authorization", "Bearer "+key)
+			req.Header.Set("Content-Type", "application/json")
+			resp, err := streamClient.Do(req)
+			if err != nil {
+				return nil, err
+			}
+			if resp.StatusCode != 200 {
+				msg, _ := io.ReadAll(io.LimitReader(resp.Body, 300))
+				resp.Body.Close()
+				return nil, fmt.Errorf("кусок файла недоступен: %s", strings.TrimSpace(string(msg)))
+			}
+			// Older Main versions simply stream the chunk, ignoring the query.
+			if mode == "" || resp.Header.Get("Content-Type") != peerContentType {
+				// Main might select the same damaged holder again.
+				if suspectSize > 0 {
+					defer resp.Body.Close()
+					f, err := verifiedPeerFile(workDir("tmp"), resp.Body, j.Blob, suspectSize)
+					if err != nil {
+						return nil, err
+					}
+					return agentDecryptor(j, &peerInput{f}), nil
+				}
+				return agentDecryptor(j, resp.Body), nil
+			}
+			var route peerRoute
+			err = json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&route)
 			resp.Body.Close()
-			return nil, fmt.Errorf("кусок файла недоступен: %s", strings.TrimSpace(string(msg)))
+			if err != nil || route.Digest != j.Blob {
+				return nil, fmt.Errorf("неверный маршрут части файла")
+			}
+			f, err := route.receive(ctx, workDir("tmp"))
+			if err == nil {
+				return agentDecryptor(j, &peerInput{f}), nil
+			}
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			if err == errPeerChecksum {
+				suspectSize = route.Size
+			}
+			if mode == "direct" && !route.Relay {
+				mode = "relay"
+			} else {
+				mode = ""
+			}
 		}
-		return agentDecryptor(j, resp.Body), nil
 	}
 	if j.Stream == nil && j.InputFrom == "" {
 		return io.NopCloser(strings.NewReader(j.Input)), nil

@@ -569,11 +569,53 @@ main {
   grid-template-columns: minmax(140px, 270px) 1fr minmax(150px, 190px);
   align-items: center;
   gap: 8px 24px;
-  padding: 16px 4px;
+  padding: 16px 0;
   border-bottom: 1px solid var(--line);
   cursor: pointer;
-  &:hover {
-    background: color-mix(in srgb, var(--hover) 60%, transparent);
+  &:hover .who b {
+    color: var(--accent);
+  }
+}
+/* The page of devices: the same lanes with more columns, one set for all. */
+.lanes.full {
+  grid-template-columns: minmax(130px, 1.1fr) minmax(120px, 1.5fr) max-content max-content minmax(150px, 1.1fr) auto;
+  column-gap: 32px;
+  & > * {
+    grid-column: 1 / -1;
+  }
+  & .lane {
+    grid-template-columns: subgrid;
+    gap: normal;
+  }
+  & .able {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 8px;
+    color: var(--muted);
+    font-size: 13px;
+  }
+}
+.laneGroup {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 16px;
+  padding: 18px 0 8px;
+  border-bottom: 1px solid var(--line);
+  & > div:first-child {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 4px 12px;
+  }
+  & b {
+    font-weight: 650;
+  }
+  & small {
+    color: var(--muted);
+    font-size: 12.5px;
   }
 }
 .who {
@@ -773,7 +815,7 @@ tbody tr {
 }
 td:first-child,
 th:first-child {
-  padding-left: 4px;
+  padding-left: 0;
 }
 .task {
   display: flex;
@@ -1407,13 +1449,13 @@ details.more {
 /* Overview */
 .kpis {
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
+  grid-template-columns: repeat(var(--cols, 4), minmax(0, 1fr));
   border-block: 1px solid var(--line);
 }
 .kpi {
   position: relative;
   display: grid;
-  align-content: start;
+  grid-template-rows: auto auto 1fr auto;
   gap: 2px;
   min-width: 0;
   padding: 18px 22px 14px;
@@ -1421,7 +1463,10 @@ details.more {
     border-left: 1px solid var(--line);
   }
   &:first-child {
-    padding-left: 4px;
+    padding-left: 0;
+  }
+  &:last-child {
+    padding-right: 0;
   }
   & .label {
     color: var(--muted);
@@ -1445,7 +1490,6 @@ details.more {
     }
   }
   & .note {
-    min-height: 3em;
     color: var(--muted);
     font-size: 12.5px;
     line-height: 1.5;
@@ -1461,8 +1505,8 @@ details.more {
 .spark {
   display: block;
   width: 100%;
-  height: 44px;
-  margin-top: 10px;
+  height: 36px;
+  margin-top: 8px;
   overflow: visible;
   cursor: crosshair;
   & .area {
@@ -1534,7 +1578,7 @@ details.more {
   grid-template-columns: auto minmax(0, 1fr) auto;
   gap: 12px;
   align-items: start;
-  padding: 12px 0 12px 2px;
+  padding: 12px 0;
   border-bottom: 1px solid var(--line);
   & > i {
     width: 8px;
@@ -1572,24 +1616,6 @@ details.more {
     font-size: 13px;
   }
 }
-.calm {
-  display: flex;
-  gap: 12px;
-  align-items: center;
-  padding: 16px 2px;
-  color: var(--ok);
-  & div {
-    display: grid;
-  }
-  & b {
-    color: var(--ink);
-    font-weight: 650;
-  }
-  & span {
-    color: var(--muted);
-    font-size: 13px;
-  }
-}
 .feed {
   display: grid;
   border-top: 1px solid var(--line);
@@ -1599,12 +1625,11 @@ details.more {
   grid-template-columns: auto minmax(0, 1.4fr) minmax(0, 1fr) minmax(110px, auto);
   gap: 6px 16px;
   align-items: center;
-  padding: 12px 4px;
+  padding: 12px 0;
   border-bottom: 1px solid var(--line);
   cursor: pointer;
-  transition: background-color 0.12s;
-  &:hover {
-    background: color-mix(in srgb, var(--hover) 70%, transparent);
+  &:hover .what b {
+    color: var(--accent);
   }
   & .kind {
     display: grid;
@@ -1722,34 +1747,29 @@ details.more {
     grid-template-columns: 1fr;
   }
 }
-@container view (820px <= width < 1180px) {
-  .kpis {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-  }
-  .kpi:nth-child(4) {
-    border-left: 0;
-    padding-left: 4px;
-  }
-  .kpi:nth-child(n + 4) {
-    border-top: 1px solid var(--line);
-  }
-  .kpi:nth-child(5) {
-    grid-column: span 2;
-  }
-}
 @container view (width < 820px) {
   .kpis {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-columns: repeat(min(2, var(--cols, 4)), minmax(0, 1fr));
   }
   .kpi:nth-child(odd) {
     border-left: 0;
-    padding-left: 4px;
+    padding-left: 0;
   }
   .kpi:nth-child(n + 3) {
     border-top: 1px solid var(--line);
   }
-  .kpi:nth-child(5) {
+  .kpi:last-child:nth-child(odd) {
     grid-column: 1 / -1;
+  }
+}
+.kpis.net .kpi {
+  align-content: start;
+  & .value b {
+    font-size: 22px;
+    overflow-wrap: anywhere;
+  }
+  & .traffic {
+    margin-top: 10px;
   }
 }
 @media (width < 720px) {
@@ -1775,12 +1795,13 @@ details.more {
   }
 }
 .quiet {
-  padding: 14px 4px;
+  padding: 14px 0;
   color: var(--muted);
   border-bottom: 1px solid var(--line);
 }
 .queued {
-  padding-left: 4px;
+  justify-self: start;
+  margin: 6px 0 6px -14px;
 }
 
 /* Lanes adapt to their own column, not the viewport */
@@ -2230,8 +2251,14 @@ input[type='file'] {
   grid-template-columns: minmax(160px, 1fr) minmax(0, 1.4fr) auto;
   gap: 8px 24px;
   align-items: center;
-  padding: 14px 4px;
+  padding: 14px 0;
   border-bottom: 1px solid var(--line);
+  &.open {
+    cursor: pointer;
+    &:hover .who b {
+      color: var(--accent);
+    }
+  }
   & .meters small {
     font-size: 12px;
   }
@@ -3157,7 +3184,9 @@ table.csvtable {
 }
 
 /* Layout fixes */
-.split > .block + .block {
+.split > .block + .block,
+.view > .block + .block,
+.view > .kpis + .block {
   margin-top: 0;
 }
 .cols > .check {
@@ -3174,6 +3203,11 @@ table.jobs td[data-label='Время:'] {
 }
 html:has(dialog[open]) {
   overflow: hidden;
+  /* The backdrop does not cover the place kept for the scroll bar. */
+  background: color-mix(in srgb, var(--paper) 62%, rgb(8 10 14));
+  & > body {
+    background: var(--paper);
+  }
 }
 #fileForm {
   align-items: end;
@@ -3815,7 +3849,8 @@ dl.connect {
     & > input,
     & > select,
     & > .unitInput,
-    & > .pair {
+    & > .pair,
+    & > .wide {
       width: 100%;
     }
   }
@@ -5048,79 +5083,71 @@ label.button.ghost {
   }
 }
 
-/* Devices */
-.devCards {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(430px, 100%), 1fr));
-  gap: 16px;
-  & > .empty {
-    grid-column: 1 / -1;
-  }
+/* Controllers, gateways and the way data takes */
+.hostlist:has(> .netrow) {
+  grid-template-columns: minmax(140px, 1fr) minmax(0, 1.6fr) auto;
+  column-gap: 20px;
 }
-.devCard {
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
-  padding: 18px 20px;
-  border: 1px solid var(--line);
-  border-radius: 14px;
-  background: var(--surface);
-  & header {
-    display: grid;
-    grid-template-columns: auto minmax(0, 1fr) auto;
+.netrow {
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
+  gap: normal;
+  padding: 12px 0;
+  & > div:nth-child(2) {
+    display: flex;
+    flex-wrap: wrap;
     align-items: center;
-    gap: 12px;
+    gap: 4px 10px;
   }
-  & h2 {
-    margin: 0;
-    font-size: 16px;
-    font-weight: 650;
+  & .who small {
     overflow-wrap: anywhere;
   }
-  & header small {
-    color: var(--muted);
-  }
-  & footer {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 8px;
-    margin-top: auto;
-    & .check {
-      margin-left: auto;
-      font-size: 13px;
-    }
+  &:last-child {
+    border-bottom: 0;
   }
 }
-.devGroup {
+.setRow.wideRow > .hostlist {
   grid-column: 1 / -1;
-  display: grid;
-  gap: 14px;
-  /* The frame hangs outside the column, so cards line up with the others. */
-  margin-inline: -17px;
-  padding: 14px 16px 16px;
-  border: 1px solid hsl(var(--h) 45% 55% / 0.4);
-  border-radius: 20px;
-  background: hsl(var(--h) 60% 50% / 0.05);
-  & > header {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px 16px;
-    & > div:first-child {
-      min-width: 0;
-    }
-    & h2 {
-      margin: 0;
-      font-size: 16px;
-      font-weight: 650;
-      overflow-wrap: anywhere;
-    }
-    & small {
-      color: var(--muted);
-    }
+}
+.setRow.wideRow .setControl {
+  justify-self: end;
+}
+.statusTag.plain {
+  --tone: var(--muted);
+}
+.traffic {
+  display: flex;
+  gap: 2px;
+  height: 8px;
+  border-radius: 4px;
+  overflow: hidden;
+  & i {
+    min-width: 3px;
   }
+}
+.traffic {
+  & .direct {
+    background: var(--accent);
+  }
+  & .relay {
+    background: color-mix(in srgb, var(--accent) 50%, var(--surface));
+  }
+  & .edge {
+    background: var(--ok);
+  }
+  & .mesh {
+    background: color-mix(in srgb, var(--ok) 50%, var(--surface));
+  }
+  & .main {
+    background: var(--faint);
+  }
+}
+.start.inDialog {
+  margin: 0;
+}
+#offline a {
+  color: inherit;
+  font-weight: 600;
 }
 /* The state of a device or a group: colour and words together */
 .statusTag {
@@ -5174,11 +5201,6 @@ label.button.ghost {
   }
 }
 @media (width < 720px) {
-  .devGroup {
-    margin-inline: -16px;
-    border-inline: 0;
-    border-radius: 0;
-  }
   .groupOps {
     width: 100%;
     & button {
@@ -5188,20 +5210,6 @@ label.button.ghost {
       width: 100%;
       margin: 0;
     }
-  }
-}
-/* One line per name keeps the bars of neighbouring cards level. */
-@media (width >= 720px) {
-  .devCard h2 {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-}
-@media (width < 480px) {
-  .devCard footer .check {
-    width: 100%;
-    margin-left: 0;
   }
 }
 :is(.lanes, .quiet, .hostlist) + p.legend {
@@ -5702,6 +5710,7 @@ form.grid:has(.fgroup) {
     background: none;
     color: var(--muted);
     &:hover {
+      background: none;
       color: var(--ink);
     }
     &[aria-pressed='true'] {
@@ -5864,4 +5873,734 @@ form.grid:has(.fgroup) {
 
 .user .qmeters {
   grid-template-columns: repeat(auto-fit, minmax(min(200px, 100%), 1fr));
+}
+
+/* Windows scroll inside, so their corners and heading stay in place. */
+.modal[open]:not(.small) {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  & > .body {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+}
+dialog > header h2:focus {
+  outline: none;
+}
+.sheetTabs {
+  display: flex;
+  gap: 24px;
+  margin: 0 0 20px;
+  border-bottom: 1px solid var(--line);
+  & button {
+    height: 38px;
+    padding: 0;
+    border: 0;
+    border-bottom: 2px solid transparent;
+    border-radius: 0;
+    margin-bottom: -1px;
+    background: none;
+    color: var(--muted);
+    &[aria-selected='true'] {
+      border-color: var(--accent);
+      color: var(--ink);
+    }
+  }
+}
+#sheet .facts {
+  margin-top: 20px;
+}
+.setSection[hidden] {
+  display: none;
+}
+#view-nodes {
+  container-type: inline-size;
+}
+@container (width < 1000px) {
+  .lanes.full {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .lanes.full .lane {
+    grid-template-columns: minmax(0, 1fr) auto auto;
+    gap: 8px 20px;
+    & .meters {
+      grid-column: 1 / -1;
+      grid-row: 2;
+    }
+    & .able {
+      grid-column: 1 / -1;
+      grid-row: 3;
+    }
+    & > button {
+      grid-column: 3;
+      grid-row: 1;
+    }
+    & .nums.disk {
+      display: none;
+    }
+  }
+}
+
+/* A page keeps its width with and without a scroll bar. */
+html {
+  scrollbar-gutter: stable;
+}
+/* A switch or a button needs no column of its own. */
+.setRow:has(> .setControl > .switch:only-child),
+.setRow:has(> .setControl > button:only-child),
+.setRow:has(> .setControl > .btnRow:only-child) {
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+#sheet .devSet {
+  gap: 28px;
+  & .setSection {
+    border: 0;
+    border-radius: 0;
+    background: none;
+    overflow: visible;
+    & > header {
+      padding: 0 0 4px;
+    }
+    & .setRows {
+      padding: 0;
+    }
+  }
+  & .setRow {
+    grid-template-columns: minmax(0, 1fr) minmax(180px, 240px);
+    padding: 12px 0;
+    &:has(> .setControl > .switch:only-child),
+    &:has(> .setControl > .btnRow:only-child),
+    &:has(.tri) {
+      grid-template-columns: minmax(0, 1fr) auto;
+    }
+  }
+  & .tri label {
+    padding-inline: 10px;
+  }
+}
+#newBody > .block + .block {
+  margin-top: 0;
+}
+/* On a phone the bar holds every section, so it shows icons only. */
+@media (width < 600px) {
+  .rail {
+    padding-inline: 4px;
+    gap: 0;
+  }
+  .rail nav {
+    min-width: 0;
+    & a {
+      flex: 1;
+      min-width: 0;
+      height: 44px;
+      padding: 0;
+      justify-content: center;
+      & b {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        overflow: hidden;
+        clip-path: inset(50%);
+      }
+    }
+  }
+}
+/* Sections of a page look the same everywhere. */
+.userTabs,
+#hostTabs:not(:empty) {
+  display: flex;
+  gap: 4px;
+  margin-bottom: 20px;
+  border-bottom: 1px solid var(--line);
+  & .tabLink {
+    padding: 10px 14px;
+    border-bottom: 2px solid transparent;
+    border-radius: 0;
+    &:hover {
+      background: none;
+      color: var(--ink);
+    }
+    &[aria-current] {
+      border-color: var(--accent);
+      background: none;
+      color: var(--ink);
+    }
+  }
+}
+.crumbs > button.link:first-child {
+  padding-left: 0;
+}
+/* The last point of a chart stays inside its tile. */
+.kpi .spark {
+  width: calc(100% - 4px);
+}
+@media (width < 720px) {
+  .hostlist:has(> .netrow) {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .netrow > div:nth-child(2) {
+    grid-column: 1 / -1;
+    grid-row: 2;
+  }
+}
+@media (width < 560px) {
+  #add.primary {
+    width: auto;
+    padding-inline: 14px;
+    & .txt {
+      display: inline;
+    }
+  }
+}
+.fsmain.sections > .block + .block {
+  margin-top: 0;
+}
+#modalBody > .prose + .start,
+.prose + .start.inDialog {
+  margin-top: 16px;
+}
+@media (width < 560px) {
+  #sheet .devSet .setRow:not(:has(.switch, .btnRow)) {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 8px;
+  }
+}
+#accountBody {
+  display: grid;
+  gap: 28px;
+  & > .block + .block,
+  & > * + .block {
+    margin-top: 0;
+  }
+}
+/* Four figures of a device: processor and memory, disk and video memory. */
+.lane {
+  grid-template-columns: minmax(130px, 240px) minmax(0, 1fr) max-content max-content;
+}
+.lanes:not(.full) {
+  grid-template-columns: minmax(130px, 240px) minmax(0, 1fr) max-content max-content;
+  column-gap: 32px;
+  & > * {
+    grid-column: 1 / -1;
+  }
+  & .lane {
+    grid-template-columns: subgrid;
+    gap: normal;
+  }
+}
+.nums b > span {
+  font-weight: 400;
+}
+#view-home {
+  container: view / inline-size;
+}
+@container view (width < 760px) {
+  .lanes:not(.full) {
+    grid-template-columns: minmax(0, 1fr) auto;
+    & .meters {
+      grid-column: 1 / -1;
+      grid-row: 2;
+    }
+    & .nums.disk {
+      grid-column: 1 / -1;
+      grid-row: 3;
+    }
+    & .lane {
+      row-gap: 8px;
+    }
+  }
+}
+@container (width < 1000px) {
+  .lanes.full .lane .nums.disk {
+    display: flex;
+    grid-column: 1 / -1;
+    grid-row: 3;
+  }
+  .lanes.full .lane .able {
+    grid-row: 4;
+  }
+}
+@container (width < 1000px) {
+  .lane .nums.disk {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 0 16px;
+  }
+}
+
+/* The network page: a map of who talks to whom */
+#netBody {
+  display: grid;
+  gap: 36px;
+  & > .block + .block,
+  & > * + .block {
+    margin-top: 0;
+  }
+  & .hostrow select {
+    width: auto;
+    min-width: 160px;
+  }
+}
+.headOps {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  & select {
+    width: auto;
+  }
+}
+.netMap {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(130px, 0.7fr) minmax(190px, 1fr) minmax(230px, 1.25fr);
+  gap: clamp(48px, 9cqi, 130px);
+  align-items: center;
+  padding: 28px;
+  border: 1px solid var(--line);
+  border-radius: 14px 14px 0 0;
+  background: var(--surface);
+  & .mapBox,
+  & > svg > * {
+    transition: opacity 0.2s;
+  }
+  & > svg {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    pointer-events: none;
+    & path {
+      fill: none;
+      stroke-width: 1.75;
+      stroke-linecap: round;
+    }
+    & .site {
+      stroke: var(--ok);
+      stroke-dasharray: 5 6;
+      animation: mapRun 1.6s linear infinite;
+    }
+    & .ctl {
+      stroke: var(--muted);
+    }
+    & .tip {
+      stroke: none;
+      animation: none;
+      &.site {
+        fill: var(--ok);
+      }
+      &.ctl {
+        fill: var(--muted);
+      }
+      &.bad {
+        fill: var(--bad);
+      }
+    }
+    & text {
+      fill: var(--muted);
+      stroke: var(--surface);
+      stroke-width: 4px;
+      stroke-dasharray: none;
+      paint-order: stroke;
+      font-size: 12px;
+      font-weight: 600;
+      text-anchor: middle;
+      animation: none;
+      &.site {
+        fill: var(--ok);
+        stroke: var(--surface);
+        stroke-dasharray: none;
+        animation: none;
+      }
+      &.ctl {
+        stroke: var(--surface);
+      }
+    }
+    & .bad {
+      stroke: var(--bad);
+      stroke-dasharray: 2 6;
+    }
+  }
+}
+@keyframes mapRun {
+  to {
+    stroke-dashoffset: -22;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .netMap > svg .site {
+    animation: none;
+  }
+}
+.mapCol {
+  position: relative;
+  display: grid;
+  gap: 36px;
+  min-width: 0;
+}
+.mapBox {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--paper);
+  &.bare {
+    padding: 0;
+    border: 0;
+    background: none;
+  }
+  & h3 {
+    margin: 0 0 2px;
+    color: var(--muted);
+    font-size: 12.5px;
+    font-weight: 600;
+  }
+}
+.mapNode {
+  display: grid;
+  gap: 1px;
+  height: auto;
+  min-width: 0;
+  padding: 8px 12px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--surface);
+  text-align: left;
+  & b {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    font-size: 14px;
+    font-weight: 650;
+    overflow-wrap: anywhere;
+  }
+  & small {
+    color: var(--muted);
+    font-size: 12px;
+    font-weight: 400;
+  }
+  &.mLead {
+    border-color: var(--accent);
+    background: var(--accent-soft);
+  }
+  &.mLive {
+    border-color: color-mix(in srgb, var(--ok) 55%, var(--line));
+  }
+  &.mIdle {
+    border-style: dashed;
+  }
+  &.mBad {
+    border-color: var(--bad);
+    & small {
+      color: var(--bad);
+    }
+  }
+}
+/* Direct exchange is a rail along the devices; a device without a way in
+   hangs on it by a dashed line. */
+.mapBox.devs {
+  padding-right: 34px;
+}
+.mapNode.dev {
+  position: relative;
+  justify-content: stretch;
+  justify-items: start;
+  &:hover b {
+    color: var(--accent);
+  }
+  &.open::after,
+  &.shut::after {
+    content: '';
+    position: absolute;
+    top: 50%;
+    left: calc(100% + 1px);
+    width: 16px;
+    border-top: 2px solid var(--accent);
+  }
+  &.shut::after {
+    border-top: 2px dashed var(--warn);
+  }
+  &.open::before,
+  &.shut::before {
+    content: '';
+    position: absolute;
+    left: calc(100% + 16px);
+    top: calc(50% + 1px);
+    height: calc(100% + 10px);
+    border-left: 2px solid var(--accent);
+  }
+  &:not(:has(~ .open, ~ .shut))::before {
+    display: none;
+  }
+  &.shut small {
+    color: var(--warn);
+  }
+}
+@media (width < 860px) {
+  .netMap {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 40px;
+    padding: 18px;
+  }
+}
+/* Devices of the hosting share their columns too. */
+#hostBody .hostlist.hosts .hostrow {
+  grid-template-columns: minmax(180px, 1fr) minmax(0, 1.4fr) auto;
+  & .ops {
+    gap: 18px;
+  }
+}
+@media (width < 860px) {
+  #hostBody .hostlist.hosts .hostrow {
+    grid-template-columns: minmax(0, 1fr);
+    & > div:empty {
+      display: none;
+    }
+    & .ops {
+      justify-content: flex-start;
+    }
+  }
+}
+#hostTabs:not(:empty) {
+  margin-bottom: 0;
+}
+#netBody .hostlist {
+  grid-template-columns: minmax(200px, 1fr) minmax(0, 1.4fr) minmax(290px, auto);
+}
+#netBody .netrow .ops {
+  align-items: center;
+  justify-content: flex-end;
+}
+@media (width < 860px) {
+  #netBody .hostlist {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  #netBody .netrow {
+    row-gap: 8px;
+    & > div:nth-child(2) {
+      grid-column: 1 / -1;
+      grid-row: 2;
+    }
+  }
+  #netBody .exchange .ops {
+    grid-column: 1 / -1;
+    grid-row: 3;
+    justify-content: space-between;
+    margin: 0;
+    & select {
+      flex: 1;
+    }
+  }
+}
+@media (width < 560px) {
+  #netBody .head:has(select) {
+    flex-wrap: wrap;
+  }
+}
+/* Under the map: what each kind of line is, in words. Pointing at one or
+   picking it leaves only that path in the picture. */
+.mapPaths {
+  display: grid;
+  border: 1px solid var(--line);
+  border-top: 0;
+  border-radius: 0 0 14px 14px;
+  background: var(--surface);
+  overflow: hidden;
+}
+.mapPath {
+  display: grid;
+  grid-template-columns: 34px minmax(0, 1fr) auto;
+  gap: 4px 16px;
+  align-items: center;
+  width: 100%;
+  height: auto;
+  padding: 14px 28px;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  text-align: left;
+  white-space: normal;
+  & + .mapPath {
+    border-top: 1px solid var(--line);
+  }
+  &:hover {
+    background: var(--hover);
+  }
+  &[aria-pressed='true'] {
+    background: var(--accent-soft);
+  }
+  & > i {
+    border-top: 3px solid var(--muted);
+    &.site {
+      border-top: 3px dashed var(--ok);
+    }
+    &.swap {
+      border-color: var(--accent);
+    }
+  }
+  & > span {
+    display: grid;
+    gap: 2px;
+  }
+  & b {
+    font-weight: 650;
+  }
+  & small {
+    color: var(--muted);
+    font-size: 13px;
+    font-weight: 400;
+    line-height: 1.5;
+    & b {
+      color: var(--ink);
+      font-weight: 600;
+    }
+  }
+  & em {
+    display: grid;
+    justify-items: end;
+    font-size: 13px;
+    font-style: normal;
+    font-weight: 600;
+    & small {
+      font-size: 12px;
+    }
+  }
+}
+.netScheme:is([data-path='site'], :has(.mapPath[data-map-path='site']:hover)) {
+  & #mapMains,
+  & .netMap > svg .ctl,
+  & .dev:not(.hostsSites) {
+    opacity: 0.22;
+  }
+  & .dev::before,
+  & .dev::after {
+    opacity: 0;
+  }
+}
+.netScheme:is([data-path='ctl'], :has(.mapPath[data-map-path='ctl']:hover)) {
+  & #mapOut,
+  & #mapGates,
+  & .netMap > svg :is(.site, .bad) {
+    opacity: 0.22;
+  }
+  & .dev::before,
+  & .dev::after {
+    opacity: 0;
+  }
+}
+.netScheme:is([data-path='swap'], :has(.mapPath[data-map-path='swap']:hover)) {
+  & #mapOut,
+  & #mapGates,
+  & #mapMains,
+  & .netMap > svg > :not(defs) {
+    opacity: 0.22;
+  }
+}
+@media (width < 860px) {
+  .mapPath {
+    grid-template-columns: 26px minmax(0, 1fr);
+    padding: 14px 18px;
+    & em {
+      grid-column: 2;
+      display: flex;
+      gap: 6px;
+      justify-self: start;
+    }
+  }
+}
+/* Equal boxes keep the rail of the exchange in one piece. */
+.mapNode.dev {
+  min-height: 58px;
+  align-content: center;
+}
+#sheetBody details.more {
+  margin-top: 20px;
+}
+details.more .cmdbox pre {
+  color: var(--ink);
+}
+/* Steps of a gateway coming up; what is left to do stands out. */
+.gateSteps {
+  display: grid;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  & li {
+    display: grid;
+    grid-template-columns: 26px minmax(0, 1fr);
+    gap: 12px;
+    padding: 14px 0;
+    border-bottom: 1px solid var(--line);
+  }
+  & i {
+    display: grid;
+    place-items: center;
+    width: 26px;
+    height: 26px;
+    border-radius: 50%;
+    background: var(--well);
+    color: var(--muted);
+    font-style: normal;
+    font-weight: 700;
+  }
+  & .ok i {
+    background: color-mix(in srgb, var(--ok) 16%, transparent);
+    color: var(--ok);
+  }
+  & .todo i {
+    border: 2px solid var(--warn);
+    background: none;
+  }
+  & .bad i {
+    background: color-mix(in srgb, var(--bad) 16%, transparent);
+    color: var(--bad);
+  }
+  & .wait {
+    opacity: 0.55;
+  }
+  & .text {
+    color: var(--muted);
+    font-size: 13.5px;
+    line-height: 1.55;
+    overflow-wrap: anywhere;
+  }
+  & .cmdbox {
+    margin: 10px 0 4px;
+  }
+}
+#gateProgress > .fit {
+  margin-bottom: 8px;
+}
+.gateSteps {
+  & li:last-child {
+    border-bottom: 0;
+  }
+  & .facts {
+    margin: 10px 0;
+    & .cmdbox {
+      margin: 0;
+    }
+  }
+}
+.setDetails {
+  & h3 {
+    margin: 22px 0 6px;
+  }
+  & table.dns {
+    margin: 10px 0 4px;
+    & th {
+      background: none;
+    }
+  }
+  & pre {
+    margin-top: 10px;
+  }
 }

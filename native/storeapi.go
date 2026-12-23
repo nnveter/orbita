@@ -3,7 +3,10 @@ package main
 // HTTP API of the storage for the panel and the CLI, and public links.
 
 import (
+	"crypto/hmac"
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -153,7 +156,7 @@ func (q *queue) storageView(owner *string) map[string]any {
 		for _, p := range q.nodes {
 			if p.Storage {
 				lost, lostSize := q.unknownSize(p.Name)
-				devices = append(devices, map[string]any{"Unknown": lost, "UnknownMiB": int((lostSize + 1<<20 - 1) >> 20), "Blocked": q.drainBlocked(p.Name), "Name": p.Name, "StoredMiB": stored[p.Name], "DiskMiB": p.DiskMiB, "Shared": q.Shared[p.Name],
+				devices = append(devices, map[string]any{"Unknown": lost, "UnknownMiB": int((lostSize + 1<<20 - 1) >> 20), "Blocked": q.drainBlocked(p.Name), "Name": p.Name, "StoredMiB": stored[p.Name], "DiskMiB": q.storageMiB(p.Node), "Shared": q.Shared[p.Name],
 					"Files": perDevice[p.Name], "Machine": q.machineOf(p.Name), "Draining": q.Agents[p.Name].Drain,
 					"Maintenance": q.resting(p.Name), "MaintenanceUntil": q.Agents[p.Name].MaintenanceUntil})
 			}
@@ -194,6 +197,50 @@ type download struct {
 	expires      time.Time
 }
 
+// addDownload keeps a link of a selection or a folder. Links of the past go.
+func addDownload(d download, now time.Time) string {
+	downloads.Range(func(k, v any) bool {
+		if now.After(v.(download).expires) {
+			downloads.Delete(k)
+		}
+		return true
+	})
+	token := rand.Text() + rand.Text()
+	downloads.Store(token, d)
+	return token
+}
+
+// A link to one file carries its ID, time and signature. Any controller of
+// the cluster accepts it, so a download outlives a restart or a switch.
+func (q *queue) fileToken(id string, expires time.Time) string {
+	body := base64.RawURLEncoding.EncodeToString(fmt.Appendf(nil, "%d %s", expires.Unix(), id))
+	return "f." + body + "." + q.signDownload(body)
+}
+
+func (q *queue) signDownload(body string) string {
+	k := sha256.Sum256(append([]byte("orbita-download:"), q.chunkMaster...))
+	m := hmac.New(sha256.New, k[:])
+	m.Write([]byte(body))
+	return base64.RawURLEncoding.EncodeToString(m.Sum(nil))
+}
+
+// findDownload checks a link of either kind.
+func (q *queue) findDownload(token string, now time.Time) (download, bool) {
+	if rest, ok := strings.CutPrefix(token, "f."); ok {
+		body, sign, _ := strings.Cut(rest, ".")
+		if !hmac.Equal([]byte(sign), []byte(q.signDownload(body))) {
+			return download{}, false
+		}
+		b, _ := base64.RawURLEncoding.DecodeString(body)
+		at, id, _ := strings.Cut(string(b), " ")
+		unix, err := strconv.ParseInt(at, 10, 64)
+		return download{file: id}, err == nil && id != "" && now.Unix() <= unix
+	}
+	v, _ := downloads.Load(token)
+	d, ok := v.(download)
+	return d, ok && !now.After(d.expires)
+}
+
 func readJSON(r *http.Request, v any) error {
 	return json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(v)
 }
@@ -231,9 +278,8 @@ func (q *queue) storageLimit(owner string) int64 {
 func (q *queue) storageAPI(w http.ResponseWriter, r *http.Request, admin string) {
 	route := strings.TrimPrefix(r.URL.Path, "/storage/")
 	if route == "download" && r.Method == "GET" {
-		v, ok := downloads.Load(r.URL.Query().Get("token"))
-		d, _ := v.(download)
-		if !ok || time.Now().After(d.expires) {
+		d, ok := q.findDownload(r.URL.Query().Get("token"), time.Now())
+		if !ok {
 			http.Error(w, "Ссылка недействительна или устарела", http.StatusNotFound)
 			return
 		}
@@ -422,8 +468,12 @@ func (q *queue) storageAPI(w http.ResponseWriter, r *http.Request, admin string)
 			}
 			d.folder = p
 		}
-		token := rand.Text() + rand.Text()
-		downloads.Store(token, d)
+		var token string
+		if d.file != "" {
+			token = q.fileToken(d.file, d.expires)
+		} else {
+			token = addDownload(d, now)
+		}
 		out = map[string]string{"URL": "/storage/download?token=" + token}
 	case "delete":
 		// Older clients: delete for good, bypassing the trash.

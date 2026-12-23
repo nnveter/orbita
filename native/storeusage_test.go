@@ -100,13 +100,14 @@ func TestStoredPathsCanBeOpened(t *testing.T) {
 func TestDrainWithoutThirdComputer(t *testing.T) {
 	q, _ := newQueue(t)
 	now := time.Now()
+	// storePool starts a check of the device that reads the queue at once.
+	q.Lock()
+	defer q.Unlock()
 	for _, n := range []string{"one", "two"} {
 		s := n + "-session-00000000"
 		q.nodes[s] = presence{Node: Node{Resources: Resources{1, 1024}, Name: n, Session: s, Storage: true, DiskMiB: 1000, FreeDiskMiB: 9000, HWIDs: []string{n}}, Seen: now}
 		q.storePool(s)
 	}
-	q.Lock()
-	defer q.Unlock()
 	db := q.database
 	db.Files = []StoredFile{{ID: "f", Name: "f", Size: 1, Chunks: []string{"c"}, Sizes: []int64{1}, Replicas: 2}}
 	db.stageBlob("c", &Blob{Size: 1, Holders: []string{"one", "two"}, Created: 1, PerChunk: true})

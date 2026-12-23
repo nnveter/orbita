@@ -24,6 +24,7 @@ type request struct {
 	Group    *groupRequest  `json:",omitempty"`
 	Settings *Settings      `json:",omitempty"`
 	Cron     string         `json:",omitempty"`
+	Force    bool           `json:",omitempty"`
 	Plan
 	Task
 	ID, Action string
@@ -35,6 +36,7 @@ type request struct {
 	// AttachIDs are files and folders of the storage to place next to runs.
 	AttachIDs []string `json:",omitempty"`
 	sources   []*source
+	lostMesh  bool // "repeat" by Main itself, spends one retry
 }
 
 const maxWait = 20 * time.Second
@@ -147,6 +149,16 @@ func (q *queue) action(a request, now time.Time) (any, error) {
 		}
 		q.tellCluster("test", "проверка уведомлений")
 		return true, nil
+	case "gateway-device":
+		return q.deviceGateway(a.Name, a.Input, a.Force, now)
+	case "gateway-check":
+		go q.checkGateways(now, a.Name)
+		return true, nil
+	case "gateway-issue", "gateway-revoke":
+		return q.gatewayAction(a, now)
+	case "peer-check":
+		go q.checkPeers(now, true)
+		return true, nil
 	case "cluster-settings":
 		return q.clusterSettings(a.Settings)
 	case "group":
@@ -160,7 +172,7 @@ func (q *queue) action(a request, now time.Time) (any, error) {
 			db.Agents = map[string]AgentSettings{}
 		}
 		old := db.Agents[a.Name]
-		next := AgentSettings{Rev: old.Rev + 1, Updated: now.Unix(), Profiles: old.Profiles, Machine: old.Machine, Labels: old.Labels, Drain: old.Drain, Maintenance: old.Maintenance, MaintenanceUntil: old.MaintenanceUntil}
+		next := AgentSettings{Rev: old.Rev + 1, Updated: now.Unix(), Profiles: old.Profiles, Machine: old.Machine, Labels: old.Labels, Drain: old.Drain, Maintenance: old.Maintenance, MaintenanceUntil: old.MaintenanceUntil, Gateway: old.Gateway, GatewayForce: old.GatewayForce}
 		switch a.Action {
 		case "configure":
 			if a.Agent == nil {

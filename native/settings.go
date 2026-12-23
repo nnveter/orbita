@@ -165,6 +165,8 @@ func (q *queue) clusterSettings(s *Settings) (any, error) {
 		return nil, bad("Копий за одну проверку — до 1 000 000")
 	case s.SleepMinutes < 0 || s.SleepMinutes > 1440:
 		return nil, bad("Засыпание проекта — от 1 минуты до суток")
+	case s.Peer != "" && s.Peer != "on" && s.Peer != "off":
+		return nil, bad("Обмен между устройствами: on, off или пусто")
 	case s.HistoryDays < 0 || s.HistoryDays > 3650:
 		return nil, bad("История задач — до 10 лет")
 	}

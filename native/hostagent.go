@@ -21,6 +21,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -73,8 +74,9 @@ type hoster struct {
 	listen            int
 	mu                sync.Mutex
 	reps              map[string]*hosted
-	idle              atomic.Int32
-	wake, taken       chan struct{}
+	wake              chan struct{}
+	own               []string                      // gateways from ORBITA_GATEWAYS
+	extra             map[string]context.CancelFunc // gateways Main told about
 	tunnelClient      *http.Client
 	ctx               context.Context
 	cancel            context.CancelFunc
@@ -84,8 +86,13 @@ type hoster struct {
 // startHosting runs services assigned by Main until the process exits.
 func startHosting(base, key string, node Node, listen, public string) (*hoster, error) {
 	h := &hoster{base: base, key: key, node: node, public: public, secret: rand.Text() + rand.Text(),
-		reps: map[string]*hosted{}, wake: make(chan struct{}, 1), taken: make(chan struct{}, 1)}
+		reps: map[string]*hosted{}, wake: make(chan struct{}, 1)}
+	gateways, err := clusterOrigins(os.Getenv("ORBITA_GATEWAYS"))
+	if err != nil {
+		return nil, fmt.Errorf("ORBITA_GATEWAYS: %w", err)
+	}
 	h.ctx, h.cancel = context.WithCancel(context.Background())
+	h.own, h.extra = gateways, map[string]context.CancelFunc{}
 	// Tunnels need HTTP/1.1 upgrades, so HTTP/2 is disabled for them.
 	h.tunnelClient = &http.Client{CheckRedirect: client.CheckRedirect, Transport: &http.Transport{
 		Proxy: http.ProxyFromEnvironment, TLSNextProto: map[string]func(string, *tls.Conn) http.RoundTripper{},
@@ -101,9 +108,36 @@ func startHosting(base, key string, node Node, listen, public string) (*hoster, 
 		go h.serveDirect(ln)
 		log.Printf("hosting: direct access listener on %s", ln.Addr())
 	}
-	go h.keepTunnels()
+	go h.keepTunnels(h.ctx, base+"/hosting/tunnel", key)
+	for _, g := range gateways {
+		go h.keepTunnels(h.ctx, g+"/gateway/tunnel", gatewayTicket(h.secret))
+	}
 	go h.loop()
 	return h, nil
+}
+
+// setGateways follows the gateways Main knows of.
+func (h *hoster) setGateways(list []string) {
+	want := map[string]bool{}
+	for _, g := range list {
+		if o, err := clusterOrigin(g); err == nil && !slices.Contains(h.own, o) {
+			want[o] = true
+		}
+	}
+	for g, stop := range h.extra {
+		if !want[g] {
+			stop()
+			delete(h.extra, g)
+		}
+	}
+	for g := range want {
+		if h.extra[g] == nil {
+			ctx, stop := context.WithCancel(h.ctx)
+			h.extra[g] = stop
+			log.Printf("hosting: gateway %s", g)
+			go h.keepTunnels(ctx, g+"/gateway/tunnel", gatewayTicket(h.secret))
+		}
+	}
 }
 
 func (h *hoster) request(ctx context.Context, method, path string, body any) (*http.Response, error) {
@@ -630,30 +664,37 @@ func (h *hoster) startApp(s replicaSpec, dir string, port int, out io.Writer) (f
 }
 
 // keepTunnels holds a few idle outgoing connections while replicas exist.
-func (h *hoster) keepTunnels() {
-	for h.ctx.Err() == nil {
+type hostTunnelPool struct {
+	idle       atomic.Int32
+	taken      chan struct{}
+	url, token string
+}
+
+func (h *hoster) keepTunnels(ctx context.Context, addr, key string) {
+	pool := &hostTunnelPool{url: addr, token: key, taken: make(chan struct{}, 1)}
+	for ctx.Err() == nil {
 		h.mu.Lock()
 		need := len(h.reps) > 0
 		h.mu.Unlock()
-		if need && h.idle.Load() < 8 {
-			h.idle.Add(1)
-			go h.tunnel()
+		if need && pool.idle.Load() < 8 {
+			pool.idle.Add(1)
+			go h.tunnel(pool)
 			continue
 		}
 		select {
-		case <-h.taken: // a request took a tunnel: open the next one now
+		case <-pool.taken: // a request took a tunnel: open the next one now
 		case <-time.After(300 * time.Millisecond):
 		}
 	}
 }
 
-func (h *hoster) tunnel() {
-	req, err := http.NewRequestWithContext(h.ctx, "GET", h.base+"/hosting/tunnel", nil)
+func (h *hoster) tunnel(pool *hostTunnelPool) {
+	req, err := http.NewRequestWithContext(h.ctx, "GET", pool.url, nil)
 	if err != nil {
-		h.idle.Add(-1)
+		pool.idle.Add(-1)
 		return
 	}
-	req.Header.Set("Authorization", "Bearer "+h.key)
+	req.Header.Set("Authorization", "Bearer "+pool.token)
 	req.Header.Set("X-Orbita-Name", h.node.Name)
 	req.Header.Set("X-Orbita-Session", h.node.Session)
 	req.Header.Set("Connection", "Upgrade")
@@ -664,13 +705,13 @@ func (h *hoster) tunnel() {
 			resp.Body.Close()
 		}
 		time.Sleep(3 * time.Second)
-		h.idle.Add(-1)
+		pool.idle.Add(-1)
 		return
 	}
 	rwc, ok := resp.Body.(io.ReadWriteCloser)
 	if !ok {
 		resp.Body.Close()
-		h.idle.Add(-1)
+		pool.idle.Add(-1)
 		return
 	}
 	// Recycle idle tunnels so proxies on the way never see stale connections.
@@ -682,9 +723,9 @@ func (h *hoster) tunnel() {
 		time.Sleep(3 * time.Second) // Main hung up at once: do not hammer it
 	}
 	fresh := timer.Stop()
-	h.idle.Add(-1)
+	pool.idle.Add(-1)
 	select {
-	case h.taken <- struct{}{}:
+	case pool.taken <- struct{}{}:
 	default:
 	}
 	if err != nil || !fresh {

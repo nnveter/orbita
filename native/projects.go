@@ -40,7 +40,7 @@ const (
 	defaultBuildMB = 1536
 )
 
-var domainPattern = regexp.MustCompile(`^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$`)
+var domainPattern = regexp.MustCompile(`^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]$`)
 
 type Project struct {
 	ID, Name, Owner    string
@@ -103,6 +103,8 @@ type Domain struct {
 	// TLS is set once the domain answered over HTTPS through the proxy.
 	TLS      bool   `json:",omitempty"`
 	TLSError string `json:",omitempty"`
+	// Seen is what DNS answered at the last check.
+	Seen []string `json:",omitempty"`
 }
 
 // keepDomain tells whether a domain still has a purpose.
@@ -186,6 +188,9 @@ type Settings struct {
 	Notify string `json:",omitempty"`
 	// NoAgentUpdates: agents do not update themselves.
 	NoAgentUpdates bool `json:",omitempty"`
+	// Peer: exchange between devices, "on" for all, "off", or "" as each
+	// agent was started.
+	Peer string `json:",omitempty"`
 }
 
 func (q *queue) project(id string) *Project {
@@ -1424,7 +1429,7 @@ func (q *queue) reservedDomain(name string) bool {
 func (q *queue) verifyDomain(name string) {
 	q.Lock()
 	public := q.Settings.PublicURL
-	already, haveTLS := false, false
+	already, haveTLS, seen := false, false, []string(nil)
 	for _, d := range q.Domains {
 		if d.Name == name {
 			already, haveTLS = d.Verified, d.TLS
@@ -1434,11 +1439,21 @@ func (q *queue) verifyDomain(name string) {
 	verified, msg := false, ""
 	u, err := url.Parse(public)
 	if public == "" || err != nil || u.Hostname() == "" {
-		msg = "Укажите публичный адрес Main на вкладке «Хостинг», чтобы проверить DNS"
+		msg = "Укажите публичный адрес Main в разделе «Настройки → Общие», чтобы проверить DNS"
 	} else {
 		mainHost := u.Hostname()
 		want, _ := net.LookupHost(mainHost)
+		mainIPs := ipv4(want)
+		// A project may be reached through a gateway as well.
+		q.Lock()
+		gates := q.gatewayURLs()
+		q.Unlock()
+		for _, g := range gates {
+			ips, _ := net.LookupHost(originHost(g))
+			want = append(want, ips...)
+		}
 		got, _ := net.LookupHost(name)
+		seen = ipv4(got)
 		for _, a := range got {
 			if slices.Contains(want, a) {
 				verified = true
@@ -1448,11 +1463,14 @@ func (q *queue) verifyDomain(name string) {
 			verified = true
 		}
 		if !verified {
-			switch kind, _, value := dnsRecord(name, mainHost, ipv4(want)); {
+			q.Lock()
+			q.mainIPs = mainIPs
+			q.Unlock()
+			switch {
 			case len(got) == 0:
-				msg = "DNS-запись домена не найдена. Создайте запись " + kind + " со значением " + value + "; обновление DNS может занять до нескольких часов"
+				msg = "DNS-запись домена не найдена. Обновление DNS может занять до нескольких часов"
 			default:
-				msg = "Домен указывает на " + strings.Join(got, ", ") + ", а не на Main. Измените запись " + kind + " на " + value
+				msg = "Домен указывает на " + strings.Join(got, ", ") + ". Замените прежнюю запись указанной выше"
 			}
 		}
 	}
@@ -1469,7 +1487,7 @@ func (q *queue) verifyDomain(name string) {
 	for i := range db.Domains {
 		if db.Domains[i].Name == name {
 			db.Domains[i].Verified = db.Domains[i].Verified || verified
-			db.Domains[i].Error, db.Domains[i].Checked = msg, time.Now().Unix()
+			db.Domains[i].Error, db.Domains[i].Checked, db.Domains[i].Seen = msg, time.Now().Unix(), seen
 			if db.Domains[i].Verified {
 				db.Domains[i].Error = ""
 				db.Domains[i].TLS, db.Domains[i].TLSError = tlsOK, tlsErr
@@ -1477,6 +1495,11 @@ func (q *queue) verifyDomain(name string) {
 		}
 	}
 	q.save(db)
+	if verified && !already && !tlsOK && u != nil && u.Scheme == "https" {
+		// Gateways learn of the domain only now and need a moment for its
+		// certificate: look again soon.
+		time.AfterFunc(10*time.Second, func() { q.verifyDomain(name) })
+	}
 }
 
 func ipv4(addrs []string) []string {
@@ -1503,7 +1526,7 @@ func probeHTTPS(name string) (bool, string) {
 		if errors.As(err, &cert) {
 			return false, "Сертификат ещё не выпущен или недействителен. Он выпускается автоматически при первом обращении к домену"
 		}
-		return false, "HTTPS пока недоступен: проверьте, что на сервере работает обратный прокси с выпуском сертификатов (Caddy)"
+		return false, "HTTPS пока не отвечает: сертификат оформляется, либо порт 443 сервера закрыт"
 	}
 	resp.Body.Close()
 	return true, ""
@@ -1516,7 +1539,9 @@ func (q *queue) recheckDomains(now time.Time) {
 	q.Lock()
 	var names []string
 	for _, d := range q.Domains {
-		if d.Verified && (d.TLS || !strings.HasPrefix(q.Settings.PublicURL, "https://")) {
+		// A domain that works may still lack the record of a second gateway.
+		lacks := slices.ContainsFunc(q.siteRecords(d.Name, d.Seen), func(r siteRecord) bool { return r.Gateway != "" && !r.Found })
+		if d.Verified && !lacks && (d.TLS || !strings.HasPrefix(q.Settings.PublicURL, "https://")) {
 			continue
 		}
 		every := time.Minute
@@ -1841,7 +1866,7 @@ func (q *queue) buildWaiting(id string) string {
 	case code == 0:
 		return "Нет подключённых устройств, допускающих выполнение кода (флаг -allow-code или параметр «Собственный код» в настройках устройства)"
 	case shared == 0:
-		return "Проекты пользователей собираются только на устройствах с отметкой «Для пользователей». Отметьте устройство на вкладке «Хостинг → Устройства»"
+		return "Проекты пользователей собираются только на устройствах, открытых для пользователей. Доступ включается в разделе «Хостинг», вкладка «Устройства»"
 	case sized == 0:
 		return fmt.Sprintf("Ни одно устройство не располагает ресурсами для сборки: требуется %d МиБ памяти и %d МиБ диска", j.MiB, j.DiskMiB)
 	case fits == 0:
@@ -1857,9 +1882,11 @@ type domainView struct {
 	Redirect string `json:",omitempty"`
 	// The DNS record to create: type, host and value.
 	RecordType, RecordHost, RecordValue string
-	TLS                                 bool
-	TLSError                            string `json:",omitempty"`
-	Checked                             int64
+	// Records are all of them: one for every gateway.
+	Records  []siteRecord `json:",omitempty"`
+	TLS      bool
+	TLSError string `json:",omitempty"`
+	Checked  int64
 }
 type projectView struct {
 	Project
@@ -1938,7 +1965,7 @@ func (q *queue) projectView(p Project) projectView {
 	view := func(d Domain, prefix string, strip bool) domainView {
 		kind, host, value := dnsRecord(d.Name, mainHost, q.mainIPs)
 		return domainView{Domain: d.Name, Prefix: prefix, Strip: strip, Verified: d.Verified, Error: d.Error, URL: "https://" + d.Name + prefix,
-			Redirect: d.Redirect, RecordType: kind, RecordHost: host, RecordValue: value, TLS: d.TLS, TLSError: d.TLSError, Checked: d.Checked}
+			Redirect: d.Redirect, RecordType: kind, RecordHost: host, RecordValue: value, Records: q.siteRecords(d.Name, d.Seen), TLS: d.TLS, TLSError: d.TLSError, Checked: d.Checked}
 	}
 	for _, d := range q.Domains {
 		for _, r := range d.Routes {

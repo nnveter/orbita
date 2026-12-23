@@ -577,14 +577,18 @@ func (q *queue) fsAction(a fsRequest, owner *string, now time.Time) (any, error)
 
 // fileReader reads a stored file across its chunks and can seek.
 type fileReader struct {
-	q      *queue
+	open   func(int, int64, int64) (io.ReadCloser, int64, error)
 	f      StoredFile
 	pos    int64
 	cur    io.ReadCloser
 	curEnd int64
 }
 
-func (q *queue) openFile(f StoredFile) *fileReader { return &fileReader{q: q, f: f} }
+func (q *queue) openFile(f StoredFile) *fileReader {
+	return &fileReader{f: f, open: func(i int, offset, length int64) (io.ReadCloser, int64, error) {
+		return q.openChunk(f, i, offset, length)
+	}}
+}
 
 func (r *fileReader) Read(b []byte) (int, error) {
 	if r.pos >= r.f.Size {
@@ -594,7 +598,7 @@ func (r *fileReader) Read(b []byte) (int, error) {
 		var start int64
 		for i, size := range r.f.Sizes {
 			if r.pos < start+size {
-				rd, _, err := r.q.openChunk(r.f, i, r.pos-start, size-(r.pos-start))
+				rd, _, err := r.open(i, r.pos-start, size-(r.pos-start))
 				if err != nil {
 					return 0, err
 				}
@@ -660,6 +664,10 @@ func (q *queue) openChunk(f StoredFile, i int, offset, length int64) (io.ReadClo
 // serveStored answers a download with ranges; inline shows the file in the
 // browser (images, video, text).
 func (q *queue) serveStored(w http.ResponseWriter, r *http.Request, f StoredFile, inline bool) {
+	serveStoredReader(w, r, f, inline, q.openFile(f))
+}
+
+func serveStoredReader(w http.ResponseWriter, r *http.Request, f StoredFile, inline bool, rd *fileReader) {
 	http.NewResponseController(w).SetWriteDeadline(time.Time{})
 	kind := mime.TypeByExtension(path.Ext(f.Name))
 	if kind == "" || !inline {
@@ -675,7 +683,6 @@ func (q *queue) serveStored(w http.ResponseWriter, r *http.Request, f StoredFile
 		w.Header().Set("Content-Security-Policy", "sandbox")
 	}
 	w.Header().Set("Content-Disposition", fmt.Sprintf("%s; filename*=UTF-8''%s", disposition, urlPathEscape(path.Base(f.Name))))
-	rd := q.openFile(f)
 	defer rd.Close()
 	http.ServeContent(w, r, "", f.modTime(), rd)
 }

@@ -84,8 +84,14 @@ func dockerVMID() string {
 	if _, err := exec.LookPath("docker"); err != nil {
 		return ""
 	}
-	image := "local/cluster-node:" + version
-	if exec.Command("docker", "image", "inspect", image).Run() != nil {
+	image := ""
+	for _, i := range []string{agentImage, "local/cluster-node:" + version} {
+		if exec.Command("docker", "image", "inspect", i).Run() == nil {
+			image = i
+			break
+		}
+	}
+	if image == "" {
 		return ""
 	}
 	return output(20*time.Second, "docker", "run", "--rm", "--network", "none", "-v", "/etc/machine-id:/host-id:ro", "--entrypoint", "cat", image, "/host-id")

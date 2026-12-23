@@ -433,7 +433,7 @@ func (q *queue) davSpace(owner string) (free, used int64) {
 	for session, p := range q.nodes {
 		if p.Storage && !q.Paused[p.Name] && !q.Agents[p.Name].Drain && !q.resting(p.Name) && (owner == "" || q.Shared[p.Name]) {
 			m := q.machineOf(p.Name)
-			best[m] = max(best[m], min(p.DiskMiB-q.reservedDisk(session), p.FreeDiskMiB-1024))
+			best[m] = max(best[m], q.storageFree(session))
 		}
 	}
 	mib := 0

@@ -211,10 +211,9 @@ func (q *queue) balanceJobs() (from string, digests []string) {
 	}
 	stored := q.storedBy()
 	var devs []dev
-	for session, p := range q.nodes {
+	for _, p := range q.nodes {
 		if p.Storage && p.DiskMiB > 0 && !q.Agents[p.Name].Drain && !q.Paused[p.Name] {
-			_ = session
-			devs = append(devs, dev{p.Name, float64(stored[p.Name]) / float64(p.DiskMiB)})
+			devs = append(devs, dev{p.Name, float64(stored[p.Name]) / float64(q.storageMiB(p.Node))})
 		}
 	}
 	if len(devs) < 2 {

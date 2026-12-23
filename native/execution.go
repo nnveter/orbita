@@ -110,7 +110,22 @@ func execute(parent context.Context, j Job, programs map[string]Program, base, k
 		for k, v := range j.Env {
 			env[k] = v
 		}
-		env["CLUSTER_MESH_URL"] = base + "/mesh/" + j.Parent
+		origin := base
+		if j.MeshSite != nil {
+			// A container cannot reach the agent's own door and goes through
+			// Main to the same device.
+			if origin = j.MeshSite.Origin; origin == "" && j.Kind != "image" {
+				gate, closeGate, e := openMeshGate(base, node, j)
+				if err = e; err != nil {
+					return
+				}
+				defer closeGate()
+				origin = gate
+			} else if origin == "" {
+				origin = base
+			}
+		}
+		env["CLUSTER_MESH_URL"] = origin + "/mesh/" + j.Parent
 		env["CLUSTER_MESH_TOKEN"] = j.MeshToken
 		env["CLUSTER_PARTS"] = fmt.Sprint(j.MeshParts)
 		env["CLUSTER_PART"] = fmt.Sprint(j.Index)

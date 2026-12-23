@@ -83,7 +83,14 @@ func run(a *agent) {
 		a.refresh()
 		a.maybeUpdate(len(active) == 0 && len(results) == 0)
 		node, programs := a.node, a.programs
+		node.PeerReceived = peerReceived.Load()
+		node.RelayReceived = relayReceived.Load()
+		node.PeerForwarded = peerForwarded.Load()
+		node.MeshBytes = meshCarried.Load()
 		node.UsedCPU, node.UsedMiB = usage()
+		if s := a.gate.report(); s.Host != "" {
+			node.Edge = &s
+		}
 		node.FreeDiskMiB, _ = freeDiskMiB(workRoot)
 		if node.GPUFound != "" {
 			node.GPUUsedMiB = gpuUse.read()

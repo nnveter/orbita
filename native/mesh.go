@@ -1,7 +1,7 @@
 package main
 
 // Communication between the parts of a distributed task. Parts of a group
-// with Plan.Mesh start together (gang scheduling) and talk through Main:
+// with Plan.Mesh start together and talk through their worker or Main:
 // barriers, a key-value store, all-reduce of number vectors and gather.
 // That suits synchronous algorithms such as data-parallel training with
 // gradient averaging. Each part gets CLUSTER_MESH_URL, CLUSTER_MESH_TOKEN,
@@ -58,10 +58,14 @@ func (q *queue) meshFor(group, token string) *meshGroup {
 	defer meshMu.Unlock()
 	g := meshGroups[group]
 	if g == nil {
-		g = &meshGroup{token: root.MeshToken, parts: root.Plan.Parts, rounds: map[string]*meshRound{}, kv: map[string][]byte{}, kvWait: map[string]chan struct{}{}}
+		g = newMeshGroup(root.MeshToken, root.Plan.Parts)
 		meshGroups[group] = g
 	}
 	return g
+}
+
+func newMeshGroup(token string, parts int) *meshGroup {
+	return &meshGroup{token: token, parts: parts, rounds: map[string]*meshRound{}, kv: map[string][]byte{}, kvWait: map[string]chan struct{}{}}
 }
 
 // dropMesh forgets the state of groups that ended.
@@ -81,11 +85,29 @@ func (q *queue) meshAPI(w http.ResponseWriter, r *http.Request) {
 	group, op, _ := strings.Cut(rest, "/")
 	q.Lock()
 	g := q.meshFor(group, r.Header.Get("X-Mesh-Token"))
+	root, _ := q.find(group)
 	q.Unlock()
 	if g == nil {
 		http.Error(w, "Группа не найдена, завершена или ключ обмена неверен", http.StatusForbidden)
 		return
 	}
+	if root.MeshSite != nil {
+		http.NewResponseController(w).SetWriteDeadline(time.Now().Add(meshWait + time.Minute))
+		cw := &countWriter{ResponseWriter: w}
+		if root.MeshSite.Origin == "" {
+			q.meshOverTunnel(cw, r, *root.MeshSite)
+		} else {
+			forwardMesh(cw, r, root.MeshSite.Origin)
+		}
+		q.mainBytes.Add(uint64(max(0, r.ContentLength) + cw.bytes))
+		return
+	}
+	cw := &countWriter{ResponseWriter: w}
+	g.serve(cw, r, op)
+	q.mainBytes.Add(uint64(max(0, r.ContentLength) + cw.bytes))
+}
+
+func (g *meshGroup) serve(w http.ResponseWriter, r *http.Request, op string) {
 	http.NewResponseController(w).SetWriteDeadline(time.Now().Add(meshWait + time.Minute))
 	body, err := io.ReadAll(io.LimitReader(r.Body, meshMaxBody+1))
 	if err != nil || len(body) > meshMaxBody {
@@ -291,7 +313,7 @@ func (q *queue) gangReady(root Job, waiting int) bool {
 			free.MiB -= held.MiB
 		}
 		if need.CPU > 0 && need.MiB > 0 {
-			slots += max(0, min(free.CPU/need.CPU, free.MiB/need.MiB))
+			slots += max(0, min(free.CPU/need.CPU, free.MiB/need.MiB, q.taskSlots(p.Name)-len(q.leased(session))))
 		}
 	}
 	return slots >= waiting

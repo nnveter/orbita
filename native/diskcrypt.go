@@ -2,7 +2,7 @@ package main
 
 // Whether the disk under the agent's work folder is encrypted by the
 // operating system: BitLocker on Windows, FileVault on macOS, dm-crypt
-// (LUKS, also under LVM) on Linux. Code that runs must lie in the clear for
+// (LUKS, also under LVM) on Linux, the data partition on Android. Code that runs must lie in the clear for
 // the operating system to start it, as with BitLocker itself: the disk
 // encryption of the device is what keeps it unreadable at rest. Main can
 // run code only on devices that report "on".
@@ -50,6 +50,9 @@ func diskEncryption(dir string) string {
 		return "off"
 	case "linux":
 		return linuxCrypt(abs)
+	case "android":
+		// Android encrypts its data partition by itself since version 10.
+		return map[string]string{"encrypted": "on", "unencrypted": "off"}[output(5*time.Second, "/system/bin/getprop", "ro.crypto.state")]
 	}
 	return ""
 }

@@ -34,6 +34,7 @@ var agentStorage = map[string]string{
 
 func (s *server) serve(w http.ResponseWriter, r *http.Request) {
 	q, admin, worker := s.queue, s.admin, s.worker
+	q.fromGateway(r)
 	// Hosted services first: their responses must not carry the panel's headers.
 	if id, prefix, ok := q.resolve(r); ok {
 		if target, redirect := strings.CutPrefix(id, "redirect:"); redirect {
@@ -45,6 +46,15 @@ func (s *server) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		q.proxy(w, r, id, prefix)
+		return
+	}
+	if strings.HasPrefix(r.URL.Path, "/gateway/") {
+		w.Header().Set("Cache-Control", "no-store")
+		if r.Method != "POST" || !q.gatewayAllowed(bearer(r)) {
+			http.Error(w, "forbidden", 403)
+			return
+		}
+		q.gatewayControl(w, r)
 		return
 	}
 	r = withActor(r)
@@ -86,6 +96,11 @@ func (s *server) serve(w http.ResponseWriter, r *http.Request) {
 	if strings.HasPrefix(r.URL.Path, "/share/") {
 		w.Header().Set("Cache-Control", "no-store")
 		q.sharePage(w, r)
+		return
+	}
+	if r.URL.Path == "/mesh/control" {
+		w.Header().Set("Cache-Control", "no-store")
+		s.agentRequest(w, r)
 		return
 	}
 	if strings.HasPrefix(r.URL.Path, "/mesh/") {
@@ -148,6 +163,10 @@ func (s *server) serveAgentFile(w http.ResponseWriter, r *http.Request, platform
 		s.serveExtension(w, r)
 		return
 	}
+	if strings.HasPrefix(platform, "install") {
+		s.serveInstaller(w, r, platform)
+		return
+	}
 	key := bearer(r)
 	allowed := q.permits(r, s.admin, permDevicesConnect)
 	if !allowed && len(key) >= 32 && len(key) <= 256 {
@@ -157,6 +176,9 @@ func (s *server) serveAgentFile(w http.ResponseWriter, r *http.Request, platform
 			allowed = allowed || subtle.ConstantTimeCompare([]byte(k), []byte(h)) == 1
 		}
 		allowed = allowed || q.joinToken(h) >= 0
+		if _, ok := q.gatewayName(key); ok {
+			allowed = true
+		}
 		q.Unlock()
 		allowed = allowed || worker != "" && subtle.ConstantTimeCompare([]byte(key), []byte(worker)) == 1
 	}
@@ -165,6 +187,10 @@ func (s *server) serveAgentFile(w http.ResponseWriter, r *http.Request, platform
 		return
 	}
 	http.NewResponseController(w).SetWriteDeadline(time.Now().Add(10 * time.Minute))
+	if arch, ok := strings.CutPrefix(platform, "docker-"); ok {
+		serveDockerContext(w, arch)
+		return
+	}
 	serveAgent(w, platform)
 }
 
@@ -231,8 +257,17 @@ func (s *server) agentRequest(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	switch path {
+	case "/mesh/control":
+		permits := q.meshPermits(p, h)
+		q.Unlock()
+		if permits == nil {
+			http.Error(w, "worker session not registered", 403)
+			return
+		}
+		writeReply(w, permits, nil)
+		return
 	case "/config":
-		out := agentConfig{q.Agents[p.Name], q.updateFor(p.Node)}
+		out := agentConfig{AgentSettings: q.Agents[p.Name], Update: q.updateFor(p.Node), Exchange: q.peerMode(p.Name), Gateways: q.gatewayURLs(), Gateway: q.gatewayOrder(p.Name)}
 		q.Unlock()
 		writeReply(w, out, nil)
 		return
@@ -254,6 +289,10 @@ func (s *server) agentRequest(w http.ResponseWriter, r *http.Request) {
 	for {
 		var jobs []Job
 		jobs, err = q.poll(p, now, h)
+		if n, ok := q.nodes[p.Session]; ok {
+			n.IP = remoteAddr(r)
+			q.nodes[p.Session] = n
+		}
 		out = jobs
 		if err != nil || wait <= 0 || !sameAssignment(jobs, p.Active) || !now.Before(deadline) {
 			break
@@ -525,7 +564,7 @@ func (s *server) submitRequest(w http.ResponseWriter, r *http.Request, user, bos
 	writeReply(w, out, e)
 }
 
-var mimes = map[string]string{"/": "text/html; charset=utf-8", "/connect": "text/html; charset=utf-8", "/connect.js": "text/javascript; charset=utf-8", "/app.js": "text/javascript; charset=utf-8", "/style.css": "text/css; charset=utf-8", "/latin.woff2": "font/woff2", "/cyrillic.woff2": "font/woff2", "/art.js": "text/javascript; charset=utf-8", "/favicon.svg": "image/svg+xml", "/theme.js": "text/javascript; charset=utf-8", "/hosting.js": "text/javascript; charset=utf-8", "/users.js": "text/javascript; charset=utf-8", "/roles.js": "text/javascript; charset=utf-8", "/storage.js": "text/javascript; charset=utf-8", "/project.js": "text/javascript; charset=utf-8", "/newtask.js": "text/javascript; charset=utf-8", "/settings.js": "text/javascript; charset=utf-8"}
+var mimes = map[string]string{"/": "text/html; charset=utf-8", "/connect": "text/html; charset=utf-8", "/connect.js": "text/javascript; charset=utf-8", "/app.js": "text/javascript; charset=utf-8", "/style.css": "text/css; charset=utf-8", "/latin.woff2": "font/woff2", "/cyrillic.woff2": "font/woff2", "/art.js": "text/javascript; charset=utf-8", "/favicon.svg": "image/svg+xml", "/theme.js": "text/javascript; charset=utf-8", "/hosting.js": "text/javascript; charset=utf-8", "/users.js": "text/javascript; charset=utf-8", "/roles.js": "text/javascript; charset=utf-8", "/storage.js": "text/javascript; charset=utf-8", "/project.js": "text/javascript; charset=utf-8", "/newtask.js": "text/javascript; charset=utf-8", "/settings.js": "text/javascript; charset=utf-8", "/network.js": "text/javascript; charset=utf-8", "/devices.js": "text/javascript; charset=utf-8"}
 
 // serveModule streams a leased task's WASI module. Called with q locked.
 func (q *queue) serveModule(w http.ResponseWriter, r *http.Request, p Poll, key string) {

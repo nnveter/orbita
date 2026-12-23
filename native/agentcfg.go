@@ -29,6 +29,54 @@ type AgentSettings struct {
 	// copies are not replaced, until MaintenanceUntil (0: until turned off).
 	Maintenance      bool  `json:",omitempty"`
 	MaintenanceUntil int64 `json:",omitempty"`
+	// Peer: exchange with other devices, "" follows the cluster.
+	Peer string `json:",omitempty"`
+	// Limits Main keeps itself, so agents of any version follow them:
+	// video memory for tasks, space for the storage out of DiskMiB, and how
+	// many tasks run at once. 0 is no limit of its own.
+	GPUMiB, StorageMiB, MaxTasks int `json:",omitempty"`
+	// Gateway is the domain this device serves visitors at; GatewayForce goes
+	// on though DNS shows another address, e.g. of a proxy in front.
+	Gateway      string `json:",omitempty"`
+	GatewayForce bool   `json:",omitempty"`
+}
+
+// videoMiB is the video memory a device offers to tasks. Called with q locked.
+func (q *queue) videoMiB(n Node) int {
+	if l := q.Agents[n.Name].GPUMiB; l > 0 && n.GPUMiB > 0 {
+		return min(l, n.GPUMiB)
+	}
+	return n.GPUMiB
+}
+
+// videoFits tells whether the card could ever run j. A task that takes the
+// whole card would step over a limit, so it needs a card without one.
+func (q *queue) videoFits(j Job, n Node) bool {
+	have := q.videoMiB(n)
+	return !j.GPU || n.GPU != "" && j.GPUMiB <= have && (j.GPUMiB > 0 || have == n.GPUMiB)
+}
+
+// taskSlots is how many tasks a device may run at once.
+func (q *queue) taskSlots(name string) int {
+	if l := q.Agents[name].MaxTasks; l > 0 {
+		return min(l, maxAssigned)
+	}
+	return maxAssigned
+}
+
+// storageMiB is the space the storage may take on a device.
+func (q *queue) storageMiB(n Node) int {
+	if l := q.Agents[n.Name].StorageMiB; l > 0 {
+		return min(l, n.DiskMiB)
+	}
+	return n.DiskMiB
+}
+
+// storageFree is the room left for chunks: within the offered disk, within the
+// storage's own limit, and never the last GiB of the volume.
+func (q *queue) storageFree(session string) int {
+	p := q.nodes[session]
+	return min(p.DiskMiB-q.reservedDisk(session), p.FreeDiskMiB-1024, q.storageMiB(p.Node)-q.catalog.stored[p.Name])
 }
 
 // applyLimits is off in tests, which must not limit their own process.
@@ -36,6 +84,7 @@ var applyLimits = true
 
 // agent is the running worker with its launch settings and current state.
 type agent struct {
+	gate                   gatewayRunner
 	base, key              string
 	node                   Node
 	programs               map[string]Program
@@ -45,6 +94,10 @@ type agent struct {
 	profilesFile           string
 	hostListen, hostPublic string
 	hoster                 *hoster
+	storer                 *storer
+	mesh                   *meshWorker
+	peerLaunch             peerLaunch
+	peerListen             string // where the listener is open now
 	applied                AgentSettings
 	checked                time.Time
 	// Self-update (update.go): the agent Main serves, whether to follow it.
@@ -68,6 +121,11 @@ func (a *agent) refresh() {
 	a.update = cfg.Update
 	if cfg.Rev != a.applied.Rev {
 		a.apply(cfg.AgentSettings)
+	}
+	a.applyPeer(cfg.Exchange)
+	a.gate.follow(cfg.Gateway, a.base)
+	if a.hoster != nil {
+		a.hoster.setGateways(cfg.Gateways)
 	}
 }
 

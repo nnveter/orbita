@@ -327,8 +327,22 @@ func (q *queue) commit(db database, onlyChunks bool) error {
 				change.core = data
 			}
 		}
+		if q.claims != nil {
+			for id, j := range change.jobs {
+				if _, held := q.claims[id]; !held {
+					continue
+				}
+				old, _ := q.find(id)
+				if j == nil || j.State != "pending" || j.Attempts != old.Attempts {
+					change.release = append(change.release, id)
+				}
+			}
+		}
 		if err = q.pg.save(change); err != nil {
 			return err
+		}
+		for _, id := range change.release {
+			delete(q.claims, id)
 		}
 		if change.core != nil {
 			q.savedCore = change.core

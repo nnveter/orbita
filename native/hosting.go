@@ -28,6 +28,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -185,9 +186,13 @@ type hostInfo struct {
 	Checked                  time.Time
 	Probing                  bool
 	tunnels                  chan net.Conn
+	// tunnelAt is when a tunnel last arrived, in Unix seconds; gateways use
+	// it to tell a busy device from one that is gone.
+	tunnelAt atomic.Int64
 }
 
 type serviceTraffic struct {
+	bytes              uint64 // with edgeOnly: sent since the last report
 	Requests, Failures uint64
 	// Active requests now and their peak since the last sample.
 	Active, Peak int
@@ -196,8 +201,11 @@ type serviceTraffic struct {
 	served     time.Time // the last request a copy answered
 	// Desired copies under the load policy; 0 until the first sample.
 	Desired int
-	last    uint64
-	at, low time.Time
+	// gateways holds the peaks independent gateways reported since the last
+	// sample: each sees only its own visitors.
+	gateways map[string]int
+	last     uint64
+	at, low  time.Time
 }
 
 // failed counts a request no copy answered. The service may have been
@@ -224,10 +232,15 @@ func (q *queue) autoscale(now time.Time) {
 		if !t.at.IsZero() {
 			if dt := now.Sub(t.at).Seconds(); dt > 0 {
 				t.Rate += alpha * (float64(t.Requests-t.last)/dt - t.Rate)
-				t.Load += alpha * (float64(t.Peak) - t.Load)
+				peak := t.Peak
+				for _, n := range t.gateways {
+					peak += n
+				}
+				t.Load += alpha * (float64(peak) - t.Load)
 			}
 		}
 		t.last, t.at, t.Peak = t.Requests, now, t.Active
+		clear(t.gateways)
 		lo, hi := s.Replicas, max(s.Replicas, s.MaxReplicas)
 		if s.Scale.Mode != "load" {
 			t.Desired, t.low = 0, time.Time{}
@@ -847,6 +860,7 @@ type route struct {
 	replica, session, direct, secret string
 	rtt                              time.Duration
 	tunnels                          chan net.Conn
+	tunnelAt                         *atomic.Int64
 }
 
 func (q *queue) routes(s *Service) []route {
@@ -863,10 +877,15 @@ func (q *queue) routes(s *Service) []route {
 		if r.Service != s.ID || h == nil || r.State != "running" && (running || !r.Served) {
 			continue
 		}
+		// Agents renew idle tunnels every 50 seconds. An empty pool of a
+		// device in touch means a burst: the next tunnel is on its way.
+		if q.edgeOnly && len(h.tunnels) == 0 && time.Now().Unix()-h.tunnelAt.Load() > 75 {
+			continue
+		}
 		if r.Draining && fresh {
 			continue // the new version already serves
 		}
-		rt := route{replica: r.ID, session: r.Session, secret: h.Secret, tunnels: h.tunnels, rtt: 40*time.Millisecond + h.TunnelRTT}
+		rt := route{replica: r.ID, session: r.Session, secret: h.Secret, tunnels: h.tunnels, tunnelAt: &h.tunnelAt, rtt: 40*time.Millisecond + h.TunnelRTT}
 		if h.Direct != "" {
 			rt.direct, rt.rtt = h.Direct, h.DirectRTT
 		}
@@ -887,6 +906,12 @@ type bufConn struct {
 
 func (c *bufConn) Read(b []byte) (int, error) { return c.r.Read(b) }
 
+// refusedError is the answer of a device that does not run the replica any
+// more: its other tunnels would say the same.
+type refusedError string
+
+func (e refusedError) Error() string { return string(e) }
+
 // handshake opens a replica stream on a raw connection.
 func handshake(c net.Conn, line string) (net.Conn, error) {
 	c.SetDeadline(time.Now().Add(5 * time.Second))
@@ -899,7 +924,7 @@ func handshake(c net.Conn, line string) (net.Conn, error) {
 		return nil, err
 	}
 	if reply != "OK\n" {
-		return nil, errors.New(strings.TrimSpace(reply))
+		return nil, refusedError(strings.TrimSpace(reply))
 	}
 	c.SetDeadline(time.Time{})
 	return &bufConn{c, br}, nil
@@ -930,7 +955,13 @@ func dialRoute(ctx context.Context, rt route) (net.Conn, error) {
 				return bc, nil
 			}
 			c.Close() // stale tunnel, try the next one
+			if _, refused := err.(refusedError); refused {
+				return nil, err
+			}
 		case <-deadline.C:
+			if rt.tunnelAt != nil {
+				rt.tunnelAt.Store(0) // gone, until it brings a new tunnel
+			}
 			return nil, errors.New("no tunnel available")
 		case <-ctx.Done():
 			return nil, ctx.Err()
@@ -1003,7 +1034,7 @@ func (q *queue) proxy(w http.ResponseWriter, r *http.Request, id, prefix string)
 		// A device that just dropped out usually returns, or the copy starts
 		// elsewhere: visitors wait a little instead of seeing an error.
 		recent := now.Sub(q.traffic[id].served) < 5*time.Minute
-		waking = len(routes) == 0 && !stopped && (asleep || starting || recent)
+		waking = len(routes) == 0 && !stopped && !q.edgeOnly && (asleep || starting || recent)
 	}
 	q.Unlock()
 	if s == nil {
@@ -1153,6 +1184,7 @@ func (q *queue) tunnel(w http.ResponseWriter, r *http.Request, keyHash string) {
 		return
 	}
 	keepNewest(h.tunnels, conn)
+	h.tunnelAt.Store(time.Now().Unix())
 }
 
 // keepNewest adds an idle connection to a pool, dropping the oldest from a
@@ -1548,7 +1580,9 @@ type inviteView struct {
 	Roles            []string `json:",omitempty"`
 }
 type hostingView struct {
-	Domain   string
+	Domain string
+	// Gates are the gateways the domains of projects may lead to.
+	Gates    []gatewayAddress `json:",omitempty"`
 	Projects []projectView
 	Settings *Settings `json:",omitempty"`
 	Services []serviceView
@@ -1640,7 +1674,7 @@ func (q *queue) whyWaiting(s *Service) string {
 
 // hostingView builds the hosting state; tenant limits it to the user's own services.
 func (q *queue) hostingView(t *Tenant) hostingView {
-	v := hostingView{Domain: q.domain, Services: []serviceView{}, Hosts: []hostView{}, Projects: []projectView{}}
+	v := hostingView{Domain: q.domain, Gates: q.gatewayAddresses(), Services: []serviceView{}, Hosts: []hostView{}, Projects: []projectView{}}
 	for _, p := range q.Projects {
 		if t == nil || p.Owner == t.ID {
 			v.Projects = append(v.Projects, q.projectView(p))

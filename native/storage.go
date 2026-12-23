@@ -168,7 +168,7 @@ func (q *queue) storeConn(session string, wait time.Duration) (net.Conn, error) 
 			}
 			c.Close() // a stale connection, try the next one
 		case <-timer.C:
-			return nil, errors.New("устройство хранения не отвечает")
+			return nil, errNoAnswer
 		}
 	}
 }
@@ -237,7 +237,7 @@ func (q *queue) storageHolders(owner string, needMiB int, exclude []string) []ho
 		if !p.Storage || q.Paused[p.Name] || q.Agents[p.Name].Drain || q.resting(p.Name) || slices.Contains(exclude, p.Name) || owner != "" && !q.Shared[p.Name] {
 			continue
 		}
-		free := min(p.DiskMiB-q.reservedDisk(session), p.FreeDiskMiB-1024)
+		free := q.storageFree(session)
 		if m := q.machineOf(p.Name); free >= needMiB && !used[m] {
 			out = append(out, holder{session, p.Name, m, free})
 		}
@@ -528,6 +528,7 @@ func (q *queue) uploadWith(ctx context.Context, body io.Reader, f StoredFile, ch
 		f.Chunks = append(f.Chunks, digest)
 		f.Sizes = append(f.Sizes, size)
 		f.Size += size
+		q.mainBytes.Add(uint64(size))
 		if len(f.Chunks) > maxChunks {
 			return f, bad(fmt.Sprintf("Файл делится больше чем на %d частей; увеличьте размер части", maxChunks))
 		}
@@ -562,6 +563,29 @@ func indexByteFrom(b []byte, c byte, from int) int {
 // openBlob reads a chunk from Main or from a device that keeps it, trying
 // each in turn; prefer avoids the device that asks for it.
 func (q *queue) openBlob(digest, avoid string, offset, length int64) (io.ReadCloser, int64, error) {
+	rd, n, err := q.findBlob(digest, avoid, offset, length)
+	if err != nil {
+		return nil, 0, err
+	}
+	return struct {
+		io.Reader
+		io.Closer
+	}{&throughMain{rd, &q.mainBytes}, rd}, n, nil
+}
+
+// throughMain counts data Main passes itself.
+type throughMain struct {
+	r io.Reader
+	n *atomic.Uint64
+}
+
+func (t *throughMain) Read(b []byte) (int, error) {
+	n, err := t.r.Read(b)
+	t.n.Add(uint64(n))
+	return n, err
+}
+
+func (q *queue) findBlob(digest, avoid string, offset, length int64) (io.ReadCloser, int64, error) {
 	q.Lock()
 	b, ok := q.Blobs[digest]
 	var sessions, buckets []string
@@ -628,6 +652,9 @@ func (q *queue) openBlob(digest, avoid string, offset, length int64) (io.ReadClo
 	return nil, 0, errors.New("данные недоступны: устройства с копиями этого куска не в сети")
 }
 
+// errNoAnswer: the device is listed as connected, but does not react.
+var errNoAnswer = errors.New("устройство хранения не отвечает")
+
 var errNoPlace = errors.New("нет устройства для новой копии")
 
 // copyBlob makes one more copy of a chunk on another device.
@@ -639,19 +666,36 @@ func (q *queue) copyBlob(digest string, owner string) error {
 	if len(hs) == 0 {
 		return errNoPlace
 	}
-	if hs[0].session == "" {
-		return q.copyToS3(hs[0].name, digest)
+	// A device that died a moment ago still looks connected and may well be
+	// the emptiest one: go on to the next instead of waiting for a retry.
+	var err error
+	for _, h := range hs[:min(3, len(hs))] {
+		if h.session == "" {
+			return q.copyToS3(h.name, digest)
+		}
+		if err = q.copyTo(digest, h); err != errNoAnswer {
+			return err
+		}
+	}
+	return err
+}
+
+func (q *queue) copyTo(digest string, dest holder) error {
+	if ok, err := q.peerCopy(digest, dest); ok {
+		return q.addHolder(digest, dest.name)
+	} else if err != nil {
+		return err
 	}
 	src, size, err := q.openBlob(digest, "", 0, 0)
 	if err != nil {
 		return err
 	}
 	defer src.Close()
-	c, err := q.storeConn(hs[0].session, 5*time.Second)
+	c, err := q.storeConn(dest.session, 5*time.Second)
 	if err != nil {
 		return err
 	}
-	s := &sink{name: hs[0].name, conn: c}
+	s := &sink{name: dest.name, conn: c}
 	io.WriteString(c, "PUT\n")
 	buf := make([]byte, 1<<20)
 	reader := q.limitRepair(src)
@@ -694,6 +738,10 @@ func (q *queue) dropHolder(digest, name string) {
 
 // deleteOn removes a chunk from a device.
 func (q *queue) deleteOn(name, digest string) error {
+	if !q.leading() {
+		// Another Main may already count on this copy.
+		return errors.New("этот Main больше не управляет кластером")
+	}
 	if strings.HasPrefix(name, s3HolderPrefix) {
 		return q.deleteFromS3(name, digest)
 	}
@@ -780,6 +828,19 @@ func (q *queue) serveBlob(w http.ResponseWriter, r *http.Request, p Poll, key st
 		http.Error(w, "Нет активного задания", http.StatusForbidden)
 		return
 	}
+	if mode := r.URL.Query().Get("peer"); !plain && (mode == "direct" || mode == "relay") {
+		for _, relay := range []bool{false, true} {
+			if !relay && mode == "relay" {
+				continue
+			}
+			if route, ok := q.peerRoute(digest, p.Session, relay); ok {
+				w.Header().Set("Content-Type", peerContentType)
+				w.Header().Set("Cache-Control", "no-store")
+				json.NewEncoder(w).Encode(route)
+				return
+			}
+		}
+	}
 	rd, size, err := q.openBlob(digest, p.Name, 0, 0)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusServiceUnavailable)
@@ -800,6 +861,9 @@ func (q *queue) serveBlob(w http.ResponseWriter, r *http.Request, p Poll, key st
 
 // storer keeps chunks in a folder and answers Main over idle connections.
 type storer struct {
+	peer      atomic.Pointer[peerListener]
+	peerOn    atomic.Bool
+	mesh      atomic.Pointer[meshWorker]
 	base, key string
 	node      Node
 	dir       string
@@ -813,13 +877,27 @@ type storer struct {
 var blobDir string
 
 func startStorage(base, key string, node Node, dir string) *storer {
+	return startStorageWithPeer(base, key, node, dir, nil)
+}
+
+func startStorageWithPeer(base, key string, node Node, dir string, peer *peerListener) *storer {
 	os.MkdirAll(dir, 0o700)
 	s := &storer{base: base, key: key, node: node, dir: dir}
+	s.peer.Store(peer)
+	s.peerOn.Store(node.Peer)
 	s.ctx, s.cancel = context.WithCancel(context.Background())
 	s.client = &http.Client{Transport: &http.Transport{
 		Proxy: http.ProxyFromEnvironment, TLSNextProto: map[string]func(string, *tls.Conn) http.RoundTripper{},
 		DialContext: (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
 	}}
+	// Inputs a killed run left behind. Another agent may share the folder.
+	if parts, _ := filepath.Glob(filepath.Join(workDir("tmp"), ".put-peer-*")); len(parts) > 0 {
+		for _, p := range parts {
+			if i, err := os.Stat(p); err == nil && time.Since(i.ModTime()) > time.Hour {
+				os.Remove(p)
+			}
+		}
+	}
 	// Unfinished writes of an earlier run.
 	if parts, _ := filepath.Glob(filepath.Join(dir, ".put-*")); len(parts) > 0 {
 		for _, p := range parts {
@@ -830,7 +908,12 @@ func startStorage(base, key string, node Node, dir string) *storer {
 	return s
 }
 
-func (s *storer) stop() { s.cancel() }
+func (s *storer) stop() {
+	s.cancel()
+	if p := s.peer.Load(); p != nil {
+		p.Close()
+	}
+}
 
 func (s *storer) keep() {
 	for s.ctx.Err() == nil {
@@ -892,6 +975,8 @@ func (s *storer) tunnel() {
 				return
 			}
 			s.idle.Add(-1) // busy now; keep() opens a replacement
+		} else {
+			timer.Stop()
 		}
 		if err != nil {
 			return
@@ -899,6 +984,7 @@ func (s *storer) tunnel() {
 		if !s.serve(strings.TrimSpace(line), br, rwc) {
 			return
 		}
+		timer.Reset(50 * time.Second)
 	}
 }
 
@@ -909,6 +995,10 @@ func (s *storer) serve(line string, r *bufio.Reader, w io.Writer) bool {
 		return false
 	}
 	switch f[0] {
+	case "MESH":
+		s.meshOver(r, w)
+	case "PEER":
+		return s.peerCommand(strings.TrimPrefix(line, "PEER "), w)
 	case "PING":
 		io.WriteString(w, "PONG\n")
 		return true

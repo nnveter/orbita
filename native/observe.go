@@ -55,6 +55,10 @@ func remoteAddr(r *http.Request) string {
 // record appends one administrator action to a rotating JSON-lines file.
 func (q *queue) record(r *http.Request, action, target, name, detail string) {
 	e := auditEntry{Time: time.Now().Unix(), Action: action, Target: target, Name: name, Detail: detail, From: remoteAddr(r), By: actorOf(r)}
+	q.writeAudit(e)
+}
+
+func (q *queue) writeAudit(e auditEntry) {
 	b, err := json.Marshal(e)
 	if err != nil {
 		return
@@ -123,6 +127,8 @@ func (q *queue) metrics(w io.Writer) {
 	put("orbita_info", "Main version.", "gauge", fmt.Sprintf(`{version="%s"} 1`, version))
 	put("orbita_start_time_seconds", "Main start time.", "gauge", fmt.Sprintf(" %d", q.started.Unix()))
 	put("orbita_nodes_online", "Connected agents.", "gauge", fmt.Sprintf(" %d", len(q.nodes)))
+	put("orbita_peer_repair_bytes_total", "Verified repair bytes received by agents outside Main.", "counter",
+		fmt.Sprintf(`{route="direct"} %d`, q.stats.DirectBytes), fmt.Sprintf(`{route="relay"} %d`, q.stats.RelayBytes))
 	put("orbita_storage_waiting_for_device", "Chunks waiting for another computer or bucket.", "gauge", fmt.Sprintf(" %d", len(q.repair.unplaced.pos)))
 	put("orbita_storage_unavailable", "Referenced chunks with no reachable copy.", "gauge", fmt.Sprintf(" %d", len(q.repair.unavailable)))
 	put("orbita_storage_queued", "Chunks in the current repair and cleanup queue.", "gauge", fmt.Sprintf(" %d", len(q.repair.queued)))

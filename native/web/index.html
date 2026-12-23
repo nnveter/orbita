@@ -14,6 +14,8 @@
     <script defer src="/users.js"></script>
     <script defer src="/roles.js"></script>
     <script defer src="/storage.js"></script>
+    <script defer src="/devices.js"></script>
+    <script defer src="/network.js"></script>
     <script defer src="/settings.js"></script>
     <script defer src="/newtask.js"></script>
     <script defer src="/project.js"></script>
@@ -54,6 +56,7 @@
           <a href="#storage"><span data-icon="storage"></span><b>Хранилище</b></a>
           <small class="navGroup admin">Кластер</small>
           <a href="#nodes"><span data-icon="devices"></span><b>Устройства</b><em id="navNodes"></em></a>
+          <a href="#network"><span data-icon="share"></span><b>Сеть</b></a>
           <a href="#users"><span data-icon="users"></span><b>Пользователи</b><em id="navUsers"></em></a>
           <a href="#account"><span data-icon="users"></span><b>Мой доступ</b></a>
           <a href="#log"><span data-icon="journal"></span><b>Журнал</b></a>
@@ -86,24 +89,18 @@
         <section id="view-home" class="view">
           <div id="start" class="start" hidden></div>
           <div id="kpis" class="kpis" aria-live="off"></div>
-          <div class="split">
-            <div class="block">
-              <div class="head"><h2>Устройства</h2><a class="more" href="#nodes">Подробнее</a></div>
-              <div id="lanes" class="lanes"></div>
-              <p class="legend">Ячейка соответствует одному CPU, цвет — занимающей его задаче, линия под ячейками — фактической нагрузке.</p>
-            </div>
-            <div class="block">
-              <div class="head"><h2>Требует внимания</h2><button class="more link" id="attnAll" type="button" hidden></button></div>
-              <div id="attention" class="attention"></div>
-            </div>
+          <div id="attnBlock" class="block" hidden>
+            <div class="head"><h2>Требует внимания</h2><button class="more link" id="attnAll" type="button" hidden></button></div>
+            <div id="attention" class="attention"></div>
           </div>
           <div class="block">
-            <div class="head"><h2>Выполняется сейчас</h2><a class="more" href="#jobs">Все задачи</a></div>
+            <div class="head"><h2>Устройства</h2><a class="more" href="#nodes">Все сведения</a></div>
+            <div id="lanes" class="lanes"></div>
+          </div>
+          <div id="netBlock" class="block" hidden></div>
+          <div class="block">
+            <div class="head"><h2>Задачи</h2><a class="more" href="#jobs">Все задачи</a></div>
             <div id="active" class="feed"></div>
-          </div>
-          <div class="block">
-            <div class="head"><h2>Недавно завершены</h2><a class="more" href="#jobs" data-status="done">История</a></div>
-            <div id="recent" class="feed"></div>
           </div>
         </section>
 
@@ -118,7 +115,7 @@
                 <option value="active">Сначала активные</option>
                 <option value="priority">По приоритету</option>
               </select>
-              <button id="purge" class="ghost" title="Удалить все завершённые задачи"><span data-icon="sweep"></span>Очистить историю</button>
+              <button id="purge" class="ghost" title="Удалить все завершённые задачи"><span data-icon="trash"></span>Очистить историю</button>
             </div>
           </div>
           <div class="tableWrap" role="region" aria-label="Задачи" tabindex="0">
@@ -129,11 +126,12 @@
 
         <section id="view-new" class="view" hidden><div id="newBody"></div></section>
 
+        <section id="view-network" class="view" hidden><div id="netBody"></div></section>
+
         <section id="view-nodes" class="view" hidden>
-          <div id="nodeList" class="devCards"></div>
-          <div class="block">
-            <div class="head"><h2>Ключи и общие токены</h2></div>
-            <p class="legend">По ключу подключается одно устройство, по общему токену — сколько угодно. Отзовите их, если устройства больше не должны работать в кластере.</p>
+          <div id="nodeList" class="lanes full"></div>
+          <div class="block" id="keyBlock" hidden>
+            <div class="head"><h2>Ключи доступа</h2></div>
             <div id="keyList" class="keys"></div>
           </div>
         </section>
@@ -160,19 +158,19 @@
 
         <section id="view-log" class="view" hidden>
           <div class="tableWrap" role="region" aria-label="Журнал действий" tabindex="0">
-            <table class="audit"><thead><tr><th>Время</th><th>Кто</th><th>Действие</th><th>Объект</th><th>Адрес</th></tr></thead><tbody id="auditList"></tbody></table>
+            <table class="audit"><thead><tr><th>Время</th><th>Инициатор</th><th>Действие</th><th>Объект</th><th>Адрес</th></tr></thead><tbody id="auditList"></tbody></table>
           </div>
         </section>
       </main>
     </div>
 
     <dialog id="sheet" class="sheet" closedby="any" aria-labelledby="sheetTitle">
-      <header><h2 id="sheetTitle"></h2><button class="ghost icon close" aria-label="Закрыть" data-icon="close"></button></header>
+      <header><h2 id="sheetTitle" tabindex="-1"></h2><button class="ghost icon close" aria-label="Закрыть" data-icon="close"></button></header>
       <div id="sheetBody" class="body"></div>
       <p class="error" role="alert"></p>
     </dialog>
     <dialog id="modal" class="modal" closedby="any" aria-labelledby="modalTitle">
-      <header><h2 id="modalTitle"></h2><button class="ghost icon close" aria-label="Закрыть" data-icon="close"></button></header>
+      <header><h2 id="modalTitle" tabindex="-1"></h2><button class="ghost icon close" aria-label="Закрыть" data-icon="close"></button></header>
       <div id="modalBody" class="body"></div>
       <p class="error" role="alert"></p>
     </dialog>

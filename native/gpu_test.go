@@ -42,7 +42,7 @@ func TestTasksShareVideoMemory(t *testing.T) {
 		t.Fatal("24 GB do not fit a 12 GB card")
 	}
 	// Memory other programs hold counts too.
-	busy := newGPURoom(Node{GPU: "RTX", GPUMiB: 12000, GPUUsedMiB: 11000})
+	busy := newGPURoom(Node{GPU: "RTX", GPUMiB: 12000, GPUUsedMiB: 11000}, 12000)
 	if busy.fits(Job{Task: Task{GPU: true, GPUMiB: 4000}}) {
 		t.Fatal("the card is busy with something else")
 	}

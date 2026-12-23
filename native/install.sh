@@ -29,7 +29,7 @@ DATA=/var/lib/orbita
 OPT=/opt/orbita
 STATE=$ETC/install.state
 LOG=/var/log/orbita-install.log
-IMAGE=local/cluster-node:1.7
+IMAGE=local/cluster-node:1.8
 
 ARGS=("$@")
 DRY=0 YES=0 UNINSTALL=0 PURGE=0
@@ -209,7 +209,9 @@ risky() {
 # change (section 3).
 restart_main() {
 	[ "$DRY" = 1 ] || info "Перезапуск Main…"
-	run "$@" || fail "Main не перезапущен; подробности в $LOG. Копия прежнего состояния: ${BACKUP:-нет}"
+	run "$@" && return 0
+	if roll_back; then fail "обновление не удалось, снова работает $FROM. Причина в $LOG"; fi
+	fail "Main не перезапущен; подробности в $LOG. Копия прежнего состояния: ${BACKUP:-нет}"
 }
 
 # main_api PATH BODY: a request with the administrator's key, which stays
@@ -217,6 +219,66 @@ restart_main() {
 main_api() {
 	curl --max-time 120 -fsS -K - "http://127.0.0.1:$PORT/$1" ${2:+-X POST -d "$2"} \
 		<<<"header = \"Authorization: Bearer $(sed -n 's/^CLUSTER_ADMIN_TOKEN=//p' "$ETC/main.env")\""
+}
+
+# newer A B: version A comes after version B.
+newer() { [ "$1" != "$2" ] && [ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | tail -1)" = "$1" ]; }
+
+# main_version prints the version of Main that answers on a port.
+main_version() {
+	curl --max-time 3 -fsS "http://127.0.0.1:$1/healthz" 2>/dev/null | sed -n 's/.*"Version":"\([0-9.]*\)".*/\1/p' || true
+}
+
+# docker_agent IMAGE NAME starts the agent next to Main. The old agent shares
+# the previous Main's network namespace: rejoin the current Main with the
+# original identity and volume.
+docker_agent() {
+	if [ -n "$old_agent" ]; then
+		run docker stop "$old_agent"
+		run docker rename "$old_agent" "orbita-agent-before-${old_agent:0:12}"
+	fi
+	run docker run -d --name "orbita-agent" --restart unless-stopped --network container:orbita-main \
+		--read-only --tmpfs /tmp:exec,size=2g -v orbita-agent-data:/data --cap-drop=ALL --security-opt=no-new-privileges \
+		--env-file "$ETC/agent.env" "$1" worker -server http://127.0.0.1:8080 -name "$2" -cpu max -memory-mib max -profiles /opt/orbita/docker.json
+}
+
+# roll_back returns the previous program after an update whose Main does not
+# answer. Only between versions that share the format of the database: Main
+# 1.6 and older must not open what a newer one has converted.
+roll_back() {
+	local i image
+	if [ -z "$BACKUP" ] || [ -z "$FROM" ] || newer 1.7 "$FROM"; then return 1; fi
+	warn "Новый Main не отвечает. Возвращаю версию $FROM…"
+	if [ "$MODE" = docker ]; then
+		docker logs --tail 50 orbita-main >>"$LOG" 2>&1 || true
+		[ -f "$BACKUP/compose.yaml" ] && cp -a "$BACKUP/compose.yaml" "$OPT/compose.yaml" &&
+			docker compose -p orbita -f "$OPT/compose.yaml" up -d main >>"$LOG" 2>&1 || return 1
+	else
+		journalctl -u orbita-main -n 50 --no-pager >>"$LOG" 2>&1 || true
+		# Files the update left alone are the same files as in the backup.
+		if [ -d "$BACKUP/opt" ]; then
+			rm -rf "$OPT.failed"
+			mv "$OPT" "$OPT.failed" && cp -a "$BACKUP/opt" "$OPT" || return 1
+			rm -rf "$OPT.failed"
+		fi
+		install -m 755 "$BACKUP/orbita" /usr/local/bin/orbita.new && mv /usr/local/bin/orbita.new /usr/local/bin/orbita || return 1
+		[ ! -f "$BACKUP/orbita-main.service" ] || cp -a "$BACKUP/orbita-main.service" /etc/systemd/system/ || return 1
+		systemctl daemon-reload
+		systemctl reset-failed orbita-main 2>/dev/null || true
+		systemctl restart orbita-main >>"$LOG" 2>&1 || return 1
+	fi
+	[ "$OLD_PORT" = "$PORT" ] || remember PORT "$OLD_PORT"
+	for ((i = 0; i < 90; i++)); do
+		if [ "$(main_version "$OLD_PORT")" = "$FROM" ]; then
+			if [ "$MODE" = docker ] && [ -n "$old_agent" ]; then
+				image=$(docker inspect -f '{{.Config.Image}}' orbita-main)
+				if docker_agent "$image" "$agent_name"; then run docker rm "$old_agent" || true; else warn "Агент на этом сервере не запущен; проверьте docker logs orbita-agent"; fi
+			fi
+			return 0
+		fi
+		sleep 1
+	done
+	return 1
 }
 
 # backup_state saves what an update may change: keys, the program and the
@@ -249,6 +311,9 @@ backup_state() {
 		fi
 	else
 		cp -a /usr/local/bin/orbita "$BACKUP/orbita"
+		# The agents Main hands out go back together with it. Hard links
+		# take no space; the update replaces the files, not their contents.
+		cp -al "$OPT" "$BACKUP/opt" 2>/dev/null || { rm -rf "$BACKUP/opt"; cp -a "$OPT" "$BACKUP/opt"; }
 		if [ -f "$DATA/jobs.json" ]; then
 			cp -a "$DATA/jobs.json" "$BACKUP/"
 			[ -f "$DATA/jobs.json.postgres" ] || saved=jobs.json
@@ -452,7 +517,35 @@ case "$EXISTING" in
 docker) [ "$DOCKER_OK" = 1 ] && docker ps --format '{{.Names}}' | grep -x orbita-main >/dev/null && UPDATING=1 ;;
 native) systemctl is-active --quiet orbita-main 2>/dev/null && UPDATING=1 ;;
 esac
-[ -n "$EXISTING" ] && warn "Орбита уже установлена ($EXISTING): будет обновление, ключи и данные сохраняются"
+VERSION=${IMAGE##*:}
+FROM="" OLD_PORT=$(recall PORT)
+if [ -z "$OLD_PORT" ] && [ "$UPDATING" = 1 ]; then
+	# Installed by hand: the port is in the configuration only.
+	if [ "$EXISTING" = docker ]; then
+		OLD_PORT=$(docker port orbita-main 8080/tcp 2>/dev/null | sed -n '1s/.*://p' || true)
+	else
+		OLD_PORT=$(sed -n 's/^ExecStart=.*-listen [^ ]*:\([0-9]*\).*/\1/p' /etc/systemd/system/orbita-main.service | tail -1)
+	fi
+fi
+[ "$UPDATING" = 0 ] || [ -z "$OLD_PORT" ] || FROM=$(main_version "$OLD_PORT")
+if [ -n "$FROM" ] && newer "$FROM" "$VERSION"; then
+	fail "установлена версия $FROM, а в комплекте более старая $VERSION. Скачайте свежий комплект"
+fi
+if [ -n "$EXISTING" ]; then
+	if [ -z "$FROM" ]; then
+		warn "Орбита уже установлена ($EXISTING): будет обновление до $VERSION, ключи и данные сохраняются"
+	elif [ "$FROM" = "$VERSION" ]; then
+		warn "Орбита $VERSION уже установлена ($EXISTING): программа и настройки будут записаны заново, ключи и данные сохраняются"
+	else
+		warn "Обновление Орбиты $FROM → $VERSION ($EXISTING): ключи и данные сохраняются"
+	fi
+fi
+# A standby does not answer until it leads: the checks below would take it
+# for a failed update and return the previous version.
+if { [ "$EXISTING" = native ] && systemctl cat orbita-main 2>/dev/null | grep -E '^ExecStart=.* -ha( |$)' >/dev/null; } ||
+	{ [ "$EXISTING" = docker ] && docker inspect -f '{{join .Config.Cmd " "}}' orbita-main 2>/dev/null | grep -E '(^| )-ha( |$)' >/dev/null; }; then
+	fail "этот Main работает в режиме -ha. Установщик обслуживает только одиночный Main: обновите контроллеры вручную по README, раздел 2.7"
+fi
 
 # ---- 2. Questions ----
 title "2. Параметры установки"
@@ -652,6 +745,7 @@ info "Не будет затронуто: другие контейнеры и �
 [ "$DRY" = 1 ] && { title "Команды (пробный запуск)"; }
 if [ "$UPDATING" = 1 ]; then
 	info "Перед изменениями состояние и ключи копируются в $BACKUPS."
+	[ -z "$FROM" ] || newer 1.7 "$FROM" || info "Если версия $VERSION не запустится, установщик вернёт $FROM."
 	restart_note="Main будет перезапущен: короткий перерыв в работе панели, сайтов и задач$([ "$MODE" = docker ] && [ "$AGENT" = yes ] && echo ', локальный агент переподключится' || true)"
 	if [ "$DRY" = 1 ]; then
 		printf '  %s[риск]%s %s\n' "$Y" "$N" "$restart_note"
@@ -859,10 +953,24 @@ fi
 # Main answers on its port.
 if [ "$DRY" = 0 ]; then
 	tries=0
+	# main_crashes: Main exits again and again. A long import of a database
+	# keeps one process running and is left alone.
+	main_crashes() {
+		if [ "$MODE" = docker ]; then
+			[ "$(docker inspect -f '{{.RestartCount}}' orbita-main 2>/dev/null || echo 0)" -ge 4 ]
+		else
+			[ "$(systemctl show -p NRestarts --value orbita-main 2>/dev/null || echo 0)" -ge 4 ]
+		fi
+	}
 	info "Ожидание запуска Main (перенос большой базы может занять несколько минут)…"
 	until health=$(curl --max-time 3 -fsS "http://127.0.0.1:$PORT/healthz" 2>/dev/null); do
 		tries=$((tries + 1))
-		[ "$tries" -lt 300 ] || fail "Main не отвечает на 127.0.0.1:$PORT. Копия прежнего состояния: ${BACKUP:-нет}. Проверьте ход миграции: $([ "$MODE" = docker ] && echo "docker logs orbita-main" || echo "journalctl -u orbita-main")"
+		if [ "$tries" -ge 300 ] || { [ "$tries" -ge 20 ] && main_crashes; }; then
+			if roll_back; then
+				fail "версия $VERSION не запустилась, снова работает $FROM. Данные не изменены. Причина в $LOG"
+			fi
+			fail "Main не отвечает на 127.0.0.1:$PORT. Копия прежнего состояния: ${BACKUP:-нет}. Проверьте ход миграции: $([ "$MODE" = docker ] && echo "docker logs orbita-main" || echo "journalctl -u orbita-main")"
+		fi
 		sleep 1
 	done
 	backend=PostgreSQL
@@ -1177,15 +1285,7 @@ if [ "$AGENT" = yes ]; then
 		fi
 		remember AGENT_NAME "$name"
 		if [ "$MODE" = docker ]; then
-			# The old agent shares the previous Main's network namespace.
-			# Rejoin the current Main with the original identity and volume.
-			if [ -n "$old_agent" ]; then
-				run docker stop "$old_agent"
-				run docker rename "$old_agent" "orbita-agent-before-${old_agent:0:12}"
-			fi
-			run docker run -d --name "orbita-agent" --restart unless-stopped --network container:orbita-main \
-				--read-only --tmpfs /tmp:exec,size=2g -v orbita-agent-data:/data --cap-drop=ALL --security-opt=no-new-privileges \
-				--env-file "$ETC/agent.env" "$IMAGE" worker -server http://127.0.0.1:8080 -name "$name" -cpu max -memory-mib max -profiles /opt/orbita/docker.json
+			docker_agent "$IMAGE" "$name"
 			[ "$(docker inspect -f '{{.State.Running}}' orbita-agent)" = true ] || fail "агент не запущен. Проверьте docker logs orbita-agent"
 			if [ -n "$old_agent" ]; then run docker rm "$old_agent"; fi
 		else

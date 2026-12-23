@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -77,7 +78,7 @@ func send(ctx context.Context, c *http.Client, base, path, secret string, in, ou
 }
 func main() {
 	if len(os.Args) < 2 {
-		log.Fatal("cluster key | version | main | worker | submit | status | download (use -h after command)")
+		log.Fatal("cluster key | version | main | gateway | worker | submit | status | download (use -h after command)")
 	}
 	cmd := os.Args[1]
 	f := flag.NewFlagSet(cmd, flag.ExitOnError)
@@ -88,7 +89,12 @@ func main() {
 	case "version":
 		fmt.Println("orbita", version, runtime.GOOS+"/"+runtime.GOARCH)
 		return
+	case "gateway":
+		runGateway(f)
+		return
 	case "main":
+		public := f.String("url", os.Getenv("ORBITA_CONTROLLER_URL"), "with -ha: origin of this controller for gateways, https://main-a.example.net")
+		ha := f.Bool("ha", false, "wait for PostgreSQL leadership, require shared -state storage")
 		addr := f.String("listen", "127.0.0.1:8080", "HTTP address behind TLS proxy")
 		state := f.String("state", "jobs.json", "legacy import and local data path")
 		f.Parse(os.Args[2:])
@@ -103,18 +109,51 @@ func main() {
 		if err != nil {
 			log.Fatal("ORBITA_REPAIR_MIBPS must be a non-negative integer")
 		}
-		q, err := openQueueWithDatabase(*state, os.Getenv("ORBITA_DATABASE_URL"))
+		// Check every setting before the election: a mistake must show at
+		// once, not when a standby has to take over.
+		gatewayKey := os.Getenv("CLUSTER_GATEWAY_TOKEN")
+		if k := gatewayKey; k != "" && (len(k) < 32 || len(k) > 256 || sameKey(k, admin) || sameKey(k, worker)) {
+			log.Fatal("use a separate CLUSTER_GATEWAY_TOKEN, 32-256 characters")
+		}
+		meshPeers, err := meshOrigins(os.Getenv("ORBITA_MESH_PEERS"))
 		if err != nil {
 			log.Fatal(err)
 		}
-		q.repair.bytesPerSecond = int64(rate) << 20
-		if q.pg != nil {
-			log.Print("Main state: PostgreSQL")
-			go func() { log.Fatal(q.pg.watch(context.Background())) }()
+		peers, err := peerAddresses(os.Getenv("ORBITA_PEERS"))
+		if err != nil {
+			log.Fatal(err)
 		}
 		if err := trustProxies(os.Getenv("ORBITA_TRUSTED_PROXIES")); err != nil {
 			log.Fatal(err)
 		}
+		if *ha {
+			ln, err := net.Listen("tcp", *addr)
+			if err != nil {
+				log.Fatal(err)
+			}
+			ln.Close()
+			host, _ := os.Hostname()
+			self = member{ID: host + " " + *addr, Host: host, Version: version}
+			if *public != "" {
+				if self.URL, err = clusterOrigin(*public); err != nil {
+					log.Fatal("-url: ", err)
+				}
+			}
+		}
+		q, err := openController(context.Background(), *state, os.Getenv("ORBITA_DATABASE_URL"), admin, worker, *ha)
+		if err != nil {
+			log.Fatal(err)
+		}
+		if q.pg != nil {
+			log.Print("Main state: PostgreSQL")
+			keep := q.pg.watch
+			if *ha {
+				keep = q.lead
+			}
+			go func() { log.Fatal(keep(context.Background())) }()
+		}
+		q.repair.bytesPerSecond = int64(rate) << 20
+		q.gatewayKey, q.meshPeers, q.peers = gatewayKey, meshPeers, peers
 		q.envDomain = hostingDomain()
 		q.sharedKey = worker != ""
 		q.applySettings()
@@ -137,6 +176,9 @@ func main() {
 		}
 		go func() {
 			for now := range time.Tick(5 * time.Second) {
+				if !q.leading() {
+					continue
+				}
 				q.Lock()
 				q.expire(now)
 				q.recordLoad(now)
@@ -148,6 +190,8 @@ func main() {
 				q.runCrons(now)
 				q.watchSites(now)
 				q.watchCluster(now)
+				q.watchNetwork(now)
+				q.failLostMesh(now)
 				q.dropMesh()
 				q.sendNotifications()
 				q.pruneDeployments()
@@ -158,6 +202,10 @@ func main() {
 		}()
 		go func() {
 			for now := range time.Tick(time.Minute) {
+				if !q.leading() {
+					continue
+				}
+				q.saveFlow() // often: a new leader goes on from here
 				q.recheckDomains(now)
 				q.pollGitHub()
 				if now.Minute()%5 == 0 {
@@ -165,9 +213,17 @@ func main() {
 				}
 			}
 		}()
+		go func() {
+			for now := range time.Tick(10 * time.Second) {
+				q.checkPeers(now, false)
+				if q.leading() {
+					q.checkGateways(now, "")
+				}
+			}
+		}()
 		q.loadStats()
 		go q.storageLoop()
-		s := &http.Server{Addr: *addr, Handler: q.api(admin, worker), ReadHeaderTimeout: 20 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: time.Minute, IdleTimeout: 2 * time.Minute}
+		s := &http.Server{Addr: *addr, Handler: q.controllerHandler(q.api(admin, worker)), ReadHeaderTimeout: 20 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: time.Minute, IdleTimeout: 2 * time.Minute}
 		log.Printf("main %s listening on %s", version, *addr)
 		log.Fatal(s.ListenAndServe())
 	case "storage":
@@ -200,8 +256,11 @@ func main() {
 	}
 	var name, target, profiles, profile, wasm, program, command, input, title string
 	var plan Plan
-	var gpu, allowCode, allowHosting, allowDocker, storage, autoUpdate bool
+	var gpu, allowCode, allowHosting, allowDocker, storage, autoUpdate, detach bool
 	var hostListen, hostPublic, hwid, labels string
+	var peerListen string
+	var meshListen string
+	var peer, peerRelay bool
 	var timeout, retries, priority int
 	var wait time.Duration
 	var id string
@@ -217,6 +276,11 @@ func main() {
 		f.BoolVar(&allowCode, "allow-code", false, "run programs uploaded by the administrator (trusted clusters only)")
 		f.BoolVar(&allowHosting, "allow-hosting", false, "run long-lived services (web apps, sites) assigned by Main")
 		f.BoolVar(&storage, "storage", true, "keep chunks of files from the cluster storage in the work folder")
+		f.BoolVar(&peer, "peer", false, "exchange encrypted chunks with other devices directly; -peer=false forbids it whatever the panel says")
+		f.StringVar(&meshListen, "mesh-listen", "", "serve Mesh groups behind a TLS proxy, e.g. 127.0.0.1:8792")
+		f.StringVar(&peerListen, "peer-listen", "", "TLS address for direct chunk reads, e.g. :8791 (enables -peer)")
+		f.BoolVar(&peerRelay, "peer-relay", false, "relay encrypted chunks via -peer-listen")
+		f.BoolVar(&detach, "detach", false, "Windows: keep the agent running in the background, with agent.log next to it")
 		f.BoolVar(&autoUpdate, "auto-update", true, "update this agent when Main has a newer one")
 		f.StringVar(&labels, "labels", "", "comma-separated labels of this device for task constraints, e.g. ssd,fast-net")
 		f.StringVar(&hwid, "hwid", "", "identity of the physical computer (default: detected); agents with the same one never keep the same data twice")
@@ -260,6 +324,13 @@ func main() {
 	u.Path = ""
 	if cmd == "worker" {
 		secret := token("WORKER")
+		if detach && os.Getenv(detachedEnv) != "worker" {
+			if err := background(); err != nil {
+				log.Fatal(err)
+			}
+			return
+		}
+		removeOldAgents()
 		cap, err := capacity()
 		if err != nil {
 			log.Fatal(err)
@@ -296,11 +367,16 @@ func main() {
 		disk := min(diskFlag.resolve(max(0, freeDisk-diskReserve(totalDisk))), capDisk)
 		log.Printf("work folder %s: %d GiB free, offering %d GiB", workRoot, freeDisk>>10, disk>>10)
 		n := Node{InputStream: true, ReadsBlobs: true, Storage: storage && disk > 0, Resources: r, Name: name, OS: runtime.GOOS, Arch: runtime.GOARCH, Session: rand.Text(), Version: version, Level: agentLevel, Code: allowCode,
-			DiskMiB: disk, Capacity: cap, CapacityDiskMiB: capDisk, CanCode: allowCode, CanHosting: allowHosting}
+			DiskMiB: disk, Capacity: cap, CapacityDiskMiB: capDisk, CanCode: allowCode, CanHosting: allowHosting, CanGateway: runtime.GOOS != "android", Container: fileExists("/.dockerenv")}
 		if allowCode {
 			log.Print("uploaded programs are allowed on this device (-allow-code)")
 		}
 		n.HWIDs = hardwareIDs(hwid)
+		if peerRelay && peerListen == "" || peerListen != "" && !n.Storage {
+			log.Fatal("-peer-relay requires -peer-listen and listening requires storage")
+		}
+		n.Peer, n.PeerRelay = peer || peerListen != "", peerRelay
+		n.MeshHost = meshListen != ""
 		switch n.DiskCrypt = diskEncryption(workRoot); n.DiskCrypt {
 		case "on":
 			log.Print("the disk of the work folder is encrypted")
@@ -328,6 +404,8 @@ func main() {
 		}
 		a := &agent{base: u.String(), key: secret, node: n, programs: programs, wait: wait, launch: r, launchDisk: disk,
 			profilesFile: profiles, hostListen: hostListen, hostPublic: hostPublic, autoUpdate: autoUpdate}
+		a.mesh = &meshWorker{base: u.String(), key: secret, node: n}
+		denied := false
 		if d := ownDigest(); len(d) >= 12 {
 			a.node.Build = d[:12]
 		}
@@ -345,15 +423,25 @@ func main() {
 		}
 		if n.Storage {
 			blobDir = workDir("blobs")
-			startStorage(u.String(), secret, n, blobDir)
+			a.storer = startStorage(u.String(), secret, n, blobDir)
+			a.storer.mesh.Store(a.mesh)
 			log.Printf("storage: chunks of files are kept in %s", blobDir)
 		}
+		f.Visit(func(fl *flag.Flag) { denied = denied || fl.Name == "peer" && !peer })
+		a.peerLaunch = peerLaunch{peer: peer, relay: peerRelay, listen: peerListen, denied: denied}
+		if a.applyPeer(""); peerListen != "" && a.node.PeerPort == 0 && !denied {
+			log.Fatal("-peer-listen: the address is not available")
+		}
+		go a.mesh.keep()
 		go func() {
 			for {
 				pruneCache(a.launchDisk)
 				time.Sleep(10 * time.Minute)
 			}
 		}()
+		if n.MeshHost {
+			go func() { log.Fatal(a.mesh.run(meshListen)) }()
+		}
 		run(a)
 		return
 	}

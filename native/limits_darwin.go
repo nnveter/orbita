@@ -2,7 +2,7 @@ package main
 
 import (
 	"runtime"
-	"syscall"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
@@ -21,13 +21,7 @@ func limit(Resources) error { return nil }
 
 func lowThread() {}
 
-// sample adds up the agent and the programs it ran.
+// sample adds up the agent and the programs it runs, long-running services too.
 func sample() (float64, float64) {
-	var self, children syscall.Rusage
-	syscall.Getrusage(syscall.RUSAGE_SELF, &self)
-	syscall.Getrusage(syscall.RUSAGE_CHILDREN, &children)
-	var m runtime.MemStats
-	runtime.ReadMemStats(&m)
-	seconds := float64(self.Utime.Nano()+self.Stime.Nano()+children.Utime.Nano()+children.Stime.Nano()) / 1e9
-	return seconds, float64(m.Sys) / (1 << 20)
+	return treeSample(parsePS(output(3*time.Second, "ps", "-A", "-o", "pid=,ppid=,rss=,time=")))
 }

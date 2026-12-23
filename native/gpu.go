@@ -97,8 +97,9 @@ type gpuRoom struct {
 	whole       bool // a task holds the whole card
 }
 
-func newGPURoom(n Node) gpuRoom {
-	return gpuRoom{present: n.GPU != "", total: n.GPUMiB, free: n.GPUMiB, measured: n.GPUMiB - n.GPUUsedMiB}
+// offered is the memory tasks may take, at most that of the card.
+func newGPURoom(n Node, offered int) gpuRoom {
+	return gpuRoom{present: n.GPU != "", total: offered, free: offered, measured: n.GPUMiB - n.GPUUsedMiB}
 }
 
 // fits reports whether the task can start now.

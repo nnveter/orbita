@@ -17,7 +17,7 @@ const missing = new URLSearchParams(location.search).has('missing');
 history.replaceState(null, '', '/connect');
 
 const part = hash.slice(1).split('.');
-if (part.length !== 7 || part[0] !== '1') $('lead').textContent = 'Ссылка неполная или устарела. Отсканируйте QR-код в панели ещё раз: «Подключить устройство», затем Android.';
+if (part.length !== 7 || part[0] !== '1') $('lead').textContent = 'Ссылка неполная или устарела. Отсканируйте QR-код в панели повторно: «Подключить устройство», затем Android.';
 else start();
 
 function start() {
@@ -48,7 +48,7 @@ function start() {
     problem('');
     try {
       const r = await fetch('/agent/android-apk', { headers: { Authorization: 'Bearer ' + part[1] } });
-      if (!r.ok) throw new Error(r.status === 401 ? 'Ключ больше не действует. Выпустите новый в панели.' : await r.text());
+      if (!r.ok) throw new Error(r.status === 401 ? 'Срок действия ключа истёк. Создайте новый ключ в панели.' : await r.text());
       const a = document.createElement('a');
       a.href = URL.createObjectURL(new Blob([await r.arrayBuffer()], { type: 'application/vnd.android.package-archive' }));
       a.download = 'orbita.apk';

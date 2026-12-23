@@ -112,6 +112,16 @@ func bump(m map[string]int, k string) {
 	}
 }
 
+// siteHit describes one finished request to a service.
+type siteHit struct {
+	Service, Method, Path, Addr string
+	Host                        string `json:",omitempty"`
+	Agent, Referer              string `json:",omitempty"`
+	Code, MS                    int
+	Bytes                       int64
+	Time                        int64 // milliseconds
+}
+
 // countRequest records a finished request.
 func (q *queue) countRequest(id, method, path, addr, agent, referer, host string, upgrade bool, w *countWriter, took time.Duration) {
 	now := time.Now()
@@ -124,13 +134,32 @@ func (q *queue) countRequest(id, method, path, addr, agent, referer, host string
 	}
 	q.Lock()
 	defer q.Unlock()
-	if q.service(id) == nil {
+	if !q.edgeOnly {
+		q.mainBytes.Add(uint64(w.bytes))
+	}
+	q.addHit(siteHit{id, method, clip(path, 300), addr, clip(host, 100), clip(agent, 200), clip(referer, 200), code, ms, w.bytes, now.UnixMilli()})
+}
+
+// addHit adds a request to the statistics; a gateway collects them for Main.
+// Called with q locked.
+func (q *queue) addHit(h siteHit) {
+	if q.service(h.Service) == nil {
 		return
 	}
-	s := q.site(id)
-	b := s.bucket(now)
+	if q.edgeOnly {
+		if len(q.hits) < maxHits {
+			q.hits = append(q.hits, h)
+		}
+		if t := q.traffic[h.Service]; t != nil {
+			t.bytes += uint64(h.Bytes)
+		}
+		return
+	}
+	code, ms := h.Code, h.MS
+	s := q.site(h.Service)
+	b := s.bucket(time.Now())
 	b.N++
-	b.Bytes += w.bytes
+	b.Bytes += h.Bytes
 	switch code / 100 {
 	case 3:
 		b.C3++
@@ -147,18 +176,18 @@ func (q *queue) countRequest(id, method, path, addr, agent, referer, host string
 		b.Hist[i]++
 	}
 	if code < 400 {
-		bump(s.Paths, clip(path, 200))
+		bump(s.Paths, clip(h.Path, 200))
 	}
-	if r := refererHost(referer); r != "" && r != host {
+	if r := refererHost(h.Referer); r != "" && r != h.Host {
 		bump(s.Refs, r)
 	}
-	h := fnv.New64a()
-	h.Write([]byte(addr + "\x00" + agent))
-	if v := h.Sum64(); !s.seen[v] && len(s.seen) < maxVisitors {
+	sum := fnv.New64a()
+	sum.Write([]byte(h.Addr + "\x00" + h.Agent))
+	if v := sum.Sum64(); !s.seen[v] && len(s.seen) < maxVisitors {
 		s.seen[v] = true
 		b.Visitors++
 	}
-	s.log = append(s.log, accessEntry{now.UnixMilli(), method, clip(path, 300), addr, code, ms, w.bytes, clip(agent, 200), clip(referer, 200)})
+	s.log = append(s.log, accessEntry{h.Time, h.Method, h.Path, h.Addr, code, ms, h.Bytes, h.Agent, h.Referer})
 	if len(s.log) > accessLines*5/4 {
 		s.log = append([]accessEntry(nil), s.log[len(s.log)-accessLines:]...)
 	}
@@ -267,6 +296,7 @@ func (q *queue) statsView(id string, now time.Time) map[string]any {
 func (q *queue) statsPath() string { return q.file + ".stats.json" }
 
 func (q *queue) loadStats() {
+	q.loadFlow()
 	b, err := os.ReadFile(q.statsPath())
 	if err != nil {
 		return

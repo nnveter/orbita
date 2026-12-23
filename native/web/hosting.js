@@ -94,7 +94,7 @@ function hostingLede() {
   const hosts = h.Hosts || [];
   if (!hosts.length) return 'Для размещения проектов необходимо подключить устройство с разрешённым хостингом.';
   const direct = hosts.filter((x) => x.Route === 'direct').length;
-  const head = ps.length ? `${count(ps.length, 'проект', 'проекта', 'проектов')}, работают ${live}.` : 'Проектов пока нет.';
+  const head = ps.length ? `${count(ps.length, 'проект', 'проекта', 'проектов')}, работают ${live}.` : 'Проекты отсутствуют.';
   return `${head} Сервисы размещаются на ${count(hosts.length, 'устройстве', 'устройствах', 'устройствах')}${direct ? `, с прямым доступом — ${direct}` : ''}.`;
 }
 
@@ -111,7 +111,7 @@ function renderHosting() {
     clearInterval(pageTimer);
   }
   hostTab = hostPath()[1] === 'devices' && may('hosting.view') ? 'devices' : 'projects';
-  const tabs = !may('hosting.view') ? [] : [['projects', 'Проекты', '#hosting'], ['devices', 'Устройства для хостинга', '#hosting/devices']];
+  const tabs = !may('hosting.view') ? [] : [['projects', 'Проекты', '#hosting'], ['devices', 'Устройства', '#hosting/devices']];
   put($('hostTabs'), tabs.map(([k, t, href]) => `<a class="tabLink" href="${href}" ${hostTab === k ? 'aria-current="page"' : ''}>${t}</a>`).join(''));
   put($('hostBody'), hostTab === 'devices' ? devicesTab(h) : projectsTab(h));
 }
@@ -172,29 +172,32 @@ function projectsTab(h) {
 
 function devicesTab(h) {
   const hosts = h.Hosts || [];
-  if (!hosts.length)
+  if (!hosts.length && !data.Nodes.some((n) => n.CanHosting))
     return `<div class="start"><h2>Устройства с хостингом отсутствуют</h2><ol>
 <li><span class="n">1</span><div><b>Разрешите хостинг на устройстве</b><span>При подключении устройства отметьте параметр «Разрешить хостинг сайтов и приложений» или запустите агент с флагом <code>-allow-hosting</code>.</span></div><button data-pair>Подключить устройство</button></li>
 <li><span class="n">2</span><div><b>Откройте порт (необязательно)</b><span>С флагом <code>-host-listen :8790</code> Main проверяет возможность прямого подключения к устройству. В противном случае трафик передаётся через исходящий туннель, публичный IP-адрес не требуется.</span></div></li>
 </ol></div>`;
-  return `<div class="hostlist">${hosts
+  const seen = new Set(hosts.map((x) => x.Name));
+  const off = data.Nodes.filter((n) => !seen.has(n.Name) && n.CanHosting);
+  const cannot = data.Nodes.filter((n) => !seen.has(n.Name) && !n.CanHosting && n.OS !== 'browser');
+  const switches = (name, on, shared) =>
+    `<div class="ops">${data.Nodes.some((n) => n.Name === name && n.CanHosting) ? `<label class="check" title="При отключении копии проектов переносятся на другие устройства"><input type="checkbox" data-hostset="${esc(name)}" data-focus="hs-${esc(name)}" ${on ? 'checked' : ''}>Хостинг</label>` : ''}<label class="check" title="Проекты, задачи и файлы приглашённых пользователей"><input type="checkbox" data-share="${esc(name)}" data-focus="sh-${esc(name)}" ${shared ? 'checked' : ''}>Доступ пользователей</label></div>`;
+  return `<div class="hostlist hosts">${hosts
     .map((x) => {
       const route =
         x.Route === 'direct'
-          ? `<span class="okText">Напрямую</span>, ${x.DirectMS} мс <span class="muted">(${esc(x.Direct)})</span>`
+          ? `прямое соединение, ${x.DirectMS} мс`
           : x.Route === 'tunnel'
-            ? `Через туннель, ${x.TunnelMS} мс${x.Listen ? ` <span class="muted">порт ${x.Listen} недоступен с Main${x.Probing ? ', проверяется' : ''}</span>` : ''}`
-            : 'Подключается';
+            ? `через туннель, ${x.TunnelMS} мс${x.Listen ? `; порт ${x.Listen} ${x.Probing ? 'проверяется' : 'недоступен с Main'}` : ''}`
+            : 'устанавливается соединение';
       const used = x.Total.MiB - x.Free.MiB;
-      return `<div class="hostrow">
-  <div class="who"><b><i class="dot ${x.Replicas ? 'busy' : 'idle'}"></i><span>${esc(x.Name)}</span></b><small>${route}</small></div>
-  <div class="meters"><div class="track thin"><span class="seg" style="left:0;width:${Math.min(100, (100 * used) / Math.max(1, x.Total.MiB))}%;--h:268"></span></div><small class="muted">${count(x.Replicas, 'копия', 'копии', 'копий')} проектов, свободно ${mib(x.Free.MiB)} из ${mib(x.Total.MiB)}</small></div>
-  ${x.Builders?.length ? `<small class="muted builders">Docker: ${x.Builders.map((b) => builderNames[b] || b).join(', ')}</small>` : ''}
-  <label class="check" title="Разрешить размещать здесь проекты приглашённых пользователей"><input type="checkbox" data-share="${esc(x.Name)}" ${x.Shared ? 'checked' : ''}>Для пользователей</label>
-</div>`;
+      return `<div class="hostrow"><div class="who"><b><i class="dot ${x.Replicas ? 'busy' : 'idle'}"></i><span>${esc(x.Name)}</span></b><small>${route}</small></div>
+<div class="meters"><div class="track thin"><span class="seg" style="left:0;width:${Math.min(100, (100 * used) / Math.max(1, x.Total.MiB))}%;--h:268"></span></div><small class="muted">${count(x.Replicas, 'копия', 'копии', 'копий')} проектов, свободно ${mib(x.Free.MiB)} из ${mib(x.Total.MiB)}${x.Builders?.length ? `; Docker: ${x.Builders.map((b) => builderNames[b] || b).join(', ')}` : ''}</small></div>
+${switches(x.Name, true, x.Shared)}</div>`;
     })
-    .join('')}</div>
-<p class="legend">Проекты пользователей размещаются только на устройствах с отметкой «Для пользователей». Копии одного проекта всегда располагаются на разных устройствах; при отключении устройства его копии переносятся на другие.</p>`;
+    .join('')}${off.map((n) => `<div class="hostrow"><div class="who"><b><i class="dot paused"></i><span>${esc(n.Name)}</span></b><small>хостинг отключён</small></div><div class="meters"></div>${switches(n.Name, false, n.Shared)}</div>`).join('')}</div>
+${cannot.length ? `<p class="hint">Хостинг не разрешён при запуске агента: ${esc(cannot.map((n) => n.Name).join(', '))}.</p>` : ''}
+<p class="legend">Копии одного проекта размещаются на разных устройствах; при отключении устройства его копии переносятся.</p>`;
 }
 
 // projectAddresses explains how projects are reached; the settings show it.
@@ -216,7 +219,8 @@ https:// {
   return `${
   h.Domain
     ? `<p>Проекты доступны по адресам <code>имя.${esc(h.Domain)}</code>, предварительные версии — <code>имя-xxxxxx.${esc(h.Domain)}</code>. Собственные домены подключаются в параметрах проекта.</p>
-<h3>Caddy</h3><p class="hint">Создайте DNS-записи <code>*.${esc(h.Domain)}</code> и собственных доменов, указывающие на сервер. Приведённый блок Caddyfile обеспечивает выпуск сертификатов для всех проектов и доменов, зарегистрированных в Main.</p><pre id="caddyCfg">${esc(caddy)}</pre><div class="row"><button data-copy="caddyCfg">${icon('copy', 16)}Скопировать</button></div>`
+${h.Gates?.length ? `<h3>Через шлюзы</h3><p class="hint">Создайте записи на каждый шлюз. Сертификаты для поддоменов шлюзы оформляют сами.</p>${recordTable(h.Gates.map((g) => ({ Type: 'A', Host: '*.' + h.Domain, Value: g.IP })))}` : ''}
+<h3>Через Main: Caddy</h3><p class="hint">Создайте DNS-записи <code>*.${esc(h.Domain)}</code> и собственных доменов, указывающие на сервер. Приведённый блок Caddyfile обеспечивает выпуск сертификатов для всех проектов и доменов, зарегистрированных в Main.</p><pre id="caddyCfg">${esc(caddy)}</pre><div class="row"><button data-copy="caddyCfg">${icon('copy', 16)}Скопировать</button></div>`
     : `<p class="prose">Проекты доступны по адресам вида <code>${esc(location.origin)}/s/имя/</code>. Для назначения проектам отдельных поддоменов и подключения собственных доменов с HTTPS задайте на Main переменную <code>ORBITA_HOSTING_DOMAIN=apps.example.com</code> и перезапустите его.</p>`
 }`;
 }
@@ -230,7 +234,7 @@ function openServiceById(id) {
 
 function projectDeployments(p) {
   const ds = p.Deployments || [];
-  if (!ds.length) return '<p class="quiet">Версий пока нет.</p>';
+  if (!ds.length) return '<p class="quiet">Версии отсутствуют.</p>';
   return `<div class="deploys">${ds
     .map(
       (d) => `<div class="dep">
@@ -239,13 +243,23 @@ function projectDeployments(p) {
   <div class="ops">${d.State === 'ready' ? `<a class="button ghost" href="${esc(absolute(d.URL))}" target="_blank" rel="noopener" title="${esc(shortURL(d.URL))}">${icon('external', 16)}</a>` : ''}${d.Job || d.Kind === 'docker' || d.Origin === 'image' || d.State === 'ready' ? `<button class="ghost" data-log="${d.ID}" title="Журнал сборки">${icon('logs', 16)}</button>` : ''}${d.State === 'ready' && !d.Production ? `<button data-promote="${d.ID}">Опубликовать</button>` : ''}${d.State === 'building' || d.State === 'queued' ? `<button class="ghost danger" data-cancel-dep="${d.ID}">Отменить</button>` : `<button class="ghost" data-redeploy="${d.ID}" title="Пересобрать">${icon('repeat', 16)}</button>`}</div>
 </div>`,
     )
-    .join('')}</div><p class="legend">Основная версия переключается без простоя: предыдущая копия обслуживает запросы до запуска новой. Версии для предпросмотра засыпают без посетителей и просыпаются от первого запроса.</p>`;
+    .join('')}</div><p class="legend">Основная версия переключается без простоя: предыдущая копия обслуживает запросы до запуска новой. Версии для предпросмотра приостанавливаются при отсутствии посетителей и запускаются от первого запроса.</p>`;
 }
 
-function domainRecord(d) {
-  if (!d.RecordType) return `<p class="hint">Для проверки DNS укажите публичный адрес Main в разделе «Настройки».</p>`;
+// recordTable lists DNS records: to create, and those already found.
+function recordTable(list) {
   const cell = (v) => `<td><code>${esc(v)}</code><button type="button" class="ghost tiny" data-copytext="${esc(v)}" title="Скопировать">${icon('copy', 14)}</button></td>`;
-  return `<table class="dns"><thead><tr><th>Тип</th><th>Имя</th><th>Значение</th></tr></thead><tbody><tr><td><code>${d.RecordType}</code></td>${cell(d.RecordHost)}${cell(d.RecordValue)}</tr></tbody></table>`;
+  const some = list.some((r) => r.Found);
+  return `<table class="dns"><thead><tr><th>Тип</th><th>Имя</th><th>Значение</th>${some ? '<th>Состояние</th>' : ''}</tr></thead><tbody>${list.map((r) => `<tr><td><code>${r.Type}</code></td>${cell(r.Host)}${cell(r.Value)}${some ? `<td>${r.Found ? '<span class="okText">есть</span>' : '<span class="warnText">не найдена</span>'}</td>` : ''}</tr>`).join('')}</tbody></table>`;
+}
+const domainRecord = (d) => (d.Records?.length ? recordTable(d.Records) : '<p class="hint">Для проверки DNS укажите публичный адрес Main в разделе «Настройки».</p>');
+// domainAdvice: a working domain that could do better with the gateways there are.
+function domainAdvice(d) {
+  const gates = (d.Records || []).filter((r) => r.Gateway),
+    missing = gates.filter((r) => !r.Found);
+  if (!d.Checked || !missing.length) return '';
+  const text = missing.length === gates.length ? 'Сайт открывается через Main. Чтобы он не зависел от Main, замените запись домена:' : 'Сайт перестанет открываться при отказе одного из шлюзов. Добавьте недостающую запись, имеющиеся сохраните:';
+  return `<div class="dnsbox"><p>${text}</p>${recordTable(gates)}</div>`;
 }
 function domainRow(d) {
   const state = d.Verified
@@ -272,10 +286,8 @@ function domainRow(d) {
 </div>
 ${
   d.Verified
-    ? d.TLSError
-      ? `<p class="hint">${esc(d.TLSError)}.</p>`
-      : ''
-    : `<div class="dnsbox"><p>Создайте у регистратора домена следующую запись. После её появления домен будет подключён автоматически, сертификат HTTPS выпускается без участия пользователя.</p>${domainRecord(d)}${d.Error ? `<p class="warnText">${esc(d.Error)}.</p>` : ''}<p class="hint">${checked}</p></div>`
+    ? (d.TLSError ? `<p class="hint">${esc(d.TLSError)}.</p>` : '') + domainAdvice(d)
+    : `<div class="dnsbox"><p>${d.Records?.length > 1 ? 'Создайте у регистратора домена следующие записи, по одной на каждый шлюз: при отказе одного сайт откроется через другой.' : 'Создайте у регистратора домена следующую запись.'} Затем домен будет подключён автоматически, сертификат HTTPS выпускается без участия пользователя.</p>${domainRecord(d)}${d.Error ? `<p class="warnText">${esc(d.Error)}.</p>` : ''}<p class="hint">${checked}</p></div>`
 }</div>`;
 }
 function domainList(p) {
@@ -330,7 +342,7 @@ function settingsFields(v, wizard = false) {
 <label id="dockerfileRow">Путь к Dockerfile<input id="sDockerfile" value="${esc(v.Dockerfile || 'Dockerfile')}" spellcheck="false"></label>
 <label id="imageRow">Образ<input id="sImage" value="${esc(v.Image || '')}" placeholder="Например: nginx:1.27 или ghcr.io/owner/app:latest" spellcheck="false"></label>
 <p class="hint" id="builderHint"></p>
-<label>Папка с постоянными данными<input id="sVolume" value="${esc(v.Volume || '')}" placeholder="Путь внутри контейнера, например /data" spellcheck="false"></label><p class="hint">Данные лежат на одном устройстве, поэтому выберите его ниже, в группе «Размещение».</p>
+<label>Папка с постоянными данными<input id="sVolume" value="${esc(v.Volume || '')}" placeholder="Путь внутри контейнера, например /data" spellcheck="false"></label><p class="hint">Данные размещаются на одном устройстве. Выберите его в группе «Размещение».</p>
 </div>`,
     !known,
   )}
@@ -341,7 +353,7 @@ ${group(
 <label>Когда добавлять копии<select id="sScale" style="width:100%"><option value="">Пока есть свободное место</option><option value="load" ${v.Scale?.Mode === 'load' ? 'selected' : ''}>Когда растёт нагрузка</option></select></label>
 <div class="cols scaleRow"><label>Запросов в секунду на копию<input id="sRPS" type="number" min="0" step="1" value="${v.Scale?.RPS || ''}" placeholder="Не учитывается"></label><label>Одновременных запросов<input id="sConc" type="number" min="0" step="1" value="${v.Scale?.Concurrency || (v.Scale?.Mode === 'load' ? '' : 10)}" placeholder="Не учитывается"></label><label>Убирать лишние через, мин<input id="sCool" type="number" min="1" max="1440" value="${v.Scale?.CooldownMin || 5}"></label></div>
 <p class="hint" id="scaleHint"></p>
-<label class="check"><input type="checkbox" id="sSleep" ${v.Sleep ? 'checked' : ''}>Останавливать, когда нет посетителей; первый запрос запустит снова</label>`,
+<label class="check"><input type="checkbox" id="sSleep" ${v.Sleep ? 'checked' : ''}>Остановка при отсутствии посетителей; первый запрос возобновляет работу</label>`,
     !wizard,
   )}
 ${wizard ? group('Переменные окружения', Object.keys(v.Env || {}).length ? count(Object.keys(v.Env).length, 'переменная', 'переменные', 'переменных') : 'нет', `<label><span class="sr">Переменные</span><textarea id="sEnv" rows="4" placeholder="DATABASE_URL=postgres://…&#10;API_KEY=…">${esc(Object.entries(v.Env || {}).map(([k, x]) => `${k}=${x}`).join('\n'))}</textarea></label>`, Object.keys(v.Env || {}).length > 0) : ''}
@@ -356,7 +368,7 @@ ${group(
         : ''
     }</div>
 <div class="cols"><label>Гарантированных CPU<input id="sCPU" type="number" min="0" max="64" value="${v.CPU || 0}"></label><label>Диск на копию, ГиБ<input id="sDisk" type="number" min="0" step="0.5" value="${(v.DiskMiB || 0) / 1024}"></label><label id="buildMemRow">Память для сборки, МиБ<input id="sBuildMiB" type="number" min="256" value="${v.BuildMiB || 1536}"></label></div>
-<label>Страница проверки<input id="sHealth" value="${esc(v.Health || '/')}"></label><p class="hint">Орбита открывает её, чтобы понять, что проект работает. Номер порта приложение получает в переменной PORT.</p>`,
+<label>Страница проверки<input id="sHealth" value="${esc(v.Health || '/')}"></label><p class="hint">Страница для проверки работоспособности проекта. Номер порта приложение получает в переменной PORT.</p>`,
     !!v.Volume,
   )}`;
 }
@@ -520,7 +532,7 @@ function openLog(projectID, depID) {
     const d = p?.Deployments?.find((x) => x.ID === depID);
     const live = d && (d.State === 'building' || d.State === 'queued' || (d.ID === p.Production && p.Service && p.Service.Running < (p.Service.Items?.length || 0)));
     return {
-      text: r.Log || (d?.Waiting ? `Сборка ожидает в очереди. ${d.Waiting}.` : 'Журнал пуст: сборка ещё не начата.'),
+      text: r.Log || (d?.Waiting ? `Сборка ожидает в очереди. ${d.Waiting}.` : 'Журнал пуст: сборка не начата.'),
       size: r.Size,
       live,
       state: d ? `<span class="state ${depClass[d.State]}">${depStates[d.State]}</span>` : '',
@@ -533,7 +545,7 @@ function openReplicaLog(id) {
   return liveLog('Журнал копии', `replica-${id.slice(0, 8).toLowerCase()}.log`, async () => {
     const r = await hostApi('replicalog', { Replica: id });
     return {
-      text: r.Log || 'Копия пока ничего не вывела.',
+      text: r.Log || 'Вывод копии отсутствует.',
       size: r.Size,
       live: true,
       state: `<span class="state ${r.State === 'running' ? 'done' : r.State === 'failed' ? 'failed' : 'running'}">${replicaStates[r.State] || r.State}</span><span class="muted">${esc(r.Device)}</span>`,
@@ -621,9 +633,9 @@ function step2(src, det) {
     'Новый проект',
     `<p class="fit">${
       src.source === 'image'
-        ? `Проект запустится из образа <b>${esc(det.Image)}</b>${det.Volume ? '. Его данные будут храниться на выбранном устройстве' : ''}. ${det.Framework === 'Образ' ? 'Проверьте порт, на котором он принимает запросы.' : 'Настройки уже подобраны.'}`
+        ? `Проект запустится из образа <b>${esc(det.Image)}</b>${det.Volume ? '. Данные проекта хранятся на выбранном устройстве' : ''}. ${det.Framework === 'Образ' ? 'Проверьте порт, на котором он принимает запросы.' : 'Настройки подобраны.'}`
         : det.Framework && det.Framework !== 'Other'
-          ? `Это <b>${esc(det.Framework)}</b>. Настройки уже подобраны, можно публиковать.`
+          ? `Это <b>${esc(det.Framework)}</b>. Настройки подобраны, проект готов к публикации.`
           : 'Конфигурацию определить не удалось. Укажите команды сборки и запуска либо выберите сборку в контейнере.'
     }</p>
 <form id="np2" class="grid">
@@ -684,7 +696,7 @@ document.addEventListener('click', async (e) => {
     }
     if (d.log) return openLog(p.ID, d.log);
     if (d.promote) {
-      if (d.rollback !== undefined && !(await ask('Вернуть предыдущую версию?', 'Сайт переключится без простоя. Текущая версия останется в списке, её можно вернуть обратно.', 'Вернуть'))) return;
+      if (d.rollback !== undefined && !(await ask('Вернуть предыдущую версию?', 'Сайт переключится без простоя. Текущая версия сохраняется в списке и доступна для восстановления.', 'Вернуть'))) return;
       await projectApi({ Action: 'promote', ID: p.ID, Deployment: d.promote });
       return toast('Версия опубликована');
     }
@@ -710,6 +722,18 @@ document.addEventListener('click', async (e) => {
     }
   } catch (err) {
     b.disabled = false;
+    fail(err);
+  }
+});
+document.addEventListener('change', async (e) => {
+  const c = e.target.closest('[data-hostset]');
+  if (!c) return;
+  const on = c.checked;
+  try {
+    await configureDevice(c.dataset.hostset, { Hosting: on ? '' : 'off' });
+    toast(on ? 'Хостинг на устройстве включён' : 'Копии проектов будут перенесены на другие устройства');
+  } catch (err) {
+    c.checked = !on;
     fail(err);
   }
 });
