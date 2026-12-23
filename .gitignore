@@ -1,5 +1,35 @@
 *.zip
 *.zip.sha256
 *.png
+!/docs/screenshots/*.png
 .playwright-mcp/
-.ui-tools/node_modules/
+.ui-tools/
+debug.log
+
+# Local configuration, credentials and signing keys
+.env
+.env.*
+*.env
+*.env.*
+!.env.example
+!*.env.example
+*.key
+*.pem
+*.p12
+*.pfx
+*.jks
+*.keystore
+
+# Main may also be started from the repository root
+/jobs.json
+/jobs.json.*
+/.queue-*
+/local-backups/
+orbita-backup-*.json
+orbita.dump
+
+# Device installers and browser extension configuration carry access tokens
+orbita-*.cmd
+orbita-*.sh
+orbita-*-browser/
+/native/extension/config.json

@@ -1,7 +1,12 @@
 bin/
+dist/
+/cluster
+/cluster.exe
+/orbita.apk
 *.env
+!*.env.example
 jobs.json
-jobs.json.postgres
+jobs.json.*
 local-backups/
 .queue-*
 *.zip
