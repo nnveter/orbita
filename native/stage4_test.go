@@ -99,7 +99,7 @@ task:
       with open(os.environ["CLUSTER_PROGRESS"], "a", encoding="utf-8") as f:
           for i in range(1, 4):
               f.write(json.dumps({"progress": i / 4, "step": f"шаг {i}", "metrics": {"loss": 1 / i}}, ensure_ascii=False) + "\n")
-      with open(os.path.join(os.environ["CLUSTER_OUTPUT"], "a.txt"), "w") as f:
+      with open(os.path.join(os.environ["CLUSTER_OUTPUT"], "a.txt"), "w", encoding="utf-8") as f:
           f.write("файл")
       with open(os.environ["CLUSTER_PROGRESS"], "a") as f:
           f.write('{"file": "a.txt"}\n')

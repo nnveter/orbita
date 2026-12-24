@@ -41,7 +41,7 @@ func TestCardsOfLinux(t *testing.T) {
 	card("1", "0x1002", "0x744c", "0000:03:00.0", "renderD129", map[string]string{"mem_info_vram_total": "25753026560", "mem_info_vram_used": "0", "product_name": "Radeon RX 7900 XTX"})
 	card("2", "0x1002", "0x1638", "0000:0c:00.0", "renderD130", map[string]string{"mem_info_vram_total": "536870912", "mem_info_gtt_total": "16777216000", "mem_info_gtt_used": "104857600"})
 	card("3", "0x8086", "0x56a0", "0000:05:00.0", "renderD131", nil)
-	card("4", "0x8086", "0x4680", "0000:00:02.0", "renderD132", nil)
+	card("4", "0x8086", "0xfffe", "0000:00:02.0", "renderD132", nil)
 	card("5", "0x1002", "0x73bf", "0000:0d:00.0", "", nil)
 	card("6", "0x10de", "0x2504", "0000:01:00.0", "renderD133", nil)
 	card("7", "0x1af4", "0x1050", "0000:06:00.0", "renderD134", nil)
@@ -62,7 +62,7 @@ func TestCardsOfLinux(t *testing.T) {
 		"amd|AMD Radeon RX 7900 XTX|0000:03:00.0|PCI-0000:03:00.0|",
 		"intel|Intel Arc A770|0000:05:00.0|PCI-0000:05:00.0|",
 		"amd|AMD Radeon RX 6800/6800 XT / 6900 XT|0000:0b:00.0|PCI-0000:0b:00.0|",
-		"intel|Intel GPU 0x4680|0000:00:02.0|PCI-0000:00:02.0|shared",
+		"intel|Intel GPU 0xfffe|0000:00:02.0|PCI-0000:00:02.0|shared",
 		"amd|AMD Radeon Vega Series|0000:0c:00.0|PCI-0000:0c:00.0|shared",
 	}
 	if !slices.Equal(got, want) {

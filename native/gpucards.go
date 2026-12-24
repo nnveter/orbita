@@ -391,7 +391,7 @@ func kfdOrders(sys string) map[string]int {
 
 // pciName looks a card up in the list of PCI names most systems have.
 func pciName(sys string, vendor, device uint64) string {
-	for _, p := range []string{"/usr/share/misc/pci.ids", "/usr/share/hwdata/pci.ids", filepath.Join(sys, "pci.ids")} {
+	for _, p := range []string{filepath.Join(sys, "pci.ids"), "/usr/share/misc/pci.ids", "/usr/share/hwdata/pci.ids"} {
 		f, err := os.Open(p)
 		if err != nil {
 			continue
