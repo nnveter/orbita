@@ -94,14 +94,14 @@ function hostingLede() {
   const hosts = h.Hosts || [];
   if (!hosts.length) return 'Для размещения проектов необходимо подключить устройство с разрешённым хостингом.';
   const direct = hosts.filter((x) => x.Route === 'direct').length;
-  const head = ps.length ? `${count(ps.length, 'проект', 'проекта', 'проектов')}, работают ${live}.` : 'Проекты отсутствуют.';
+  const head = ps.length ? `${count(ps.length, 'проект', 'проекта', 'проектов')}, ${plural(live, 'работает', 'работают', 'работают')} ${live}.` : 'Проекты отсутствуют.';
   return `${head} Сервисы размещаются на ${count(hosts.length, 'устройстве', 'устройствах', 'устройствах')}${direct ? `, с прямым доступом — ${direct}` : ''}.`;
 }
 
 function renderHosting() {
   const h = hs();
   $('navHosting').textContent = (h.Projects || []).filter((p) => p.State === 'building' || p.State === 'queued').length || '';
-  if (hostPath()[1] && hostPath()[1] !== 'devices') {
+  if (hostPath()[1] && !['devices', 'data'].includes(hostPath()[1])) {
     put($('hostTabs'), '');
     return renderProjectPage();
   }
@@ -110,10 +110,10 @@ function renderHosting() {
     $('hostBody')._html = null;
     clearInterval(pageTimer);
   }
-  hostTab = hostPath()[1] === 'devices' && may('hosting.view') ? 'devices' : 'projects';
-  const tabs = !may('hosting.view') ? [] : [['projects', 'Проекты', '#hosting'], ['devices', 'Устройства', '#hosting/devices']];
+  hostTab = hostPath()[1] === 'devices' && may('hosting.view') ? 'devices' : hostPath()[1] === 'data' ? 'data' : 'projects';
+  const tabs = [['projects', 'Проекты', '#hosting'], ['data', 'Базы и диски', '#hosting/data'], ...(may('hosting.view') ? [['devices', 'Устройства', '#hosting/devices']] : [])];
   put($('hostTabs'), tabs.map(([k, t, href]) => `<a class="tabLink" href="${href}" ${hostTab === k ? 'aria-current="page"' : ''}>${t}</a>`).join(''));
-  put($('hostBody'), hostTab === 'devices' ? devicesTab(h) : projectsTab(h));
+  put($('hostBody'), hostTab === 'devices' ? devicesTab(h) : hostTab === 'data' ? keepTab() : projectsTab(h));
 }
 
 const num = (x) => (Math.round(x * 10) / 10).toLocaleString('ru-RU');
@@ -561,6 +561,7 @@ function newProject() {
     `<form id="np1" class="grid">
 <div class="segmented" role="radiogroup" aria-label="Источник"><label><input type="radio" name="src" value="github" checked>${icon('git', 16)}GitHub</label><label><input type="radio" name="src" value="upload">${icon('upload', 16)}Архив</label><label><input type="radio" name="src" value="image">${icon('docker', 16)}Образ</label><label><input type="radio" name="src" value="ready">${icon('overview', 16)}Готовые</label></div>
 <div id="srcReady" hidden><p class="hint">Популярные приложения в одно нажатие. Нужно устройство с Docker и разрешённым хостингом.</p>${templateGrid()}</div>
+<p class="row"><button type="button" class="link" data-compose>Импортировать Docker Compose</button></p>
 <div id="srcGitHub" class="grid">
 <label>Репозиторий<input id="npRepo" placeholder="https://github.com/owner/repo или owner/repo" autocomplete="off" spellcheck="false"></label>
 <label>Токен GitHub<input id="npToken" type="password" autocomplete="off" placeholder="Требуется для закрытых репозиториев и автоматического развёртывания"></label>

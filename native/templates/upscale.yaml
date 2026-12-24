@@ -1,0 +1,61 @@
+orbita: 1
+name: Увеличение разрешения изображений
+description: Увеличивает изображения в 2–4 раза небольшой нейросетью FSRCNN или обычным фильтром Ланцоша.
+about:
+  category: Изображения и видео
+  icon: image
+  inputs: Папка с изображениями JPEG, PNG, WebP или BMP.
+  outputs: Увеличенные изображения PNG.
+  needs: Python 3.9+, библиотека OpenCV устанавливается автоматически (около 60 МиБ).
+  devices: Любые с Python и 2 ГиБ памяти. Видеокарта не требуется.
+  limits: FSRCNN повышает чёткость границ, но не восстанавливает утраченные детали. Для фильтра Ланцоша интернет нужен только при установке OpenCV.
+  consent: Метод FSRCNN скачает с github.com модель размером около 40 КиБ. Разрешить загрузку?
+params:
+  - {name: folder, title: Папка с изображениями, type: folder, required: true}
+  - {name: factor, title: Увеличить в, type: list, default: "2", options: ["2", "3", "4"]}
+  - {name: method, title: Метод, type: list, default: fsrcnn, options: [fsrcnn, lanczos]}
+  - {name: output, title: Папка результата, type: string, default: Увеличенные изображения}
+task:
+  program:
+    language: py
+    code: |
+      import os, urllib.request
+      import cv2
+      import numpy as np
+
+      name = input()
+      stem, ext = os.path.splitext(name)
+      if ext.lower() not in (".jpg", ".jpeg", ".png", ".webp", ".bmp"):
+          print(f"{name}: пропущен, это не изображение")
+          raise SystemExit
+      cv2.setNumThreads(int(os.environ["CLUSTER_CPU"]))
+      factor = int(os.environ["PARAM_FACTOR"])
+      img = cv2.imdecode(np.fromfile(name, np.uint8), cv2.IMREAD_UNCHANGED)
+      if img is None:
+          raise SystemExit(f"{name}: не удалось прочитать")
+      if img.dtype != np.uint8:
+          img = (img / 257).astype(np.uint8)
+      size = (img.shape[1] * factor, img.shape[0] * factor)
+      if os.environ["PARAM_METHOD"] == "fsrcnn":
+          model = os.path.join(os.environ["CLUSTER_TMP"], "model.pb")
+          url = f"https://raw.githubusercontent.com/Saafke/FSRCNN_Tensorflow/master/models/FSRCNN_x{factor}.pb"
+          urllib.request.urlretrieve(url, model)
+          net = cv2.dnn_superres.DnnSuperResImpl_create()
+          net.readModel(model)
+          net.setModel("fsrcnn", factor)
+          color = cv2.cvtColor(img, cv2.COLOR_GRAY2BGR) if img.ndim == 2 else img[:, :, :3].copy()
+          out = cv2.resize(net.upsample(color), size, interpolation=cv2.INTER_CUBIC)
+          if img.ndim == 3 and img.shape[2] == 4:
+              alpha = cv2.resize(img[:, :, 3], size, interpolation=cv2.INTER_CUBIC)
+              out = np.dstack([out, alpha])
+      else:
+          out = cv2.resize(img, size, interpolation=cv2.INTER_LANCZOS4)
+      path = os.path.join(os.environ["CLUSTER_OUTPUT"], stem + ".png")
+      os.makedirs(os.path.dirname(path), exist_ok=True)
+      cv2.imencode(".png", out)[1].tofile(path)
+      print(f"{name}: {img.shape[1]}x{img.shape[0]} -> {size[0]}x{size[1]}")
+  input: {files: ["${{ folder }}"], per_file: true}
+  distribute: {merge: lines, keep_going: true}
+  environment: {packages: ["opencv-contrib-python-headless<5", numpy], tools: ["python>=3.9"]}
+  resources: {cpu: 2, memory_mib: 2048, timeout: 3600}
+  result: {folder: "${{ output }}"}

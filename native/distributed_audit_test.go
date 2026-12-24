@@ -40,11 +40,13 @@ func TestGatewayBehindHTTP2Proxy(t *testing.T) {
 	main.StartTLS()
 	defer main.Close()
 	own = main.Listener.Addr().String()
-	oldMain, oldClient := toMain.TLSClientConfig, client.Transport
+	// A copy: connections of the old one may still be opening at the end.
+	oldMain, oldClient := toMain, client.Transport
+	toMain = toMain.Clone()
 	toMain.TLSClientConfig = main.Client().Transport.(*http.Transport).TLSClientConfig.Clone()
 	toMain.TLSClientConfig.NextProtos = nil
 	client.Transport = main.Client().Transport
-	defer func() { toMain.TLSClientConfig, client.Transport = oldMain, oldClient }()
+	defer func() { toMain, client.Transport = oldMain, oldClient }()
 
 	g := newGateway([]string{main.URL}, q.gatewayKey, time.Minute)
 	if err := g.sync(t.Context()); err != nil {

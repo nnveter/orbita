@@ -70,6 +70,33 @@ func TestPostgresSecretNotInError(t *testing.T) {
 	}
 }
 
+// What marks a trial file and an unfinished upload lives through a restart.
+func TestPostgresTrialAndUpload(t *testing.T) {
+	dsn, file := postgresTestURL(t), filepath.Join(t.TempDir(), "jobs.json")
+	q, err := openQueueWithDatabase(file, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, err := q.upload(t.Context(), strings.NewReader("x"), StoredFile{ID: randomID(), Name: "t.txt", Replicas: 1, Created: 1, trial: true}, 1<<20, 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	q.Lock()
+	_, err = q.startSession(fsRequest{Path: "u.bin", Size: 5, sum: "abc"}, nil, time.Now())
+	q.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	q.pg.close()
+	if q, err = openQueueWithDatabase(file, dsn); err != nil {
+		t.Fatal(err)
+	}
+	defer q.pg.close()
+	if len(q.TrialFiles) != 1 || q.TrialFiles[0] != f.ID || q.storedFile(f.ID) == nil || len(q.Uploads) != 1 || !q.Uploads[0].resumable("abc") || q.Uploads[0].resumable("other") {
+		t.Fatalf("%v %+v", q.TrialFiles, q.Uploads)
+	}
+}
+
 func TestPostgresImportAndDeltas(t *testing.T) {
 	dsn := postgresTestURL(t)
 	db := database{

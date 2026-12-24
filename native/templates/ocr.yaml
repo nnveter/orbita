@@ -1,0 +1,58 @@
+orbita: 1
+name: Распознавание текста в PDF
+description: Извлекает текст из PDF. При наличии текстового слоя используется он, сканы распознаются программой Tesseract.
+about:
+  category: Текст и документы
+  icon: file
+  inputs: Папка с файлами PDF.
+  outputs: Текстовый файл .txt для каждого PDF, страницы разделены заголовками.
+  needs: Tesseract с нужными языками на устройстве, Python 3.9+. Библиотека pypdfium2 устанавливается автоматически.
+  devices: Устройства с установленным Tesseract. Для русского нужен языковой пакет rus.
+  limits: Рукописный текст и сложные таблицы распознаются плохо. Файлы с паролем не открываются.
+params:
+  - {name: folder, title: Папка с PDF, type: folder, required: true}
+  - {name: languages, title: Языки, type: string, default: rus+eng, hint: "Коды Tesseract через +, например rus+eng."}
+  - {name: dpi, title: Точность сканирования, type: number, default: 300, min: 100, max: 600, integer: true, hint: В точках на дюйм.}
+  - {name: force, title: Распознавать и страницы с текстовым слоем, type: switch, default: false}
+  - {name: output, title: Папка результата, type: string, default: Текст из PDF}
+task:
+  program:
+    language: py
+    code: |
+      import json, os, re, subprocess, sys
+      import pypdfium2 as pdfium
+
+      name = input()
+      stem, ext = os.path.splitext(name)
+      if ext.lower() != ".pdf":
+          print(f"{name}: пропущен, это не PDF")
+          raise SystemExit
+      languages = os.environ["PARAM_LANGUAGES"]
+      if not re.fullmatch(r"[A-Za-z_]+(\+[A-Za-z_]+)*", languages):
+          sys.exit("Языки указываются кодами через +, например rus+eng")
+      pdf = pdfium.PdfDocument(name)
+      pages, scanned = [], 0
+      for i, page in enumerate(pdf):
+          text = page.get_textpage().get_text_bounded().strip()
+          if os.environ["PARAM_FORCE"] == "true" or len(text) < 10:
+              image = os.path.join(os.environ["CLUSTER_TMP"], "page.png")
+              page.render(scale=int(os.environ["PARAM_DPI"]) / 72).to_pil().save(image)
+              run = subprocess.run(["tesseract", image, "-", "-l", languages], capture_output=True, text=True, encoding="utf-8", errors="replace",
+                                   env={**os.environ, "OMP_THREAD_LIMIT": os.environ["CLUSTER_CPU"]})
+              if run.returncode:
+                  sys.exit(f"{name}, страница {i + 1}: {run.stderr.strip()[-500:]}")
+              text, scanned = run.stdout.strip(), scanned + 1
+          pages.append(f"=== Страница {i + 1} ===\n{text}\n")
+          if path := os.environ.get("CLUSTER_PROGRESS"):
+              with open(path, "a", encoding="utf-8") as f:
+                  f.write(json.dumps({"progress": (i + 1) / len(pdf), "step": f"страница {i + 1}"}, ensure_ascii=False) + "\n")
+      path = os.path.join(os.environ["CLUSTER_OUTPUT"], stem + ".txt")
+      os.makedirs(os.path.dirname(path), exist_ok=True)
+      with open(path, "w", encoding="utf-8") as f:
+          f.write("\n".join(pages))
+      print(f"{name}: страниц {len(pages)}, распознано сканов {scanned}")
+  input: {files: ["${{ folder }}"], per_file: true}
+  distribute: {merge: lines, keep_going: true}
+  environment: {packages: [pypdfium2, pillow], tools: ["python>=3.9", tesseract]}
+  resources: {cpu: 2, memory_mib: 2048, timeout: 7200}
+  result: {folder: "${{ output }}"}

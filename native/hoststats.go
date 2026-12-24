@@ -156,6 +156,7 @@ func (q *queue) addHit(h siteHit) {
 		return
 	}
 	code, ms := h.Code, h.MS
+	q.countVersion(h.Service, code, ms, time.Now())
 	s := q.site(h.Service)
 	b := s.bucket(time.Now())
 	b.N++

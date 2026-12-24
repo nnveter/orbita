@@ -23,8 +23,16 @@ type request struct {
 	Agent    *AgentSettings `json:",omitempty"`
 	Group    *groupRequest  `json:",omitempty"`
 	Settings *Settings      `json:",omitempty"`
+	Rules    *deviceRules   `json:",omitempty"`
 	Cron     string         `json:",omitempty"`
-	Force    bool           `json:",omitempty"`
+	scheduleOptions
+	// RequestID makes a repeated submission return the first answer.
+	RequestID string `json:",omitempty"`
+	// WholeSeries applies an action to every task submitted together.
+	WholeSeries bool `json:",omitempty"`
+	// HasBinary stands for the program in a check, which does not send it.
+	HasBinary bool `json:",omitempty"`
+	Force     bool `json:",omitempty"`
 	Plan
 	Task
 	ID, Action string
@@ -37,6 +45,23 @@ type request struct {
 	AttachIDs []string `json:",omitempty"`
 	sources   []*source
 	lostMesh  bool // "repeat" by Main itself, spends one retry
+	dry       bool // only check: nothing is stored
+	// extend adds to the state that is saved together with the new tasks.
+	extend  func(*database, []Job) error
+	collect *[]Job // receives the new tasks and their parts
+	// also adds to the same save, after the schedule.
+	also func(*database, []string) error
+	// What only Main itself may ask for.
+	approved  bool // the code was approved for this user
+	useModule string
+	vars      []map[string]string // named values of the runs
+	columns   []string
+	sum       string // of the launch, for RequestID
+	seriesMax int    // separate tasks at once
+	only      int    // from 1: just this run of many
+	doc       string
+	origin    string
+	lineage   []string
 }
 
 const maxWait = 20 * time.Second
@@ -50,8 +75,17 @@ func (q *queue) submit(a request, now time.Time) (any, error) {
 	if t.Timeout == 0 {
 		t.Timeout = 300
 	}
-	reused := (t.Kind == "wasm" || t.Kind == "program") && len(a.Binary) == 0 && a.Reuse != ""
-	if reused {
+	if a.useModule != "" {
+		if t.Module = a.useModule; !q.hasModule(t.Module) {
+			return nil, badAt("Binary", "Программа больше не хранится. Приложите файл заново")
+		}
+	}
+	reused := a.useModule != "" || (t.Kind == "wasm" || t.Kind == "program") && len(a.Binary) == 0 && a.Reuse != ""
+	if a.useModule != "" {
+		if t.Kind == "program" && t.Command == "" && !runnable(t.File) {
+			return nil, badAt("Command", "Укажите команду запуска, например: python main.py")
+		}
+	} else if reused {
 		old, ok := q.find(a.Reuse)
 		if !ok || old.Kind != t.Kind || old.Module == "" || t.Owner != "" && old.Owner != t.Owner {
 			return nil, bad("Задача, код которой используется, не найдена. Приложите файл заново")
@@ -59,20 +93,29 @@ func (q *queue) submit(a request, now time.Time) (any, error) {
 		if !q.hasModule(old.Module) {
 			return nil, bad("Код прежней задачи больше не хранится. Приложите файл заново")
 		}
+		if q.sourceHidden(old, t.Owner) {
+			return nil, bad("Код этой задачи доступен только для запуска через шаблон")
+		}
 		t.Module, t.File = old.Module, old.File
 	} else if t.Kind == "wasm" {
+		if a.dry && a.HasBinary {
+			a.Binary = []byte("\x00asm\x01\x00\x00\x00")
+		}
 		if len(a.Binary) < 8 || len(a.Binary) > maxModule || string(a.Binary[:4]) != "\x00asm" {
 			return nil, bad("Требуется файл .wasm размером до 8 МиБ")
 		}
 		t.Module = digest(a.Binary)
 	}
 	if t.Kind == "program" && !reused {
+		if a.dry && a.HasBinary {
+			a.Binary = []byte{0}
+		}
 		if len(a.Binary) == 0 || len(a.Binary) > maxCode {
-			return nil, bad("Загрузите программу или zip-архив проекта до 32 МиБ")
+			return nil, badAt("Binary", "Загрузите программу или zip-архив проекта до 32 МиБ")
 		}
 		t.File = cleanFile(t.File)
 		if t.Command == "" && !runnable(t.File) {
-			return nil, bad("Укажите команду запуска, например: python main.py")
+			return nil, badAt("Command", "Укажите команду запуска, например: python main.py")
 		}
 		t.Module = digest(a.Binary)
 	}
@@ -108,7 +151,7 @@ func (q *queue) submit(a request, now time.Time) (any, error) {
 		return nil, bad("Укажите несколько независимых строк")
 	}
 	if !t.valid() {
-		return nil, bad("Проверьте параметры задачи")
+		return nil, t.explain()
 	}
 	if len(a.Batch) == 0 {
 		a.Batch = []string{t.Input}
@@ -120,26 +163,55 @@ func (q *queue) submit(a request, now time.Time) (any, error) {
 		return nil, err
 	}
 	db := q.database
+	series := ""
+	if len(a.Batch) > 1 {
+		series = rand.Text()
+	}
 	for i, data := range a.Batch {
 		a.assignInput(&t, i, data)
+		j := Job{Task: t, ID: rand.Text(), Created: now.Unix(), State: "pending", Doc: a.doc, Origin: a.origin, Lineage: a.lineage}
+		if i < len(a.vars) {
+			j.Vars, j.Env = a.vars[i], withVars(t.Env, a.vars[i])
+		}
 		if len(a.Batch) > 1 {
-			t.Name = fmt.Sprintf("%s #%d", a.Name, i+1)
+			j.Name = fmt.Sprintf("%s #%d", a.Name, i+1)
+			j.Series, j.Variant, j.SeriesMax = series, i+1, a.seriesMax
 		}
-		db.Jobs = append(db.Jobs, Job{Task: t, ID: rand.Text(), Created: now.Unix(), State: "pending"})
+		db.Jobs = append(db.Jobs, j)
 	}
-	if len(a.Binary) > 0 && (t.Kind == "wasm" || t.Kind == "program") {
+	keep := len(a.Binary) > 0 && (t.Kind == "wasm" || t.Kind == "program")
+	last := db.Jobs[len(db.Jobs)-1]
+	return last, q.saveNew(&db, &a, keep)
+}
+
+// saveNew saves new tasks together with everything that belongs to them, or
+// nothing at all. Called with q locked.
+func (q *queue) saveNew(db *database, a *request, keep bool) error {
+	made := db.Jobs[len(q.Jobs):]
+	if a.extend != nil {
+		if err := a.extend(db, made); err != nil {
+			return err
+		}
+	}
+	if a.collect != nil {
+		*a.collect = made
+	}
+	if a.dry {
+		return nil
+	}
+	if keep {
 		if err := q.keepModule(a.Binary); err != nil {
-			return nil, err
+			return err
 		}
 	}
-	return db.Jobs[len(db.Jobs)-1], q.save(db)
+	return q.save(*db)
 }
 func (q *queue) action(a request, now time.Time) (any, error) {
 	db := q.database
 	switch a.Action {
 	case "audit":
 		return q.readAudit(300), nil
-	case "schedule", "schedule-pause", "schedule-resume", "schedule-delete":
+	case "schedule", "schedule-preview", "schedule-update", "schedule-run", "schedule-pause", "schedule-resume", "schedule-delete":
 		return q.scheduleAction(a, nil, now)
 	case "purge":
 		return q.purge()
@@ -161,6 +233,41 @@ func (q *queue) action(a request, now time.Time) (any, error) {
 		return true, nil
 	case "cluster-settings":
 		return q.clusterSettings(a.Settings)
+	case "trust", "untrust":
+		if !safeName.MatchString(a.Name) {
+			return nil, bad("Некорректное имя устройства")
+		}
+		db.Agents = maps.Clone(q.Agents)
+		if db.Agents == nil {
+			db.Agents = map[string]AgentSettings{}
+		}
+		set := db.Agents[a.Name]
+		set.Trusted = a.Action == "trust"
+		db.Agents[a.Name] = set
+		return true, q.save(db)
+	case "device-rules", "bench":
+		if !safeName.MatchString(a.Name) {
+			return nil, bad("Некорректное имя устройства")
+		}
+		db.Agents = maps.Clone(q.Agents)
+		if db.Agents == nil {
+			db.Agents = map[string]AgentSettings{}
+		}
+		set := db.Agents[a.Name]
+		if a.Action == "bench" {
+			set.Bench++
+			set.Rev, set.Updated = set.Rev+1, now.Unix()
+		} else {
+			if a.Rules != nil {
+				if err := a.Rules.check(); err != nil {
+					return nil, err
+				}
+			}
+			set.Rules = a.Rules
+			delete(q.restUntil, a.Name)
+		}
+		db.Agents[a.Name] = set
+		return set, q.save(db)
 	case "group":
 		return q.groupAction(a.Group, now)
 	case "configure", "configure-reset", "reload-profiles":
@@ -172,7 +279,7 @@ func (q *queue) action(a request, now time.Time) (any, error) {
 			db.Agents = map[string]AgentSettings{}
 		}
 		old := db.Agents[a.Name]
-		next := AgentSettings{Rev: old.Rev + 1, Updated: now.Unix(), Profiles: old.Profiles, Machine: old.Machine, Labels: old.Labels, Drain: old.Drain, Maintenance: old.Maintenance, MaintenanceUntil: old.MaintenanceUntil, Gateway: old.Gateway, GatewayForce: old.GatewayForce}
+		next := AgentSettings{Rev: old.Rev + 1, Updated: now.Unix(), Profiles: old.Profiles, Machine: old.Machine, Labels: old.Labels, Drain: old.Drain, Maintenance: old.Maintenance, MaintenanceUntil: old.MaintenanceUntil, Gateway: old.Gateway, GatewayForce: old.GatewayForce, Trusted: old.Trusted, Site: old.Site, Rules: old.Rules, Bench: old.Bench}
 		switch a.Action {
 		case "configure":
 			if a.Agent == nil {
@@ -233,6 +340,11 @@ func (q *queue) action(a request, now time.Time) (any, error) {
 		}
 		return true, q.save(db)
 	}
+	if a.Action == "why" {
+		if j, ok := q.find(a.ID); ok && j.Parent == "" {
+			return q.whyWaits(j, now), nil
+		}
+	}
 	for i, j := range q.Jobs {
 		if j.ID != a.ID || j.Parent != "" {
 			continue
@@ -245,9 +357,21 @@ func (q *queue) action(a request, now time.Time) (any, error) {
 		case "detail":
 			j.Output = q.output(j)
 			if j.State == "pending" && j.Output == "" {
-				j.Output, _ = q.liveLog("job-" + j.ID)
+				if j.Output, _ = q.liveLog("job-" + j.ID); j.Output == "" {
+					j.Output = q.runText(j.ID)
+				}
 			}
-			return j, nil
+			j.Doc = ""
+			out := runningJob{Job: j}
+			if l, ok := q.leases[j.ID]; ok {
+				if n, ok := q.nodes[l.Owner]; ok {
+					out.State, out.Worker, out.Started, out.Running = "running", n.Name, l.Started.Unix(), 1
+				}
+				if x, ok := q.live[j.ID]; ok {
+					out.Live = &liveView{x.Progress, x.Step, x.Message, x.Metrics}
+				}
+			}
+			return out, nil
 		case "cancel":
 			if j.State != "pending" {
 				return nil, bad("Задача уже завершена")
@@ -267,16 +391,36 @@ func (q *queue) action(a request, now time.Time) (any, error) {
 			}
 			db.Jobs[i].Priority = a.Priority
 		case "repeat":
-			if err := q.roomFor(1); err != nil {
+			made, err := q.cloneRuns(&db, q.runsOf(j, a.WholeSeries), now)
+			if err != nil {
 				return nil, err
 			}
-			db.Jobs = append(db.Jobs, Job{Task: j.Task, ID: rand.Text(), Created: now.Unix(), State: "pending"})
+			if err := q.save(db); err != nil || !a.WholeSeries {
+				return true, err
+			}
+			return made[0], nil
+		case "continue":
+			// A new task that goes on from the last checkpoint of this one.
+			if j.State == "pending" || j.Checkpoint == nil {
+				return nil, bad("Продолжить можно завершённую задачу с контрольной точкой")
+			}
+			made, err := q.cloneRuns(&db, []Job{j}, now)
+			if err != nil {
+				return nil, err
+			}
+			db.Jobs[len(db.Jobs)-1].Checkpoint = j.Checkpoint
+			return made[0], q.save(db)
+		case "hold", "release":
+			if j.State != "pending" {
+				return nil, bad("Задача уже завершена")
+			}
+			db.Jobs[i].Held = a.Action == "hold"
 		case "delete":
 			if j.State == "pending" {
 				return nil, bad("Сначала отмените задачу")
 			}
-			if q.scheduled(j.ID) {
-				return nil, bad("Задача служит образцом расписания; сначала удалите расписание")
+			if err := q.removable(j.ID); err != nil {
+				return nil, err
 			}
 			db.Jobs = slices.Delete(db.Jobs, i, i+1)
 		default:
@@ -290,6 +434,8 @@ func (q *queue) action(a request, now time.Time) (any, error) {
 		}
 		if a.Action == "delete" {
 			q.removeOutput(j)
+			q.removeRunLogs(j.ID)
+			q.dropCheckpoints([]Job{j})
 			q.removeUnusedModule(j.Module)
 			q.removeInput(j.Stream)
 		}
@@ -299,7 +445,7 @@ func (q *queue) action(a request, now time.Time) (any, error) {
 }
 func (q *queue) removeUnusedModule(module string) {
 	if module != "" && !slices.ContainsFunc(q.Jobs, func(other Job) bool { return module == other.Module }) &&
-		!slices.ContainsFunc(q.Services, func(s Service) bool { return module == s.Module }) {
+		!slices.ContainsFunc(q.Services, func(s Service) bool { return module == s.Module }) && !q.moduleInUse(module) {
 		if err := os.Remove(q.module(module)); err != nil {
 			log.Print(err)
 		}
@@ -308,9 +454,9 @@ func (q *queue) removeUnusedModule(module string) {
 
 // purge deletes every finished task with its parts and files.
 func (q *queue) purge() (any, error) {
-	finished := map[string]bool{}
+	finished, kept := map[string]bool{}, q.neededRuns()
 	for _, j := range q.Jobs {
-		if j.Parent == "" && j.State != "pending" && !q.scheduled(j.ID) {
+		if j.Parent == "" && j.State != "pending" && !kept[j.ID] {
 			finished[j.ID] = true
 		}
 	}
@@ -336,8 +482,10 @@ func (q *queue) purgeSet(finished map[string]bool) (any, error) {
 		return nil, err
 	}
 	modules := map[string]bool{}
+	q.dropCheckpoints(removed)
 	for _, j := range removed {
 		delete(q.leases, j.ID)
+		q.removeRunLogs(j.ID)
 		q.removeOutput(j)
 		q.removeInput(j.Stream)
 		modules[j.Module] = true

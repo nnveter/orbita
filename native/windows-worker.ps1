@@ -10,7 +10,7 @@ if ($Interactive) {
     $value=Read-Host 'RAM MiB, Enter = all but a 2 GiB reserve [max]'
     if ($value) { $MemoryMiB=$value }
     $Examples=(Read-Host 'Enable example profiles (requires Python) [y/N]') -eq 'y'
-    $GPU=(Read-Host 'Enable NVIDIA GPU 0 [y/N]') -eq 'y'
+    $GPU=(Read-Host 'Enable the first video card [y/N]') -eq 'y'
     $AllowCode=(Read-Host 'Run programs uploaded from the panel (trusted cluster only) [y/N]') -eq 'y'
 }
 $base='http://127.0.0.1:18080'

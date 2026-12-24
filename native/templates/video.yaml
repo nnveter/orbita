@@ -1,0 +1,71 @@
+orbita: 1
+name: Конвертация видео
+description: Перекодирует каждое видео папки в MP4 или WebM с выбранным качеством и разрешением.
+about:
+  category: Изображения и видео
+  icon: image
+  inputs: Папка хранилища с видео. Файлы других типов пропускаются.
+  outputs: Видео MP4 (H.264, H.265) или WebM (VP9) в папке результата.
+  needs: Программа ffmpeg на устройстве и Python 3.9+.
+  devices: Устройства, где установлен ffmpeg. Чем больше ядер, тем быстрее.
+  limits: Одно видео обрабатывает одно устройство целиком. Сохраняются первая видеодорожка и первая звуковая.
+params:
+  - {name: folder, title: Папка с видео, type: folder, required: true}
+  - {name: codec, title: Кодек, type: list, default: h264, options: [h264, h265, vp9]}
+  - {name: crf, title: Сжатие, type: number, default: 24, min: 0, max: 51, integer: true, hint: Меньше значение — выше качество и больше файл.}
+  - {name: height, title: Высота кадра, type: number, default: 0, min: 0, max: 4320, integer: true, hint: 0 оставляет исходную. Видео не увеличивается.}
+  - {name: output, title: Папка результата, type: string, default: Видео}
+task:
+  program:
+    language: py
+    code: |
+      import json, os, re, subprocess
+
+      name = input()
+      stem, ext = os.path.splitext(name)
+      if ext.lower() not in (".mp4", ".mov", ".mkv", ".avi", ".webm", ".m4v", ".mpg", ".mpeg", ".wmv", ".flv", ".ts", ".3gp"):
+          print(f"{name}: пропущен, это не видео")
+          raise SystemExit
+
+      def progress(value):
+          if path := os.environ.get("CLUSTER_PROGRESS"):
+              with open(path, "a", encoding="utf-8") as f:
+                  f.write(json.dumps({"progress": value, "step": "кодирование"}) + "\n")
+
+      codec, args, suffix = {
+          "h264": ("libx264", ["-preset", "medium", "-c:a", "aac", "-movflags", "+faststart"], ".mp4"),
+          "h265": ("libx265", ["-preset", "medium", "-tag:v", "hvc1", "-c:a", "aac", "-movflags", "+faststart"], ".mp4"),
+          "vp9": ("libvpx-vp9", ["-b:v", "0", "-row-mt", "1", "-c:a", "libopus"], ".webm"),
+      }[os.environ["PARAM_CODEC"]]
+      height = int(os.environ["PARAM_HEIGHT"])
+      scale = f"scale=-2:'min({height},ih)'" if height else "scale=trunc(iw/2)*2:trunc(ih/2)*2"
+      path = os.path.join(os.environ["CLUSTER_OUTPUT"], stem + suffix)
+      os.makedirs(os.path.dirname(path), exist_ok=True)
+      command = ["ffmpeg", "-hide_banner", "-nostdin", "-y", "-i", name, "-map", "0:v:0", "-map", "0:a:0?",
+                 "-c:v", codec, "-crf", os.environ["PARAM_CRF"], "-vf", scale, "-pix_fmt", "yuv420p",
+                 "-threads", os.environ["CLUSTER_CPU"], *args, "-progress", "pipe:1", path]
+      run = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace")
+      import threading
+      log, total = [], [0.0]
+
+      def read_log():
+          for line in run.stderr:
+              log.append(line)
+              if m := re.search(r"Duration: (\d+):(\d+):([\d.]+)", line):
+                  total[0] = int(m[1]) * 3600 + int(m[2]) * 60 + float(m[3])
+
+      reader = threading.Thread(target=read_log)
+      reader.start()
+      for line in run.stdout:
+          if line.startswith("out_time_us=") and total[0] and line[12:].strip().isdigit():
+              progress(min(1, int(line[12:]) / 1e6 / total[0]))
+      reader.join()
+      if run.wait():
+          print("".join(log[-15:]))
+          raise SystemExit(f"{name}: ffmpeg завершился с ошибкой")
+      print(f"{name}: {os.path.getsize(name)} -> {os.path.getsize(path)} байт")
+  input: {files: ["${{ folder }}"], per_file: true}
+  distribute: {merge: lines, keep_going: true}
+  environment: {tools: ["python>=3.9", ffmpeg]}
+  resources: {cpu: 4, memory_mib: 4096, disk_mib: 4096, timeout: 21600}
+  result: {folder: "${{ output }}"}

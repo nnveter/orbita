@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"crypto/subtle"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -30,6 +31,10 @@ func (q *queue) api(admin, worker string) http.Handler {
 var agentStorage = map[string]string{
 	"/storage/tunnel": "storage-tunnel", "/storage/output": "storage-output", "/storage/imported": "storage-imported",
 	"/storage/attached": "storage-attached", "/storage/chunk-key": "storage-chunk-key",
+	"/keep/get": "keep-get", "/keep/put": "keep-put", "/keep/report": "keep-report",
+	"/sync/list": "sync-list", "/sync/get": "sync-get", "/sync/sum": "sync-sum", "/sync/put": "sync-put", "/sync/delete": "sync-delete", "/sync/report": "sync-report",
+	"/run/files": "run-files", "/run/file": "run-file", "/run/put": "run-put", "/run/remove": "run-remove", "/run/move": "run-move",
+	"/run/log": "run-log", "/run/report": "run-report", "/run/checkpoint": "run-checkpoint",
 }
 
 func (s *server) serve(w http.ResponseWriter, r *http.Request) {
@@ -93,6 +98,11 @@ func (s *server) serve(w http.ResponseWriter, r *http.Request) {
 		q.hostingAPI(w, r, admin, worker)
 		return
 	}
+	if r.URL.Path == "/work" || strings.HasPrefix(r.URL.Path, "/work/") {
+		w.Header().Set("Cache-Control", "no-store")
+		s.workAPI(w, r)
+		return
+	}
 	if strings.HasPrefix(r.URL.Path, "/share/") {
 		w.Header().Set("Cache-Control", "no-store")
 		q.sharePage(w, r)
@@ -111,6 +121,15 @@ func (s *server) serve(w http.ResponseWriter, r *http.Request) {
 	if strings.HasPrefix(r.URL.Path, "/ga4gh/tes/v1/") {
 		w.Header().Set("Cache-Control", "no-store")
 		q.tesAPI(w, r, admin)
+		return
+	}
+	if strings.HasPrefix(r.URL.Path, "/run/") || strings.HasPrefix(r.URL.Path, "/sync/") || strings.HasPrefix(r.URL.Path, "/keep/") {
+		w.Header().Set("Cache-Control", "no-store")
+		if kind := agentStorage[r.URL.Path]; kind != "" {
+			q.hostingAgent(w, r, kind, worker)
+		} else {
+			http.NotFound(w, r)
+		}
 		return
 	}
 	if strings.HasPrefix(r.URL.Path, "/storage/") && r.URL.Path != "/storage/blob" {
@@ -267,7 +286,7 @@ func (s *server) agentRequest(w http.ResponseWriter, r *http.Request) {
 		writeReply(w, permits, nil)
 		return
 	case "/config":
-		out := agentConfig{AgentSettings: q.Agents[p.Name], Update: q.updateFor(p.Node), Exchange: q.peerMode(p.Name), Gateways: q.gatewayURLs(), Gateway: q.gatewayOrder(p.Name)}
+		out := agentConfig{AgentSettings: q.Agents[p.Name], Update: q.updateFor(p.Node), Exchange: q.peerMode(p.Name), Gateways: q.gatewayURLs(), Syncs: q.syncOrders(p.Name), Keep: q.keepOrders(p.Name), Gateway: q.gatewayOrder(p.Name)}
 		q.Unlock()
 		writeReply(w, out, nil)
 		return
@@ -341,7 +360,7 @@ func (s *server) panelRequest(w http.ResponseWriter, r *http.Request) {
 			boss = who.actor.ID
 		}
 		q.Unlock()
-		if user != "" && path != "/status" && path != "/events" && path != "/submit" && path != "/action" && path != "/download" {
+		if user != "" && path != "/status" && path != "/events" && path != "/submit" && path != "/plan" && path != "/action" && path != "/download" {
 			http.Error(w, "Только для администратора", http.StatusForbidden)
 			return
 		}
@@ -351,7 +370,7 @@ func (s *server) panelRequest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch path {
-	case "/submit":
+	case "/submit", "/plan":
 		s.submitRequest(w, r, user, boss)
 		return
 	case "/events":
@@ -385,6 +404,19 @@ func (s *server) panelRequest(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Распределённые вычисления недоступны для учётной записи", http.StatusForbidden)
 		return
 	}
+	if path == "/action" && a.Action == "source" {
+		// The program may lie on a device: read it without the lock.
+		j, ok := q.find(a.ID)
+		if !ok || j.Parent != "" || t != nil && (q.sourceHidden(j, t.ID) || j.Owner != t.ID && !perms.may(permTasksManage)) {
+			err = bad("Задача не найдена или её код недоступен")
+		}
+		q.Unlock()
+		if err == nil {
+			out, err = q.sourceOf(j)
+		}
+		writeReply(w, out, err)
+		return
+	}
 	switch path {
 	case "/status":
 		if boss != "" {
@@ -409,29 +441,27 @@ func (s *server) panelRequest(w http.ResponseWriter, r *http.Request) {
 			}
 		case perms.may(permTasksManage) && (a.Action == "purge" || !q.owns(t, a.ID)):
 			out, err = q.action(a, now)
-		case perms.may(permTasksView) && a.Action == "detail":
+		case perms.may(permTasksView) && (a.Action == "detail" || a.Action == "why"):
 			out, err = q.action(a, now)
+			out = q.withoutSource(out, t.ID)
 		case !t.can(accessCompute):
 			err = errNoPerm
 		case a.Action == "purge":
 			out, err = q.purgeOwned(t.ID)
 		case strings.HasPrefix(a.Action, "schedule"):
 			out, err = q.scheduleAction(a, t, now)
-		case a.Action != "detail" && a.Action != "cancel" && a.Action != "priority" && a.Action != "repeat" && a.Action != "repeat-failed" && a.Action != "delete":
+		case a.Action != "detail" && a.Action != "why" && a.Action != "cancel" && a.Action != "priority" && a.Action != "hold" && a.Action != "release" && a.Action != "continue" && a.Action != "repeat" && a.Action != "repeat-failed" && a.Action != "delete":
 			err = bad("Только для администратора")
 		case !q.owns(t, a.ID):
 			err = bad("Задача не найдена")
-		case a.Action == "repeat" || a.Action == "repeat-failed":
+		case a.Action == "repeat" || a.Action == "repeat-failed" || a.Action == "continue":
 			j, _ := q.find(a.ID)
-			r := request{Task: j.Task}
-			if j.Plan != nil {
-				r.Mode, r.Plan = "distributed", *j.Plan
-			}
-			if err = q.checkTask(t, &r, now); err == nil {
+			if err = q.checkRuns(t, q.runsOf(j, a.WholeSeries), now); err == nil {
 				out, err = q.action(a, now)
 			}
 		default:
 			out, err = q.action(a, now)
+			out = q.withoutSource(out, t.ID)
 		}
 	case "/download":
 		j, ok := q.find(a.ID)
@@ -461,7 +491,7 @@ func (s *server) panelRequest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	q.Unlock()
-	if path == "/action" && err == nil && a.Action != "detail" && a.Action != "audit" && a.Action != "connect-qr" {
+	if path == "/action" && err == nil && !quietActions[a.Action] {
 		target := a.ID
 		if target == "" {
 			target = a.Name
@@ -477,6 +507,9 @@ func (s *server) panelRequest(w http.ResponseWriter, r *http.Request) {
 	}
 	writeReply(w, out, err)
 }
+
+// quietActions change nothing, so the audit log leaves them out.
+var quietActions = map[string]bool{"detail": true, "why": true, "audit": true, "connect-qr": true, "schedule-preview": true}
 
 // tenantCopy returns the user's current record, nil if it is gone. Called
 // with q locked.
@@ -515,18 +548,26 @@ func (s *server) submitRequest(w http.ResponseWriter, r *http.Request, user, bos
 		}
 	}
 	if e := a.readSubmit(q, r); e != nil {
-		if _, ok := e.(bad); ok {
-			http.Error(w, e.Error(), 400)
+		if r.URL.Path == "/plan" && isBad(e) {
+			writeReply(w, planFailure(e), nil)
+		} else if isBad(e) {
+			writeReply(w, nil, e)
 		} else {
 			log.Print(e)
 			http.Error(w, "Не удалось сохранить входные данные. Проверьте соединение и место на диске Main.", 500)
 		}
 		return
 	}
+	a.dry = r.URL.Path == "/plan"
 	if user != "" && privateURL(a.Notify) {
+		if a.dry {
+			writeReply(w, planFailure(errPrivateNotify), nil)
+			return
+		}
 		writeReply(w, nil, errPrivateNotify)
 		return
 	}
+	a.TaskExtra = a.TaskExtra.fromOutside()
 	q.Lock()
 	now := time.Now()
 	q.expire(now)
@@ -545,16 +586,24 @@ func (s *server) submitRequest(w http.ResponseWriter, r *http.Request, user, bos
 	if e == nil {
 		e = q.checkExtras(&a.Task, who)
 	}
-	var out any
-	if e == nil {
-		out, e = q.submit(a, now)
+	if a.dry {
+		out := q.planRequest(who, a, e, now)
+		q.Unlock()
+		writeReply(w, out, nil)
+		return
 	}
-	committed = e == nil
+	var out any
+	repeated := false
+	if e == nil {
+		out, repeated, e = q.submitOnce(a, who, now)
+	}
+	committed = e == nil && !repeated
 	if committed {
 		q.stats.Submitted++
 	}
 	q.Unlock()
-	if j, ok := out.(Job); ok && committed {
+	if v, ok := out.(Submitted); ok && committed {
+		j := v.Job
 		detail := j.Kind
 		if j.Plan != nil {
 			detail += fmt.Sprintf(", частей: %d", j.Plan.Parts)
@@ -564,7 +613,7 @@ func (s *server) submitRequest(w http.ResponseWriter, r *http.Request, user, bos
 	writeReply(w, out, e)
 }
 
-var mimes = map[string]string{"/": "text/html; charset=utf-8", "/connect": "text/html; charset=utf-8", "/connect.js": "text/javascript; charset=utf-8", "/app.js": "text/javascript; charset=utf-8", "/style.css": "text/css; charset=utf-8", "/latin.woff2": "font/woff2", "/cyrillic.woff2": "font/woff2", "/art.js": "text/javascript; charset=utf-8", "/favicon.svg": "image/svg+xml", "/theme.js": "text/javascript; charset=utf-8", "/hosting.js": "text/javascript; charset=utf-8", "/users.js": "text/javascript; charset=utf-8", "/roles.js": "text/javascript; charset=utf-8", "/storage.js": "text/javascript; charset=utf-8", "/project.js": "text/javascript; charset=utf-8", "/newtask.js": "text/javascript; charset=utf-8", "/settings.js": "text/javascript; charset=utf-8", "/network.js": "text/javascript; charset=utf-8", "/devices.js": "text/javascript; charset=utf-8"}
+var mimes = map[string]string{"/": "text/html; charset=utf-8", "/connect": "text/html; charset=utf-8", "/connect.js": "text/javascript; charset=utf-8", "/app.js": "text/javascript; charset=utf-8", "/style.css": "text/css; charset=utf-8", "/latin.woff2": "font/woff2", "/cyrillic.woff2": "font/woff2", "/art.js": "text/javascript; charset=utf-8", "/favicon.svg": "image/svg+xml", "/theme.js": "text/javascript; charset=utf-8", "/hosting.js": "text/javascript; charset=utf-8", "/users.js": "text/javascript; charset=utf-8", "/roles.js": "text/javascript; charset=utf-8", "/storage.js": "text/javascript; charset=utf-8", "/project.js": "text/javascript; charset=utf-8", "/newtask.js": "text/javascript; charset=utf-8", "/work.js": "text/javascript; charset=utf-8", "/chains.js": "text/javascript; charset=utf-8", "/keep.js": "text/javascript; charset=utf-8", "/files.js": "text/javascript; charset=utf-8", "/settings.js": "text/javascript; charset=utf-8", "/network.js": "text/javascript; charset=utf-8", "/devices.js": "text/javascript; charset=utf-8"}
 
 // serveModule streams a leased task's WASI module. Called with q locked.
 func (q *queue) serveModule(w http.ResponseWriter, r *http.Request, p Poll, key string) {
@@ -600,7 +649,11 @@ func (q *queue) serveModule(w http.ResponseWriter, r *http.Request, p Poll, key 
 
 func writeReply(w http.ResponseWriter, out any, err error) {
 	if err != nil {
-		if _, ok := err.(bad); ok {
+		if isBad(err) {
+			var at fieldError
+			if errors.As(err, &at) {
+				w.Header().Set("X-Orbita-Field", at.Field)
+			}
 			http.Error(w, err.Error(), 400)
 		} else {
 			log.Print(err)

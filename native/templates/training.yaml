@@ -1,0 +1,75 @@
+orbita: 1
+name: Обучение небольшой модели
+description: Обучает классификатор на таблице CSV со всеми сочетаниями настроек и показывает, какие дали лучшую точность. Без файла используется учебный набор «Ирисы Фишера».
+about:
+  category: Данные и обучение
+  icon: repeat
+  inputs: Необязательный файл CSV с заголовком. Один столбец — ответ, остальные — признаки.
+  outputs: Таблица CSV с настройками и точностью каждого запуска, модель model.joblib для каждого варианта.
+  needs: Python 3.9+, scikit-learn и pandas устанавливаются автоматически (около 100 МиБ).
+  devices: Любые с Python и 1 ГиБ памяти. Видеокарта не требуется.
+  limits: Подходит для таблиц до нескольких сотен тысяч строк. Точность считается на отложенной части данных.
+params:
+  - {name: table, title: Таблица CSV, type: file, hint: Без файла используется набор «Ирисы Фишера».}
+  - {name: target, title: Столбец с ответом, type: string, hint: Пусто — последний столбец.}
+  - {name: learning_rate, title: Скорость обучения, type: list, default: [0.001, 0.01, 0.1]}
+  - {name: batch_size, title: Размер пакета, type: list, default: [16, 32]}
+  - {name: epochs, title: Эпох, type: list, default: [30]}
+  - {name: optimizer, title: Оптимизатор, type: list, default: [adam, sgd]}
+  - {name: output, title: Папка результата, type: string, default: Обучение}
+task:
+  program:
+    language: py
+    code: |
+      import json, os, warnings
+      import joblib
+      import pandas as pd
+      from sklearn.compose import make_column_transformer
+      from sklearn.datasets import load_iris
+      from sklearn.metrics import accuracy_score, log_loss
+      from sklearn.model_selection import train_test_split
+      from sklearn.neural_network import MLPClassifier
+      from sklearn.pipeline import make_pipeline
+      from sklearn.preprocessing import LabelEncoder, OneHotEncoder, StandardScaler
+
+      warnings.filterwarnings("ignore")
+      lr, batch = float(os.environ["PARAM_LEARNING_RATE"]), int(os.environ["PARAM_BATCH_SIZE"])
+      epochs, optimizer = int(os.environ["PARAM_EPOCHS"]), os.environ["PARAM_OPTIMIZER"]
+
+      files = os.environ.get("CLUSTER_FILES")
+      tables = [f for f in os.listdir(files) if f.lower().endswith(".csv")] if files else []
+      if tables:
+          data = pd.read_csv(os.path.join(files, tables[0]), sep=None, engine="python").dropna()
+          target = os.environ.get("PARAM_TARGET") or data.columns[-1]
+          if target not in data.columns:
+              raise SystemExit(f"В таблице нет столбца «{target}». Есть: {', '.join(map(str, data.columns))}")
+          x, y = data.drop(columns=[target]), LabelEncoder().fit_transform(data[target].astype(str))
+      else:
+          x, y = load_iris(return_X_y=True, as_frame=True)
+
+      text = list(x.select_dtypes(exclude="number").columns)
+      prepare = make_column_transformer((OneHotEncoder(handle_unknown="ignore", sparse_output=False), text), remainder=StandardScaler())
+      train_x, test_x, train_y, test_y = train_test_split(x, y, test_size=0.25, random_state=1, stratify=y if min(pd.Series(y).value_counts()) > 1 else None)
+      train = prepare.fit_transform(train_x)
+      test = prepare.transform(test_x)
+      model = MLPClassifier((32,), solver=optimizer, learning_rate_init=lr, batch_size=min(batch, len(train)), random_state=1)
+      classes = sorted(set(y))
+      for epoch in range(1, epochs + 1):
+          model.partial_fit(train, train_y, classes=classes)
+          accuracy = accuracy_score(test_y, model.predict(test))
+          loss = log_loss(test_y, model.predict_proba(test), labels=classes)
+          if path := os.environ.get("CLUSTER_PROGRESS"):
+              with open(path, "a", encoding="utf-8") as f:
+                  f.write(json.dumps({"progress": epoch / epochs, "step": f"эпоха {epoch}", "metrics": {"accuracy": accuracy, "loss": loss}}, ensure_ascii=False) + "\n")
+      joblib.dump(make_pipeline(prepare, model), os.path.join(os.environ["CLUSTER_OUTPUT"], "model.joblib"))
+      print(f"{accuracy:.4f}")
+  input:
+    matrix:
+      learning_rate: ${{ learning_rate }}
+      batch_size: ${{ batch_size }}
+      epochs: ${{ epochs }}
+      optimizer: ${{ optimizer }}
+  distribute: {merge: table, keep_going: true}
+  environment: {packages: [scikit-learn, pandas, joblib], tools: ["python>=3.9"], files: ["${{ table }}"]}
+  resources: {cpu: 1, memory_mib: 1024, timeout: 3600}
+  result: {folder: "${{ output }}"}

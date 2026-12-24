@@ -6,9 +6,11 @@ import (
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"html"
 	"io"
@@ -157,11 +159,14 @@ func (q *queue) storageView(owner *string) map[string]any {
 			if p.Storage {
 				lost, lostSize := q.unknownSize(p.Name)
 				devices = append(devices, map[string]any{"Unknown": lost, "UnknownMiB": int((lostSize + 1<<20 - 1) >> 20), "Blocked": q.drainBlocked(p.Name), "Name": p.Name, "StoredMiB": stored[p.Name], "DiskMiB": q.storageMiB(p.Node), "Shared": q.Shared[p.Name],
-					"Files": perDevice[p.Name], "Machine": q.machineOf(p.Name), "Draining": q.Agents[p.Name].Drain,
+					"Site": q.siteOf(p.Name), "Files": perDevice[p.Name], "Machine": q.machineOf(p.Name), "Draining": q.Agents[p.Name].Drain,
 					"Maintenance": q.resting(p.Name), "MaintenanceUntil": q.Agents[p.Name].MaintenanceUntil})
 			}
 		}
 		sort.Slice(devices, func(i, j int) bool { return devices[i]["Name"].(string) < devices[j]["Name"].(string) })
+		if q.sitesNamed() || q.Settings.SiteSpread > 0 {
+			out["Spread"] = q.spreadState(time.Now())
+		}
 		out["Devices"] = devices
 		out["OnMainMiB"] = stored[mainHolder]
 		out["Scrub"] = q.scrubState
@@ -588,10 +593,18 @@ func (q *queue) startSession(a fsRequest, viewer *string, now time.Time) (any, e
 	if replicas < 1 || replicas > maxCopies {
 		return nil, bad(fmt.Sprintf("Копий от 1 до %d", maxCopies))
 	}
-	s := UploadSession{ID: rand.Text(), Name: name, Owner: owner, Size: a.Size, Replicas: replicas, Created: now.Unix()}
+	s := UploadSession{ID: rand.Text(), Name: name, Owner: owner, Size: a.Size, Replicas: replicas, Created: now.Unix(), Sum: a.sum}
 	db := q.database
 	db.Uploads = append(slices.Clone(q.Uploads), s)
 	return map[string]any{"ID": s.ID, "Committed": 0, "Size": s.Size}, q.save(db)
+}
+
+// dropSession forgets an unfinished upload; its chunks are freed. Called with
+// q locked.
+func (q *queue) dropSession(id string) error {
+	db := q.database
+	db.Uploads = slices.DeleteFunc(slices.Clone(q.Uploads), func(s UploadSession) bool { return s.ID == id })
+	return q.save(db)
 }
 
 // receiveUpload stores a file: in one request, or in a resumable session
@@ -628,6 +641,14 @@ func (q *queue) receiveUpload(w http.ResponseWriter, r *http.Request, viewer *st
 			return
 		}
 		f = StoredFile{ID: s.ID, Name: s.Name, Owner: s.Owner, Replicas: s.Replicas, Created: s.Created, Chunks: slices.Clone(s.Chunks), Sizes: slices.Clone(s.Sizes), Size: s.committed(), Encrypted: encrypt}
+		if s.Sum != "" {
+			f.sum, f.want = sha256.New(), s.Sum
+			if len(s.Hash) > 0 && f.sum.(encoding.BinaryUnmarshaler).UnmarshalBinary(s.Hash) != nil {
+				q.Unlock()
+				writeReply(w, nil, bad("Загрузка не найдена или устарела; начните заново"))
+				return
+			}
+		}
 	} else {
 		name, ok := cleanStorePath(query.Get("name"))
 		if !ok || name == "" {
@@ -651,6 +672,9 @@ func (q *queue) receiveUpload(w http.ResponseWriter, r *http.Request, viewer *st
 			return
 		}
 		f = StoredFile{ID: rand.Text(), Name: name, Owner: owner, Replicas: replicas, Created: time.Now().Unix(), Encrypted: encrypt}
+		if f.want = query.Get("sum"); f.want != "" {
+			f.sum = sha256.New()
+		}
 	}
 	limit := q.storageLimit(f.Owner)
 	q.Unlock()
@@ -665,13 +689,17 @@ func (q *queue) receiveUpload(w http.ResponseWriter, r *http.Request, viewer *st
 	var progress func(StoredFile) error
 	if session != nil {
 		progress = func(cur StoredFile) error {
+			var state []byte
+			if cur.sum != nil {
+				state, _ = cur.sum.(encoding.BinaryMarshaler).MarshalBinary()
+			}
 			q.Lock()
 			defer q.Unlock()
 			db := q.database
 			db.Uploads = slices.Clone(q.Uploads)
 			for i := range db.Uploads {
 				if db.Uploads[i].ID == session.ID {
-					db.Uploads[i].Chunks, db.Uploads[i].Sizes = slices.Clone(cur.Chunks), slices.Clone(cur.Sizes)
+					db.Uploads[i].Chunks, db.Uploads[i].Sizes, db.Uploads[i].Hash = slices.Clone(cur.Chunks), slices.Clone(cur.Sizes), state
 				}
 			}
 			return q.save(db)
@@ -687,6 +715,15 @@ func (q *queue) receiveUpload(w http.ResponseWriter, r *http.Request, viewer *st
 		q.commitFile(&db, out)
 		err = q.save(db)
 		q.Unlock()
+	}
+	if errors.Is(err, errSyncChanged) {
+		if session != nil { // these chunks are of another version
+			q.Lock()
+			q.dropSession(session.ID)
+			q.Unlock()
+		}
+		http.Error(w, err.Error(), http.StatusConflict)
+		return
 	}
 	if err == nil {
 		q.record(r, "storage-upload", out.ID, out.Name, fmt.Sprintf("%d МиБ, частей %d", out.Size>>20, len(out.Chunks)))
@@ -839,6 +876,7 @@ type chunkView struct {
 
 type chunkCopy struct {
 	Device, Machine string
+	Site            string `json:",omitempty"`
 	Online          bool
 }
 
@@ -879,7 +917,7 @@ func (q *queue) fileDetail(id string, owner *string) (any, error) {
 				if label[m] == "" {
 					label[m] = fmt.Sprintf("Компьютер %d", len(label)+1)
 				}
-				cp.Machine = label[m]
+				cp.Machine, cp.Site = label[m], q.siteOf(h)
 				devices[h]++
 			}
 			v.Devices = append(v.Devices, cp)

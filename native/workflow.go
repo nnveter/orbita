@@ -59,13 +59,16 @@ func (q *queue) checkExtras(t *Task, user *Tenant) error {
 			return bad("Вход из результата другой задачи нельзя сочетать с другими входными данными")
 		}
 	}
+	if err := q.checkExtra(t, user); err != nil {
+		return err
+	}
 	if len(t.After) > 20 {
-		return bad("Задача может ожидать не более 20 других задач")
+		return badAt("After", "Задача может ожидать не более 20 других задач")
 	}
 	for _, id := range t.After {
 		j, ok := q.find(id)
 		if !ok || j.Parent != "" || user != nil && j.Owner != user.ID {
-			return bad("Задача, после которой нужно запустить новую, не найдена")
+			return badAt("After", "Задача "+clip(id, 40)+", после которой нужно запустить новую, не найдена: она удалена или недоступна")
 		}
 	}
 	if t.Notify != "" {
@@ -119,6 +122,32 @@ func (q *queue) depsState(j Job) string {
 	return state
 }
 
+// brokenDep names the dependency that keeps a task from ever starting.
+// Called with q locked.
+func (q *queue) brokenDep(j Job) string {
+	for _, id := range j.After {
+		d, ok := q.find(id)
+		switch {
+		case !ok:
+			return "задача " + id + ", после которой она должна была выполняться, удалена"
+		case d.State == "failed":
+			return "задача «" + jobTitle(d) + "», после которой она должна была выполняться, завершилась с ошибкой"
+		case d.State == "cancelled":
+			return "задача «" + jobTitle(d) + "», после которой она должна была выполняться, отменена"
+		}
+	}
+	return ""
+}
+
+func jobTitle(j Job) string {
+	for _, s := range []string{j.Name, j.File, j.Image, j.Profile} {
+		if s != "" {
+			return s
+		}
+	}
+	return j.ID
+}
+
 // failBrokenDeps ends tasks whose dependency failed. Called with q locked.
 func (q *queue) failBrokenDeps(now time.Time) {
 	var db *database
@@ -133,7 +162,7 @@ func (q *queue) failBrokenDeps(now time.Time) {
 			db = &c
 		}
 		db.Jobs[i].State, db.Jobs[i].Finished = "failed", now.Unix()
-		db.Jobs[i].Error = "Не запущена: задача, после которой она должна была выполняться, завершилась с ошибкой или отменена"
+		db.Jobs[i].Error = "Не запущена: " + q.brokenDep(*j)
 	}
 	if db != nil {
 		q.finishGroups(db, now)
@@ -212,7 +241,7 @@ func deliver(target string, ev cloudEvent) {
 
 // runImage runs a task in a container: stdin and stdout are the task's,
 // CPU and memory are enforced by Docker, files are mounted read-only.
-func runImage(ctx context.Context, j Job, stdin io.Reader, out io.Writer, node Node, outDir, files string) error {
+func runImage(ctx context.Context, run *runner, j Job, stdin io.Reader, out, errs io.Writer, node Node, outDir, files string) error {
 	dir, err := os.MkdirTemp(workDir("tmp"), "task-*")
 	if err != nil {
 		return err
@@ -222,9 +251,25 @@ func runImage(ctx context.Context, j Job, stdin io.Reader, out io.Writer, node N
 	args := []string{"run", "--rm", "-i", "--name", name, "--label", "orbita.agent=" + node.Name,
 		"--cpus", fmt.Sprint(j.CPU), "--memory", fmt.Sprintf("%dm", j.MiB), "--memory-swap", fmt.Sprintf("%dm", j.MiB), "--pids-limit", "4096", "--cpu-shares", "256", "--oom-score-adj", "500",
 		"-e", fmt.Sprintf("CLUSTER_PART=%d", j.Index), "-e", "CLUSTER_TASK=" + j.root(), "-e", fmt.Sprintf("CLUSTER_CPU=%d", j.CPU), "-e", fmt.Sprintf("CLUSTER_MEMORY_MIB=%d", j.MiB)}
-	if j.GPU {
-		args = append(args, "--gpus", "all")
+	args = append(args, boxCards(j, node)...)
+	if err := run.restore(ctx); err != nil {
+		return err
 	}
+	args = append(args, "-v", run.dir+":"+controlInBox)
+	for _, e := range run.env(controlInBox) {
+		args = append(args, "-e", e)
+	}
+	// Values of secrets stay out of the command line of docker.
+	secretEnv := os.Environ()
+	for k, v := range j.SecretEnv {
+		args = append(args, "-e", k)
+		secretEnv = append(secretEnv, k+"="+v)
+	}
+	mounted, dropMounts, err := run.boxMounts(ctx)
+	if err != nil {
+		return err
+	}
+	args = append(args, mounted...)
 	for _, e := range gpuEnv(j) {
 		args = append(args, "-e", e)
 	}
@@ -277,17 +322,56 @@ func runImage(ctx context.Context, j Job, stdin io.Reader, out io.Writer, node N
 	}
 	args = append(args, command...)
 	cmd := exec.CommandContext(ctx, "docker", args...)
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = stdin, out, out
+	cmd.Env = secretEnv
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = stdin, out, errs
 	// Stopping the client leaves the container running; remove it.
 	cmd.Cancel = func() error {
 		exec.Command("docker", "rm", "-f", name).Run()
 		return cmd.Process.Kill()
 	}
 	cmd.WaitDelay = 10 * time.Second
-	if err := cmd.Run(); err != nil {
+	stop := run.watch(containerUse(name), outDir)
+	err = cmd.Run()
+	stop()
+	if e := dropMounts(err == nil); err == nil {
+		err = e
+	}
+	if err != nil {
 		return err
 	}
 	return collectOutputs(mounts, j.OutPaths, outDir)
+}
+
+// containerUse reads the load of a container from docker stats. CPU time is
+// added up from the samples.
+func containerUse(name string) func() (float64, float64) {
+	total, last := 0.0, time.Now()
+	return func() (float64, float64) {
+		f := strings.Split(output(5*time.Second, "docker", "stats", "--no-stream", "--format", "{{.CPUPerc}};{{.MemUsage}}", name), ";")
+		now := time.Now()
+		span := now.Sub(last).Seconds()
+		last = now
+		if len(f) != 2 {
+			return total, 0
+		}
+		if p, err := strconv.ParseFloat(strings.TrimSuffix(strings.TrimSpace(f[0]), "%"), 64); err == nil {
+			total += p / 100 * span
+		}
+		used, _, _ := strings.Cut(f[1], "/")
+		return total, parseSize(used)
+	}
+}
+
+// parseSize reads sizes of docker: 12.5MiB, 1.2GiB, 800KiB. In MiB.
+func parseSize(s string) float64 {
+	s = strings.TrimSpace(s)
+	for unit, k := range map[string]float64{"KiB": 1.0 / 1024, "MiB": 1, "GiB": 1024, "TiB": 1 << 20} {
+		if n, ok := strings.CutSuffix(s, unit); ok {
+			v, _ := strconv.ParseFloat(strings.TrimSpace(n), 64)
+			return v * k
+		}
+	}
+	return 0
 }
 
 func fetchTo(ctx context.Context, src, dest string) error {
@@ -357,15 +441,6 @@ func (q *queue) hasLabels(j Job, n Node) bool {
 
 /* Schedules: a task repeated by a cron expression */
 
-// Schedule repeats a task: the task stays as the template of the runs.
-type Schedule struct {
-	ID, Job, Cron, Owner string
-	Next, Created        int64
-	Paused               bool   `json:",omitempty"`
-	Last, Error          string `json:",omitempty"`
-	Runs                 int    `json:",omitempty"`
-}
-
 // cronSpec is a parsed five-field cron expression: minute hour day month
 // weekday, with *, lists, ranges and steps.
 type cronSpec [5]map[int]bool
@@ -427,7 +502,7 @@ func parseCron(expr string) (cronSpec, error) {
 	return c, nil
 }
 
-// next returns the first minute after t that matches, in local time.
+// next returns the first minute after t that matches, in the zone of t.
 func (c cronSpec) next(t time.Time) time.Time {
 	t = t.Truncate(time.Minute).Add(time.Minute)
 	for range 366 * 24 * 60 {
@@ -437,98 +512,4 @@ func (c cronSpec) next(t time.Time) time.Time {
 		t = t.Add(time.Minute)
 	}
 	return time.Time{}
-}
-
-// runSchedules repeats tasks whose time has come. Called with q locked.
-func (q *queue) runSchedules(now time.Time) {
-	var db *database
-	for i, s := range q.Schedules {
-		if s.Paused || s.Next == 0 || s.Next > now.Unix() {
-			continue
-		}
-		c, err := parseCron(s.Cron)
-		next := c.next(now)
-		out, rerr := any(nil), err
-		if err == nil {
-			if t := q.tenant(s.Owner); s.Owner != "" && (t == nil || t.Suspended) {
-				rerr = bad("Учётная запись приостановлена")
-			} else if j, ok := q.find(s.Job); !ok {
-				rerr = bad("Задача-образец удалена")
-			} else if t != nil {
-				r := request{Task: j.Task}
-				if j.Plan != nil {
-					r.Mode, r.Plan = "distributed", *j.Plan
-				}
-				rerr = q.checkTask(t, &r, now)
-			}
-			if rerr == nil {
-				out, rerr = q.action(request{Action: "repeat", ID: s.Job}, now)
-			}
-		}
-		_ = out
-		if db == nil {
-			c := q.database
-			c.Schedules = slices.Clone(q.Schedules)
-			db = &c
-		}
-		// action saved the new run; keep the jobs it wrote.
-		db.Jobs = q.Jobs
-		db.Schedules[i].Next = next.Unix()
-		db.Schedules[i].Error = ""
-		if rerr != nil {
-			db.Schedules[i].Error = rerr.Error()
-		} else {
-			db.Schedules[i].Runs++
-			db.Schedules[i].Last = q.Jobs[len(q.Jobs)-1].ID
-		}
-	}
-	if db != nil {
-		if err := q.save(*db); err != nil {
-			log.Print(err)
-		}
-	}
-}
-
-// scheduleAction creates, pauses, resumes and removes schedules.
-func (q *queue) scheduleAction(a request, user *Tenant, now time.Time) (any, error) {
-	db := q.database
-	db.Schedules = slices.Clone(q.Schedules)
-	switch a.Action {
-	case "schedule":
-		j, ok := q.find(a.ID)
-		if !ok || j.Parent != "" || user != nil && j.Owner != user.ID {
-			return nil, bad("Задача не найдена")
-		}
-		c, err := parseCron(a.Cron)
-		if err != nil {
-			return nil, err
-		}
-		if len(q.Schedules) >= 200 {
-			return nil, bad("Допускается не более 200 расписаний")
-		}
-		s := Schedule{ID: rand.Text(), Job: j.ID, Cron: strings.Join(strings.Fields(a.Cron), " "), Owner: j.Owner, Next: c.next(now).Unix(), Created: now.Unix()}
-		db.Schedules = append(db.Schedules, s)
-		return s, q.save(db)
-	case "schedule-pause", "schedule-resume", "schedule-delete":
-		i := slices.IndexFunc(db.Schedules, func(s Schedule) bool { return s.ID == a.ID && (user == nil || s.Owner == user.ID) })
-		if i < 0 {
-			return nil, bad("Расписание не найдено")
-		}
-		switch a.Action {
-		case "schedule-delete":
-			db.Schedules = slices.Delete(db.Schedules, i, i+1)
-		case "schedule-pause":
-			db.Schedules[i].Paused = true
-		default:
-			c, _ := parseCron(db.Schedules[i].Cron)
-			db.Schedules[i].Paused, db.Schedules[i].Next = false, c.next(now).Unix()
-		}
-		return true, q.save(db)
-	}
-	return nil, bad("Неизвестное действие")
-}
-
-// scheduled reports whether a task is the template of a schedule.
-func (q *queue) scheduled(id string) bool {
-	return slices.ContainsFunc(q.Schedules, func(s Schedule) bool { return s.Job == id })
 }

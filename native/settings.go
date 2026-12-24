@@ -25,6 +25,7 @@ func (q *queue) applySettings() {
 	if q.Settings.Domain != "" {
 		q.domain = q.Settings.Domain
 	}
+	q.logLimit.Store(int64(q.Settings.LogMiB) << 20)
 	defaultChunkMiB.Store(int64(q.Settings.ChunkMiB))
 }
 
@@ -76,9 +77,9 @@ func (q *queue) pruneHistory(now time.Time) {
 	}
 	q.lastPrune = now
 	limit := now.Add(-time.Duration(days) * 24 * time.Hour).Unix()
-	old := map[string]bool{}
+	old, kept := map[string]bool{}, q.neededRuns()
 	for _, j := range q.Jobs {
-		if j.Parent == "" && j.State != "pending" && j.Finished > 0 && j.Finished < limit && !q.scheduled(j.ID) {
+		if j.Parent == "" && j.State != "pending" && j.Finished > 0 && j.Finished < limit && !kept[j.ID] {
 			old[j.ID] = true
 		}
 	}
@@ -167,6 +168,10 @@ func (q *queue) clusterSettings(s *Settings) (any, error) {
 		return nil, bad("Засыпание проекта — от 1 минуты до суток")
 	case s.Peer != "" && s.Peer != "on" && s.Peer != "off":
 		return nil, bad("Обмен между устройствами: on, off или пусто")
+	case s.SiteSpread < 0 || s.SiteSpread > maxCopies:
+		return nil, bad(fmt.Sprintf("Площадок для копий — до %d", maxCopies))
+	case s.LogDays < 0 || s.LogDays > 3650 || s.LogMiB < 0 || s.LogMiB > 1024:
+		return nil, bad("Журналы запусков — до 10 лет и до 1024 МиБ на попытку")
 	case s.HistoryDays < 0 || s.HistoryDays > 3650:
 		return nil, bad("История задач — до 10 лет")
 	}
@@ -181,6 +186,8 @@ func (q *queue) clusterSettings(s *Settings) (any, error) {
 	err := q.save(db)
 	q.applySettings()
 	q.lastPrune = time.Time{}
+	q.spread = nil
+	q.repair.audit = repairScan{through: q.catalog.all.last} // the rule for places may have changed
 	q.kickStorage()
 	return q.settingsView(), err
 }

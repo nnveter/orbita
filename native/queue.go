@@ -20,11 +20,11 @@ import (
 	"time"
 )
 
-const version = "1.8"
+const version = "1.9"
 
 // agentLevel grows with what agents can do (storage, encryption per chunk,
 // disk encryption reports…); the panel asks to update agents below it.
-const agentLevel = 12
+const agentLevel = 13
 const leaseTTL = 30 * time.Second
 
 // Main fails a leased task once its own timeout plus this grace has elapsed,
@@ -51,6 +51,7 @@ func (r Resources) fits(c Resources) bool { return r.CPU <= c.CPU && r.MiB <= c.
 
 type Task struct {
 	Stream *source `json:",omitempty"`
+	TaskExtra
 	Resources
 	Name, Kind, Target, Profile, Input, Module string
 	Timeout                                    int
@@ -63,6 +64,8 @@ type Task struct {
 	// Command and File describe uploaded code ("program" tasks).
 	Command string `json:",omitempty"`
 	File    string `json:",omitempty"`
+	// Editor is the language of code written in the panel: py, js or sh.
+	Editor string `json:",omitempty"`
 	// Build tasks of hosting projects: folder to build in, folder to pack,
 	// deployment to report to, required OS, environment variables.
 	Root        string            `json:",omitempty"`
@@ -200,6 +203,12 @@ type Result struct {
 	Pi            float64
 	Output, Error string
 	DurationMS    int64
+	// Fail sorts the error: failureKinds. Use is what the run took, Place
+	// where it ran, Metrics what the program reported last.
+	Fail    string             `json:",omitempty"`
+	Use     *runUse            `json:",omitempty"`
+	Place   map[string]string  `json:",omitempty"`
+	Metrics map[string]float64 `json:",omitempty"`
 }
 type Job struct {
 	MeshSite   *meshSite `json:",omitempty"`
@@ -223,6 +232,23 @@ type Job struct {
 	FailedParts int `json:",omitempty"`
 	// Spec is the part this job copies to outrun a slow device.
 	Spec string `json:",omitempty"`
+	// Series joins tasks submitted together and kept separate; Variant is
+	// the place in it, from 1.
+	Series  string `json:",omitempty"`
+	Variant int    `json:",omitempty"`
+	// SeriesMax tasks of the series run at once, 0: no limit.
+	SeriesMax int `json:",omitempty"`
+	// Doc is the description the task was made from, Origin the schedule or
+	// rule that started it, Lineage all rules that led to it.
+	Doc     string   `json:",omitempty"`
+	Origin  string   `json:",omitempty"`
+	Lineage []string `json:",omitempty"`
+	// Held: no new parts are given out; running ones go on.
+	Held bool `json:",omitempty"`
+	// Tries are the attempts so far, NotBefore delays the next one.
+	Tries      []attempt   `json:",omitempty"`
+	NotBefore  int64       `json:",omitempty"`
+	Checkpoint *checkpoint `json:",omitempty"`
 }
 
 // root groups the parts of one distributed task for fair sharing.
@@ -286,6 +312,21 @@ type Node struct {
 	// it; GPUMiB is its memory, GPUUsedMiB what is in use now.
 	GPUFound           string `json:",omitempty"`
 	GPUMiB, GPUUsedMiB int    `json:",omitempty"`
+	// GPUs are the offered cards, since 1.9.
+	GPUs []gpuCard `json:",omitempty"`
+	// SyncDirs are the names of folders the owner opened for sync.
+	SyncDirs []string `json:",omitempty"`
+	// Tools are programs found on the device with their versions, nil until
+	// the first look; ToolsAt is when it was.
+	Tools   map[string][]string `json:",omitempty"`
+	ToolsAt int64               `json:",omitempty"`
+	// Senses is what the device knows about its owner's use of it.
+	Senses *senses `json:",omitempty"`
+	// Bench is the last speed test.
+	Bench *benchResult `json:",omitempty"`
+	// CanMount: folders of the storage can be opened inside a run.
+	CanMount bool   `json:",omitempty"`
+	NoMount  string `json:",omitempty"` // why not
 	// Arch of the agent: amd64 or arm64; empty before 1.6.
 	Arch      string `json:",omitempty"`
 	ConfigRev int    `json:",omitempty"`
@@ -302,12 +343,17 @@ type Poll struct {
 	// Active lists the tasks the agent is running right now. Main uses it to
 	// re-adopt work after a restart and to skip resending known inputs.
 	Active []string `json:",omitempty"`
+	// Cards of running tasks, for a Main that has restarted.
+	Cards map[string][]int `json:",omitempty"`
 	// WaitMS lets Main hold the request until the assignment changes.
 	WaitMS int `json:",omitempty"`
 }
 type lease struct {
 	Owner          string
 	Until, Started time.Time
+	Cards          []int  // video cards of the run
+	Why            string // the reason this device was chosen
+	From           string // the checkpoint it goes on from
 }
 type presence struct {
 	Node
@@ -341,14 +387,36 @@ type database struct {
 	Settings    Settings     `json:",omitzero"`
 	// Schedules repeat tasks by cron expressions.
 	Schedules []Schedule `json:",omitempty"`
+	// Requests remember recent submissions, so a repeated one after a broken
+	// connection returns the first answer.
+	Requests []requestMark `json:",omitempty"`
+	// Templates, runs of chains, rules, secrets and uploaded programs that
+	// nothing uses yet.
+	Templates       []Template                 `json:",omitempty"`
+	BuiltinApproved map[string]TemplateVersion `json:",omitempty"`
+	Chains          []ChainRun                 `json:",omitempty"`
+	Rules           []Rule                     `json:",omitempty"`
+	Secrets         []Secret                   `json:",omitempty"`
+	Held            []heldModule               `json:",omitempty"`
+	// LifeRules move, archive or delete old files.
+	LifeRules []LifeRule `json:",omitempty"`
+	// SyncRules pair folders of devices with folders of the storage.
+	SyncRules []SyncRule `json:",omitempty"`
+	// Disks and databases of projects.
+	Disks []Disk      `json:",omitempty"`
+	DBs   []ManagedDB `json:",omitempty"`
+	// Benches are speed tests by device.
+	Benches map[string]benchResult `json:",omitempty"`
 	// Storage: chunks by digest and the files made of them, folders,
 	// resumable uploads, shared folders, public links and the key that
 	// encrypts chunks on devices.
-	Folders    []Folder        `json:",omitempty"`
-	Uploads    []UploadSession `json:",omitempty"`
-	Grants     []Grant         `json:",omitempty"`
-	Shares     []Share         `json:",omitempty"`
-	StorageKey string          `json:",omitempty"`
+	Folders []Folder        `json:",omitempty"`
+	Uploads []UploadSession `json:",omitempty"`
+	// TrialFiles are results of trial runs: rules do not start for them.
+	TrialFiles []string `json:",omitempty"`
+	Grants     []Grant  `json:",omitempty"`
+	Shares     []Share  `json:",omitempty"`
+	StorageKey string   `json:",omitempty"`
 	// S3 API: access keys and multipart uploads in progress.
 	S3Keys    []S3Key    `json:",omitempty"`
 	S3Uploads []S3Upload `json:",omitempty"`
@@ -370,6 +438,7 @@ type counters struct {
 	Polls, Results, Failed, Retried, Timeouts, Submitted, Saves, Speculated uint64
 	SaveSeconds                                                             float64
 	SavedBytes                                                              int
+	Chains                                                                  uint64
 }
 
 // loadPoint is one point of the cluster load history shown on the overview.
@@ -386,6 +455,25 @@ type loadPoint struct {
 const historySize = 240 // 20 minutes at one sample per 5 seconds
 
 type queue struct {
+	chainWake    chan struct{}
+	stageWork    map[string]bool    // stages being started
+	firing       map[string]bool    // events being handled
+	live         map[string]liveRun // reports of running programs
+	lifeMu       sync.Mutex
+	spread       *spreadReport
+	syncStates   map[string]syncReport
+	keepStates   map[string]keepState
+	versions     map[string]*versionWindow // statistics of deployments
+	lastNames    map[string]string         // devices by session, also gone ones
+	restUntil    map[string]restNote
+	pace         map[paceKey]paceNote
+	pacedAt      time.Time
+	benchMean    float64
+	logLimit     atomic.Int64 // bytes of one log, 0: usual
+	lastLogs     time.Time
+	firstSeen    map[string]time.Time // events, by rule
+	eagerRules   bool                 // tests do not wait
+	gitCache     map[string]string    // repository@commit to its program
 	edgeOnly     bool
 	hits         []siteHit // with edgeOnly: requests to report to Main
 	gatewayKey   string
@@ -417,6 +505,9 @@ type queue struct {
 	repair      repairState
 	storageWake chan struct{}
 	bufferDirty atomic.Bool
+	// pendingSeal holds code sealed into Main's buffer but not yet registered
+	// by the repair pass: plain digest -> sealMeta with the chunk name in Of.
+	pendingSeal sync.Map
 	checking    map[string]bool
 	leases      map[string]lease
 	nodes       map[string]presence
@@ -476,7 +567,7 @@ func openQueue(file string) (*queue, error) {
 }
 
 func openQueueWithDatabase(file, url string) (*queue, error) {
-	q := &queue{file: file, storageWake: make(chan struct{}, 1), database: database{Jobs: []Job{}, Keys: map[string]string{}, Paused: map[string]bool{}, Shared: map[string]bool{}},
+	q := &queue{file: file, storageWake: make(chan struct{}, 1), chainWake: make(chan struct{}, 1), database: database{Jobs: []Job{}, Keys: map[string]string{}, Paused: map[string]bool{}, Shared: map[string]bool{}},
 		leases: map[string]lease{}, nodes: map[string]presence{}, changed: make(chan struct{}), started: time.Now(),
 		replicas: map[string]*replica{}, hosts: map[string]*hostInfo{}, avoid: map[string]time.Time{}, traffic: map[string]*serviceTraffic{}, lastHit: map[string]time.Time{}, artifacts: map[string]artifactRef{},
 		gh: newGitHub("https://api.github.com"), seal: newSealer("")}
@@ -558,6 +649,12 @@ func openQueueWithDatabase(file, url string) (*queue, error) {
 		q.Settings.Onboarded = true // clusters of earlier versions
 	}
 	q.storageKey()
+	for i := range q.Schedules { // no start outlives Main
+		q.Schedules[i].Live = slices.DeleteFunc(q.Schedules[i].Live, func(id string) bool { return strings.HasPrefix(id, "firing:") })
+	}
+	for i := range q.Rules {
+		q.Rules[i].Live = slices.DeleteFunc(q.Rules[i].Live, func(id string) bool { return strings.HasPrefix(id, "firing:") })
+	}
 	q.refreshAuth()
 	q.initStorage()
 	if writeSeed && q.pg == nil {
@@ -647,11 +744,20 @@ func (q *queue) expire(now time.Time) {
 	}
 	q.lastExpire = real
 	changed := false
+	var lost []string
 	for id, l := range q.leases {
 		if !l.Until.After(now) {
-			delete(q.leases, id)
-			changed = true
+			lost = append(lost, id)
 		}
+	}
+	if len(lost) > 0 {
+		slices.Sort(lost)
+		q.loseLeases(lost, now)
+		for _, id := range lost {
+			delete(q.leases, id)
+			delete(q.live, id)
+		}
+		changed = true
 	}
 	for id, p := range q.nodes {
 		if !p.Seen.Add(leaseTTL).After(now) {
@@ -663,6 +769,19 @@ func (q *queue) expire(now time.Time) {
 	if changed {
 		q.notify()
 	}
+}
+
+// seriesBusy counts running tasks of limited series on all devices. After a
+// restart of Main a task may run though its device has not said so yet.
+// Called with q locked.
+func (q *queue) seriesBusy() map[string]int {
+	out := map[string]int{}
+	for _, i := range q.index().pending {
+		if j := &q.Jobs[i]; j.SeriesMax > 0 && (q.leases[j.ID].Owner != "" || q.unconfirmed[j.ID]) {
+			out[j.Series]++
+		}
+	}
+	return out
 }
 
 // deadlines fails or retries leased tasks that outlived their timeout.
@@ -700,8 +819,31 @@ func (q *queue) settleOne(db *database, i int, r Result, worker string, now time
 	if j.Kind == "pi" && r.Error == "" && (r.Pi < 3 || r.Pi > 4) {
 		r.Error = "invalid pi"
 	}
-	if r.Error != "" && j.Attempts < j.Retries {
+	if r.Error != "" {
+		r.Fail = guessKind(r)
+	}
+	if x, ok := q.live[j.ID]; ok {
+		if r.Metrics == nil {
+			r.Metrics = x.Metrics
+		}
+		if r.Use == nil && x.Use != (runUse{}) {
+			u := x.Use
+			r.Use = &u
+		}
+		delete(q.live, j.ID)
+	}
+	if l, ok := q.leases[j.ID]; ok || worker != "" {
+		try := attempt{Worker: worker, Started: l.Started.Unix(), Finished: now.Unix(), MS: r.DurationMS, Kind: r.Fail, Error: clipName(r.Error, 1000), Why: l.Why, Use: r.Use}
+		if !ok {
+			try.Started = now.Unix() - r.DurationMS/1000
+		}
+		try.From = l.From
+		j.Tries = append(slices.Clone(j.Tries), try)
+		j.trimTries()
+	}
+	if r.Error != "" && j.Attempts < j.Retries && j.retryable(r.Fail) {
 		j.Attempts++
+		j.NotBefore = j.retryAt(j.Attempts, now)
 		j.LastError = worker + ": " + r.Error
 		if len(j.LastError) > 2048 {
 			j.LastError = j.LastError[:2048]
@@ -730,12 +872,7 @@ func (q *queue) settleOne(db *database, i int, r Result, worker string, now time
 }
 
 // eligible reports whether node n could ever run j, ignoring current load.
-func (q *queue) eligible(j Job, n Node) bool {
-	return !q.Paused[n.Name] && (j.Stream == nil || n.InputStream) && (j.Blob == "" || n.ReadsBlobs) && (j.Target == "" || j.Target == n.Name) &&
-		(j.Kind != "image" || n.Code && slices.Contains(n.Builders, "image")) && (j.Kind != "fetch" || n.Storage && !q.Agents[n.Name].Drain) && (j.InputFrom == "" || n.ReadsBlobs) && q.hasLabels(j, n) &&
-		j.Resources.fits(n.Resources) && (n.Level >= attachLevel || len(j.Attach) == 0 && len(j.Packages) == 0 && !j.PerFile && j.Timeout <= 86400) && j.DiskMiB <= n.DiskMiB && q.videoFits(j, n) && (j.Kind != "local" || slices.Contains(n.Profiles, j.Profile)) && (j.Kind != "program" && j.Kind != "build" || n.Code) &&
-		(j.OS == "" || j.OS == n.OS) && (!j.Shared || q.Shared[n.Name]) && q.cryptOK(j, n)
-}
+func (q *queue) eligible(j Job, n Node) bool { return q.refusal(j, n) == refused{} }
 
 // cryptOK applies the rule that code runs only on encrypted disks. Fetches
 // write ciphertext and text search reads in memory, so they run anywhere.
@@ -767,6 +904,19 @@ func (q *queue) poll(p Poll, now time.Time, key string) ([]Job, error) {
 		q.syncTopologyLocked(now)
 	}
 	q.stats.Polls++
+	if q.lastNames == nil || len(q.lastNames) > 10000 {
+		q.lastNames = map[string]string{}
+	}
+	q.lastNames[p.Session] = p.Name
+	if p.Bench != nil && p.Bench.At > q.Benches[p.Name].At {
+		db := q.database
+		db.Benches = map[string]benchResult{}
+		for k, v := range q.Benches {
+			db.Benches[k] = v
+		}
+		db.Benches[p.Name] = *p.Bench
+		q.logErr(q.save(db))
+	}
 	if len(p.Active)+len(p.Results) > 0 {
 		// After a restart of Main the agent keeps working. Re-adopt its tasks.
 		adopt := func(id string) {
@@ -787,7 +937,7 @@ func (q *queue) poll(p Poll, now time.Time, key string) ([]Job, error) {
 				start = c.started
 				delete(q.unconfirmed, id)
 			}
-			q.leases[id] = lease{Owner: p.Session, Until: now.Add(leaseTTL), Started: start}
+			q.leases[id] = lease{Owner: p.Session, Until: now.Add(leaseTTL), Started: start, Cards: p.Cards[id]}
 		}
 		for _, id := range p.Active {
 			adopt(id)
@@ -824,6 +974,11 @@ func (q *queue) poll(p Poll, now time.Time, key string) ([]Job, error) {
 			q.reconcileBuilds()
 		}
 	}
+	rest := q.taskRest(p.Node, now)
+	if rest.Code != "" && q.Agents[p.Name].Rules.Stop {
+		q.interrupt(p.Session, rest, now)
+	}
+	q.learnPace(now)
 	// Group budgets span all machines. Outstanding leases survive heartbeats.
 	type limit struct {
 		left    int
@@ -855,23 +1010,30 @@ func (q *queue) poll(p Poll, now time.Time, key string) ([]Job, error) {
 	// Disk: the offered budget minus what runs here, never more than is free now.
 	disk := p.DiskMiB - q.reservedDisk(p.Session)
 	measured := p.FreeDiskMiB
-	gpu := newGPURoom(p.Node, q.videoMiB(p.Node))
+	gpu := newGPURoom(p.Node, q.Agents[p.Name].GPUMiB)
 	assigned := []Job{}
 	take := func(j Job) {
 		l := q.leases[j.ID]
 		if l.Owner == "" {
-			l.Started = now
+			l.Started, l.Why = now, q.whyHere(j, p.Node)
+			if c := j.Checkpoint; c != nil && c.Key == q.checkpointKey(j) {
+				l.From = c.Name
+			}
 		}
 		l.Owner = p.Session
 		l.Until = now.Add(leaseTTL)
-		q.leases[j.ID] = l
 		free.CPU -= j.CPU
 		free.MiB -= j.MiB
 		disk -= j.DiskMiB
 		if l.Started.Equal(now) {
 			measured -= j.DiskMiB // new work will fill the volume
 		}
-		gpu.take(j, l.Started.Equal(now))
+		if j.GPU {
+			j.GPUCards = l.Cards
+			l.Cards = gpu.take(j, l.Started.Equal(now))
+			j.GPUCards = l.Cards
+		}
+		q.leases[j.ID] = l
 		assigned = append(assigned, j)
 	}
 	running := map[string]int{}
@@ -888,7 +1050,11 @@ func (q *queue) poll(p Poll, now time.Time, key string) ([]Job, error) {
 		}
 	}
 	gang := map[string]bool{}
+	series := q.seriesBusy()
 	allowed := func(j Job) bool {
+		if j.SeriesMax > 0 && series[j.Series] >= j.SeriesMax {
+			return false
+		}
 		if j.Parent != "" {
 			g := limits[j.Parent]
 			if g == nil || g.left <= 0 {
@@ -928,6 +1094,9 @@ func (q *queue) poll(p Poll, now time.Time, key string) ([]Job, error) {
 				}
 			}
 		}
+		if j.Target == "" && j.MeshToken == "" && q.fasterIdle(j, p.Session, now) != "" {
+			return false
+		}
 		// A failed attempt prefers another device while one is online.
 		if slices.Contains(j.Avoid, p.Name) {
 			for id, n := range q.nodes {
@@ -938,10 +1107,10 @@ func (q *queue) poll(p Poll, now time.Time, key string) ([]Job, error) {
 		}
 		return true
 	}
-	if !q.Paused[p.Name] {
+	if !q.Paused[p.Name] && rest.Code == "" {
 		var candidates []int
 		for _, i := range idx.pending {
-			if j := q.Jobs[i]; j.Plan == nil && q.leases[j.ID].Owner == "" && !q.heldForRecovery(j.ID, now) && q.eligible(j, p.Node) && q.depsState(j) == "done" {
+			if j := q.Jobs[i]; j.Plan == nil && !q.isHeld(j) && j.NotBefore <= now.Unix() && q.leases[j.ID].Owner == "" && !q.heldForRecovery(j.ID, now) && q.eligible(j, p.Node) && q.depsState(j) == "done" {
 				candidates = append(candidates, i)
 			}
 		}
@@ -1015,6 +1184,9 @@ func (q *queue) poll(p Poll, now time.Time, key string) ([]Job, error) {
 				g.busy[p.Session] = true
 			}
 			running[j.root()]++
+			if j.SeriesMax > 0 {
+				series[j.Series]++
+			}
 			take(j)
 		}
 		// Spare room may outrun a slow part of a nearly finished group.
@@ -1029,8 +1201,13 @@ func (q *queue) poll(p Poll, now time.Time, key string) ([]Job, error) {
 			root, _ := q.find(assigned[i].Parent)
 			assigned[i].MeshSite = root.MeshSite
 		}
+		assigned[i].Doc, assigned[i].Params, assigned[i].Tries, assigned[i].Lineage = "", nil, nil, nil
+		if c := assigned[i].Checkpoint; c != nil && c.Key != q.checkpointKey(assigned[i]) {
+			assigned[i].Checkpoint = nil // another program, parameters or data
+		}
 		if !slices.Contains(p.Active, assigned[i].ID) {
 			assigned[i].Attach = q.allAttached(assigned[i])
+			q.deliverSecrets(&assigned[i])
 		}
 	}
 	// The agent already has the input of tasks it is running.
@@ -1143,14 +1320,62 @@ type nodeStatus struct {
 	GPUFound                       string `json:",omitempty"`
 	GPUMiB, GPUUsedMiB, GPUHeldMiB int
 	// Limits set in the panel, 0 without one.
-	GPULimitMiB, StorageLimitMiB, MaxTasks int            `json:",omitempty"`
-	CanGateway, Container                  bool           `json:",omitempty"`
-	Edge                                   *gatewayStatus `json:",omitempty"`
+	GPULimitMiB, StorageLimitMiB, MaxTasks int                 `json:",omitempty"`
+	CanGateway, Container                  bool                `json:",omitempty"`
+	Edge                                   *gatewayStatus      `json:",omitempty"`
+	Cards                                  []cardView          `json:",omitempty"`
+	Tools                                  map[string][]string `json:",omitempty"`
+	ToolsAt                                int64               `json:",omitempty"`
+	Senses                                 *senses             `json:",omitempty"`
+	Bench                                  *benchResult        `json:",omitempty"`
+	CanMount                               bool                `json:",omitempty"`
+	NoMount                                string              `json:",omitempty"`
+	Trusted                                bool                `json:",omitempty"`
+	SyncDirs                               []string            `json:",omitempty"`
+	Site                                   string              `json:",omitempty"`
+	// Rest is why the device takes no new tasks now by its owner's rules.
+	Rest string `json:",omitempty"`
 }
 type summary struct {
 	Progress
 	Job
 	Started int64
+	Live    *liveView `json:",omitempty"`
+}
+
+// runningJob is a task in detail with what is known while it runs.
+type runningJob struct {
+	Job
+	Started int64     `json:",omitempty"`
+	Running int       `json:",omitempty"`
+	Live    *liveView `json:",omitempty"`
+}
+
+// liveView is what a running task says about itself.
+type liveView struct {
+	Progress *float64           `json:",omitempty"`
+	Step     string             `json:",omitempty"`
+	Message  string             `json:",omitempty"`
+	Metrics  map[string]float64 `json:",omitempty"`
+}
+
+// groupLive is the share of work done by running parts, on top of finished
+// ones.
+func (q *queue) groupLive(parts []Job) *liveView {
+	sum, n := 0.0, 0
+	for _, p := range parts {
+		if p.State != "pending" {
+			continue
+		}
+		if x, ok := q.live[p.ID]; ok && x.Progress != nil {
+			sum += *x.Progress
+			n++
+		}
+	}
+	if n == 0 {
+		return nil
+	}
+	return &liveView{Progress: &sum}
 }
 
 func (q *queue) status() any {
@@ -1173,6 +1398,27 @@ func (q *queue) status() any {
 		nodes[session] = n
 		list = append(list, n)
 	}
+	for session, n := range nodes {
+		p := q.nodes[session].Node
+		room := q.roomOf(session)
+		n.Cards = room.gpu.views()
+		n.GPUFree = false
+		for _, c := range n.Cards {
+			n.GPUHeldMiB += c.Held
+			n.GPUFree = n.GPUFree || !c.Whole && (c.Offered == 0 || c.Held < c.Offered)
+		}
+		n.Tools, n.ToolsAt, n.Senses, n.Bench = p.Tools, p.ToolsAt, p.Senses, p.Bench
+		if n.Bench == nil {
+			if b, ok := q.Benches[n.Name]; ok {
+				n.Bench = &b
+			}
+		}
+		n.CanMount, n.NoMount, n.Trusted = p.CanMount, p.NoMount, q.Agents[n.Name].Trusted
+		n.Site, n.SyncDirs = q.Agents[n.Name].Site, p.SyncDirs
+		if r := q.taskRest(p, time.Now()); r.Code != "" {
+			n.Rest = r.Text
+		}
+	}
 	for _, r := range q.replicas {
 		n, s := nodes[r.Session], q.service(r.Service)
 		if n == nil || s == nil {
@@ -1187,26 +1433,29 @@ func (q *queue) status() any {
 	jobs := []summary{}
 	groups := byGroup(q.Jobs)
 	for _, j := range q.Jobs {
+		if j.State == stateTemplate {
+			continue
+		}
 		j.Input = ""
 		j.Output = ""
 		j.Avoid = nil
+		j.Doc = ""
 		j.MeshToken = ""
 		var start int64
+		var liveNow *liveView
+		j.Tries = nil
 		if l, ok := q.leases[j.ID]; ok {
 			if n := nodes[l.Owner]; n != nil {
 				start = l.Started.Unix()
+				if x, ok := q.live[j.ID]; ok {
+					liveNow = &liveView{x.Progress, x.Step, x.Message, x.Metrics}
+				}
 				j.State = "running"
 				j.Worker = n.Name
 				n.Free.CPU -= j.CPU
 				n.Free.MiB -= j.MiB
 				n.Running++
 				if j.GPU {
-					if j.GPUMiB == 0 || n.GPUMiB == 0 {
-						n.GPUHeldMiB = n.GPUMiB
-					} else {
-						n.GPUHeldMiB = min(n.GPUMiB, n.GPUHeldMiB+j.GPUMiB)
-					}
-					n.GPUFree = n.GPUHeldMiB < n.GPUMiB
 				}
 				k := slices.IndexFunc(n.Tasks, func(t nodeTask) bool { return t.ID == j.root() })
 				if k < 0 {
@@ -1235,8 +1484,9 @@ func (q *queue) status() any {
 			j = v.Job
 			progress = v.Progress
 			start = j.Created
+			liveNow = q.groupLive(groups[j.ID])
 		}
-		jobs = append(jobs, summary{progress, j, start})
+		jobs = append(jobs, summary{progress, j, start, liveNow})
 	}
 	keys := []string{}
 	for k := range q.Keys {
@@ -1244,7 +1494,7 @@ func (q *queue) status() any {
 	}
 	sort.Strings(keys)
 	return map[string]any{"Nodes": list, "Jobs": jobs, "Keys": keys, "JoinTokens": q.joinTokens(), "Version": version, "AgentLevel": agentLevel, "AgentBuilds": q.agentBuilds(), "Now": time.Now().UnixMilli(), "Since": q.started.Unix(), "History": q.history, "Hosting": q.hostingView(nil),
-		"Agents": q.Agents, "MainDisk": mainDisk(q.file), "InDocker": inDocker, "Storage": q.storageView(nil), "Schedules": q.Schedules, "RequireDiskCrypt": q.RequireDiskCrypt,
+		"Agents": q.Agents, "MainDisk": mainDisk(q.file), "InDocker": inDocker, "Storage": q.storageView(nil), "Schedules": q.Schedules, "Chains": q.chainViews(nil), "RequireDiskCrypt": q.RequireDiskCrypt,
 		"Settings": q.settingsView(), "Me": q.me(nil), "Roles": q.Roles, "Control": q.controlView(time.Now())}
 }
 

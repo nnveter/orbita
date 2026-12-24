@@ -5,6 +5,7 @@ import (
 	"log"
 	"runtime"
 	"runtime/debug"
+	"sync/atomic"
 	"time"
 )
 
@@ -23,6 +24,14 @@ type AgentSettings struct {
 	Machine string `json:",omitempty"`
 	// Labels set in the panel, added to the agent's own -labels.
 	Labels []string `json:",omitempty"`
+	// Trusted: tasks with secrets may run here.
+	Trusted bool `json:",omitempty"`
+	// Site is the physical place of the device.
+	Site string `json:",omitempty"`
+	// Rules of the owner: hours, idleness, temperature…
+	Rules *deviceRules `json:",omitempty"`
+	// Bench grows to ask for a new speed test.
+	Bench int `json:",omitempty"`
 	// Drain: chunks of the storage leave this device before it goes away.
 	Drain bool `json:",omitempty"`
 	// Maintenance: the device takes no new chunks, and while it is away its
@@ -41,19 +50,26 @@ type AgentSettings struct {
 	GatewayForce bool   `json:",omitempty"`
 }
 
-// videoMiB is the video memory a device offers to tasks. Called with q locked.
-func (q *queue) videoMiB(n Node) int {
-	if l := q.Agents[n.Name].GPUMiB; l > 0 && n.GPUMiB > 0 {
-		return min(l, n.GPUMiB)
+// videoMiB is the most video memory one suitable card offers to a task.
+// Called with q locked.
+func (q *queue) videoMiB(j Job, n Node) int {
+	best := 0
+	for _, c := range newGPURoom(n, q.Agents[n.Name].GPUMiB).cards {
+		if cardMatches(j, c.gpuCard) {
+			best = max(best, c.total)
+		}
 	}
-	return n.GPUMiB
+	return best
 }
 
 // videoFits tells whether the card could ever run j. A task that takes the
 // whole card would step over a limit, so it needs a card without one.
 func (q *queue) videoFits(j Job, n Node) bool {
-	have := q.videoMiB(n)
-	return !j.GPU || n.GPU != "" && j.GPUMiB <= have && (j.GPUMiB > 0 || have == n.GPUMiB)
+	g := newGPURoom(n, q.Agents[n.Name].GPUMiB)
+	for i := range g.cards {
+		g.cards[i].measured = g.cards[i].MiB
+	}
+	return g.fits(j)
 }
 
 // taskSlots is how many tasks a device may run at once.
@@ -91,6 +107,11 @@ type agent struct {
 	wait                   time.Duration
 	launch                 Resources
 	launchDisk             int
+	offered                []gpuCard // cards the owner offers
+	benchDue               bool
+	sync                   *syncer
+	keep                   *keeper
+	hosting                atomic.Pointer[hoster] // the same as hoster, for other goroutines
 	profilesFile           string
 	hostListen, hostPublic string
 	hoster                 *hoster
@@ -124,6 +145,12 @@ func (a *agent) refresh() {
 	}
 	a.applyPeer(cfg.Exchange)
 	a.gate.follow(cfg.Gateway, a.base)
+	if a.keep != nil {
+		a.keep.follow(cfg.Keep)
+	}
+	if a.sync != nil {
+		a.sync.follow(cfg.Syncs)
+	}
 	if a.hoster != nil {
 		a.hoster.setGateways(cfg.Gateways)
 	}
@@ -156,7 +183,7 @@ func (a *agent) apply(s AgentSettings) {
 		n.DiskMiB = min(s.DiskMiB, n.CapacityDiskMiB)
 	}
 	n.Code = n.CanCode && s.Code != "off"
-	n.GPU = ""
+	n.GPU, n.GPUs = "", a.offered
 	if n.GPUName != "" && s.GPU != "off" {
 		n.GPU = n.GPUName
 	}
@@ -167,11 +194,13 @@ func (a *agent) apply(s AgentSettings) {
 			log.Print("settings: hosting: ", err)
 		} else {
 			a.hoster = h
+			a.hosting.Store(h)
 		}
 	}
 	if !want && a.hoster != nil {
 		a.hoster.stopAll()
 		a.hoster = nil
+		a.hosting.Store(nil)
 	}
 	n.Hosting = a.hoster != nil
 	if s.Profiles != a.applied.Profiles && a.profilesFile != "" {
@@ -180,6 +209,9 @@ func (a *agent) apply(s AgentSettings) {
 		} else {
 			a.programs, n.Profiles = progs, names
 		}
+	}
+	if s.Bench != a.applied.Bench && (a.applied.Rev > 0 || s.Bench > 0 && s.Updated > time.Now().Unix()-60) {
+		a.benchDue = true
 	}
 	n.ConfigRev = s.Rev
 	a.applied = s

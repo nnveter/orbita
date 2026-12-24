@@ -76,7 +76,12 @@ func TestImageOutputs(t *testing.T) {
 	}
 	dir := t.TempDir()
 	j := Job{ID: "IMGOUT", Task: Task{Kind: "image", Image: "busybox:1.36", Args: []string{"sh", "-c", "echo tes > /results/a.txt; echo plain > /output/b.txt"}, Resources: Resources{1, 128}, OutPaths: []string{"/results/a.txt"}}}
-	if err := runImage(context.Background(), j, strings.NewReader(""), os.Stdout, Node{Name: "t"}, dir, ""); err != nil {
+	run, err := startRunner("http://127.0.0.1:1", "k", Node{Name: "t"}, j, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer run.close()
+	if err := runImage(context.Background(), run, j, strings.NewReader(""), os.Stdout, os.Stdout, Node{Name: "t"}, dir, ""); err != nil {
 		t.Fatal(err)
 	}
 	for f, want := range map[string]string{"a.txt": "tes\n", "b.txt": "plain\n"} {

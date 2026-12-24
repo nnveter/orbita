@@ -20,6 +20,7 @@ function flags(n) {
   const out = [];
   const store = storeState(storeOf(n.Name));
   if (store) out.push(statusTag(store));
+  if (n.Rest) out.push(statusTag({ tone: 'plain', text: 'Ожидает условий', title: n.Rest }));
   if (peerState(n)?.closed) out.push(peerTag(peerState(n)));
   if (outdated(n)) out.push(statusTag(autoUpdates(n) ? { tone: 'plain', text: 'Ожидает обновления', title: 'Агент обновится после завершения задач' } : { tone: 'warn', text: 'Агент устарел', title: n.NoUpdate || 'Требуется повторный запуск установщика' }));
   return out.join('');
@@ -135,6 +136,7 @@ function nodeState_(n) {
   ].filter((f) => f && f[1]);
   return `${deviceResources(n)}
 <dl class="facts">${facts.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('')}${peerFacts(n)}</dl>
+${deviceExtra(n)}
 ${tasks ? `<h3>Выполняется</h3><div class="byWorker">${tasks}</div>` : ''}
 ${removalOf(n)}
 <div class="actions">${may('settings.manage') && gatewayable(n) ? `<button data-net="gateway" data-name="${esc(n.Name)}">${icon('globe', 16)}Сделать шлюзом</button>` : ''}<button data-history="${esc(n.Name)}">${icon('tasks', 16)}Задачи</button><button class="primary" data-create="${esc(n.Name)}">${icon('plus', 16)}Новая задача</button></div>`;
@@ -178,7 +180,7 @@ function deviceForm(n) {
   const rows = [
     ability('aCode', 'Собственный код', n.CanCode, s.Code, 'Программы, скрипты, сборка проектов.', allowBy('-allow-code')),
     ability('aHosting', 'Хостинг', n.CanHosting, s.Hosting, 'При отключении копии проектов переносятся на другие устройства.', allowBy('-allow-hosting')),
-    ability('aGPU', 'Видеокарта', !!n.GPUName, s.GPU, esc(n.GPUName || '') + (n.GPUMiB ? ', ' + mib(n.GPUMiB) : ''), n.GPUFound ? `${esc(n.GPUFound)}. ${allowBy('-gpu')}` : browser ? allowBy() : ['darwin', 'android'].includes(n.OS) ? 'Поддерживаются только видеокарты NVIDIA в Windows и Linux.' : 'Видеокарта NVIDIA не обнаружена.'),
+    ability('aGPU', 'Видеокарта', !!n.GPUName, s.GPU, esc(n.GPUName || '') + (n.GPUMiB ? ', ' + mib(n.GPUMiB) : ''), n.GPUFound ? `${esc(n.GPUFound)}. ${allowBy('-gpu')}` : browser ? allowBy() : n.OS === 'android' ? 'Видеокарта телефона не используется.' : 'Видеокарта не обнаружена.'),
     ability('aPeer', 'Прямой обмен', canExchange(n), s.Peer, `Приём данных других устройств через TCP-порт ${n.PeerPort || 8791}.`, browser ? allowBy() : 'Требуется агент 1.8 с доступом к диску.', 'Как в кластере'),
     browser ? '' : setRow('Контейнеры Docker', n.Builders?.length ? 'Образы задач и сборка проектов. Управляется параметром «Собственный код».' : n.OS === 'android' ? 'На Android контейнеры не запускаются.' : /контейнере/.test(n.NoUpdate || '') ? 'Агент в контейнере не запускает другие контейнеры.' : allowBy('-allow-docker'), `<span class="${n.Builders?.length ? 'okText' : 'muted'}">${n.Builders?.length ? 'Доступны' : 'Недоступно'}</span>`),
   ].join('');
@@ -200,8 +202,11 @@ ${n.GPUName && n.GPUMiB ? setRow('Видеопамять', `${esc(n.GPUName)}, �
 <section class="setSection"><header><h2>Возможности</h2></header><div class="setRows">${rows}</div></section>
 <section class="setSection"><header><h2>Размещение</h2></header><div class="setRows">
 ${setRow('Компьютер', 'Общее название для агентов одного компьютера, если оно не определено автоматически.', `<input id="aMachine" maxlength="64" value="${esc(s.Machine || '')}" placeholder="Автоматически" autocomplete="off">`, 'aMachine')}
+${browser ? '' : setRow('Площадка', 'Место размещения устройства. Копии данных распределяются по площадкам.', `<input id="aSite" maxlength="64" value="${esc(s.Site || '')}" list="aSites" placeholder="Например: офис" autocomplete="off"><datalist id="aSites">${[...new Set(Object.values(data.Agents || {}).map((x) => x.Site).filter(Boolean))].map((x) => `<option value="${esc(x)}">`).join('')}</datalist>`, 'aSite')}
+${browser ? '' : setRow('Доверенное устройство', 'Только таким устройствам передаются задачи с секретами. Владелец устройства может прочитать значения.', toggle('aTrusted', s.Trusted, 'Доверенное устройство'), 'aTrusted')}
 ${setRow('Метки', 'Ограничивают выбор устройства для задач с такими же метками.', `<input id="aLabels" value="${esc((s.Labels || []).join(', '))}" placeholder="ssd, fast-net" autocomplete="off">`, 'aLabels')}
 </div></section>
+${rulesSection(n)}
 <div class="devActions">${n.Profiles?.length ? `<button type="button" class="ghost" data-agent-action="reload-profiles">Обновить профили</button>` : ''}<button type="button" class="ghost" data-agent-action="configure-reset">Параметры запуска</button><span class="grow"></span><button class="primary">Сохранить</button></div></form>`;
 }
 function bindDeviceForm(n) {
@@ -234,9 +239,13 @@ function bindDeviceForm(n) {
           GPU: n.GPUName ? pick('aGPU') : old.GPU || '',
           Peer: canExchange(n) ? pick('aPeer') : old.Peer || '',
           Machine: $('aMachine').value.trim(),
+          Site: $('aSite') ? $('aSite').value.trim() : old.Site || '',
           Labels: $('aLabels').value.split(',').map((x) => x.trim()).filter(Boolean),
         },
       });
+      if ($('aTrusted') && $('aTrusted').checked !== !!old.Trusted) await act($('aTrusted').checked ? 'trust' : 'untrust', { Name: name });
+      const rules = readRules_();
+      if (rules !== undefined && JSON.stringify(rules) !== JSON.stringify(old.Rules || null)) await act('device-rules', { Name: name, Rules: rules });
       if (sheetState) sheetState.dirty = false;
       done('Настройки сохранены');
     } catch (err) {
@@ -255,3 +264,103 @@ function bindDeviceForm(n) {
     }
   };
 }
+
+/* What the device has, how it feels and when it works for others */
+const toolNames = { python: 'Python', node: 'Node.js', go: 'Go', java: 'Java', dotnet: '.NET', rust: 'Rust', git: 'Git', docker: 'Docker', ffmpeg: 'FFmpeg', blender: 'Blender', cuda: 'CUDA', gcc: 'GCC', tesseract: 'Tesseract', nixpacks: 'Nixpacks', railpack: 'Railpack', pack: 'Buildpacks' };
+const senseNames = { idle: 'время без пользователя', fullscreen: 'полноэкранная программа', cpuTemp: 'температура процессора', gpuTemp: 'температура видеокарты', charging: 'питание', wifi: 'Wi-Fi' };
+const weekDays = ['Вс', 'Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб'];
+const dayOrder = [1, 2, 3, 4, 5, 6, 0];
+function rulesText(r) {
+  if (!r) return '';
+  const days = (d) => (d.length === 7 ? 'ежедневно' : dayOrder.filter((x) => d.includes(x)).map((x) => weekDays[x]).join(', '));
+  return [
+    ...(r.Hours || []).map((h) => `${days(h.Days || [])} ${h.From}–${h.To}`),
+    r.IdleMinutes ? `после ${r.IdleMinutes} мин без пользователя` : '',
+    r.Games ? 'не при полноэкранных программах' : '',
+    r.MaxCPUTemp ? `процессор до ${r.MaxCPUTemp} °C` : '',
+    r.MaxGPUTemp ? `видеокарта до ${r.MaxGPUTemp} °C` : '',
+    r.Charging ? 'только от сети' : '',
+    r.WiFi ? 'только по Wi-Fi' : '',
+  ].filter(Boolean).join('; ');
+}
+// A missing measurement is not zero.
+const sensorText = (v, unit) => (v == null ? 'нет данных' : v + unit);
+const speed = (v) => (v ? `${nf(v >= 1024 ? v / 1024 : v)} ${v >= 1024 ? 'ГиБ/с' : 'МиБ/с'}` : '—');
+function deviceExtra(n) {
+  const s = n.Senses || {},
+    b = n.Bench,
+    own = data.Agents?.[n.Name] || {};
+  const now_ = [
+    s.IdleSeconds != null ? `без пользователя ${span(s.IdleSeconds)}` : '',
+    s.Fullscreen ? 'открыта полноэкранная программа' : '',
+    s.CPUTemp != null ? `процессор ${nf(s.CPUTemp, 0)} °C` : '',
+    s.GPUTemp != null ? `видеокарта ${nf(s.GPUTemp, 0)} °C` : '',
+    s.Charging != null ? (s.Charging ? 'питание от сети' : 'работа от батареи') : '',
+    s.WiFi != null ? (s.WiFi ? 'подключено к Wi-Fi' : 'сеть не Wi-Fi') : '',
+  ].filter(Boolean).join(', ');
+  const unknown = Object.entries(s.Unknown || {});
+  const tools = Object.entries(n.Tools || {}).map(([k, v]) => `<span class="toolTag"><b>${toolNames[k] || esc(k)}</b> ${esc(v.join(', '))}</span>`).join('');
+  const facts = [
+    n.Site ? ['Площадка', esc(n.Site)] : null,
+    ['Задачи с секретами', own.Trusted || n.Trusted ? 'разрешены' : 'не назначаются'],
+    own.Rules ? ['Правила владельца', esc(rulesText(own.Rules))] : null,
+    now_ ? ['Сейчас', now_] : null,
+    n.OS !== 'browser' ? ['Папки хранилища', n.CanMount ? 'подключаются к задаче как файловая система' : `готовятся копией${n.NoMount && !n.NoMount.includes('готовятся копией') ? `: ${esc(n.NoMount)}` : ''}`] : null,
+    n.SyncDirs?.length ? ['Папки для синхронизации', esc(n.SyncDirs.join(', '))] : null,
+  ].filter(Boolean);
+  return `<dl class="facts">${facts.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('')}</dl>
+${unknown.length ? `<details class="more"><summary>Недоступные показатели (${unknown.length})</summary><ul class="plainList muted">${unknown.map(([k, v]) => `<li>${senseNames[k] || esc(k)}: ${esc(v)}</li>`).join('')}</ul></details>` : ''}
+${(n.Cards?.length || 0) > 1 || n.Cards?.[0]?.Shared ? `<h3>Видеокарты</h3><div class="byWorker">${n.Cards.map((c) => `<div><b>${c.Index}. ${esc(c.Name)}</b><span>${mib(c.Used)} из ${mib(c.MiB)}, загрузка ${sensorText(c.Load, '%')}, температура ${sensorText(c.Temp, ' °C')}${c.Shared ? '; встроенная, использует память компьютера' : ''}${c.Held ? `, занято задачами ${mib(c.Held)}` : ''}</span></div>`).join('')}</div>` : ''}
+${tools ? `<h3>Установленные программы</h3><div class="toolTags">${tools}</div>` : ''}
+${n.OS !== 'browser' && n.Level >= 13 ? `<h3>Скорость</h3>${b ? `<div class="metricRow"><span><small>Одно ядро</small><b>${speed(b.CPU1)}</b></span><span><small>Все ядра</small><b>${speed(b.CPUAll)}</b></span><span><small>Память</small><b>${speed(b.Memory)}</b></span><span><small>Диск, запись</small><b>${speed(b.DiskWrite)}</b></span><span><small>Диск, чтение</small><b>${speed(b.DiskRead)}</b></span></div><p class="hint">Измерено ${ago(b.At)}. Планировщик учитывает скорость при выборе устройства.</p>` : '<p class="hint">Измерение не проводилось.</p>'}${may('devices.configure') ? `<div class="row"><button class="ghost" data-devx="bench" data-name="${esc(n.Name)}">${icon('repeat', 16)}Измерить снова</button></div>` : ''}` : ''}`;
+}
+
+const hourRow = (h = { Days: [1, 2, 3, 4, 5], From: '19:00', To: '08:00' }) => `<div class="hourRow"><span class="days">${dayOrder.map((d) => `<label><input type="checkbox" value="${d}" ${h.Days?.includes(d) ? 'checked' : ''}><span>${weekDays[d]}</span></label>`).join('')}</span><input type="time" class="hf" value="${h.From}" aria-label="С" required><span>–</span><input type="time" class="ht" value="${h.To === '24:00' ? '23:59' : h.To}" aria-label="До" required><button type="button" class="ghost icon" data-devx="hourdel" aria-label="Удалить">${icon('close', 14)}</button></div>`;
+function rulesSection(n) {
+  if (n.OS === 'browser') return '';
+  const r = data.Agents?.[n.Name]?.Rules || {},
+    s = n.Senses || {},
+    phone = n.OS === 'android';
+  const why = (key, have) => (have != null ? '' : s.Unknown?.[key] ? `Недоступно: ${esc(s.Unknown[key])}. ` : '');
+  if (n.Level < 13) return '<section class="setSection"><header><h2>Условия работы устройства</h2><p>Правила доступны после обновления агента.</p></header></section>';
+  return `<section class="setSection" id="devRules"><header><h2>Условия работы устройства</h2><p>Вне этих условий новые задачи не назначаются.</p></header><div class="setRows">
+<div class="hoursBox"><b>Часы работы</b><small>Пусто: круглосуточно. Интервал может переходить через полночь.</small><div id="drHours">${(r.Hours || []).map(hourRow).join('')}</div><button type="button" class="ghost" data-devx="houradd">${icon('plus', 14)}Добавить интервал</button></div>
+${setRow('Без пользователя', why('idle', s.IdleSeconds) + 'Минимальное время бездействия клавиатуры и мыши.', unitInput('drIdle', r.IdleMinutes || '', 'мин', 'min="1" max="1440" placeholder="Не учитывать"'), 'drIdle')}
+${setRow('Не работать при полноэкранных программах', why('fullscreen', s.Fullscreen) + 'Действует, пока открыта игра или другая полноэкранная программа.', toggle('drGames', r.Games, 'Не работать при полноэкранных программах'), 'drGames')}
+${setRow('Предельная температура процессора', why('cpuTemp', s.CPUTemp), unitInput('drCPU', r.MaxCPUTemp || '', '°C', 'min="30" max="120" placeholder="Не учитывать"'), 'drCPU')}
+${n.GPUFound || n.GPUName ? setRow('Предельная температура видеокарты', why('gpuTemp', s.GPUTemp), unitInput('drGPU', r.MaxGPUTemp || '', '°C', 'min="30" max="120" placeholder="Не учитывать"'), 'drGPU') : ''}
+${phone || s.Charging != null ? setRow('Только при питании от сети', why('charging', s.Charging), toggle('drCharge', r.Charging, 'Только при питании от сети'), 'drCharge') : ''}
+${phone || s.WiFi != null ? setRow('Только по Wi-Fi', why('wifi', s.WiFi), toggle('drWiFi', r.WiFi, 'Только по Wi-Fi'), 'drWiFi') : ''}
+${setRow('Прерывать начатые задачи', 'Задачи возвращаются в очередь и продолжаются с контрольной точки при её наличии. Если параметр выключен, начатые задачи выполняются до завершения.', toggle('drStop', r.Stop, 'Прерывать начатые задачи'), 'drStop')}
+${n.CanHosting ? setRow('Применять к хостингу', 'Копии проектов переносятся на другие устройства.', toggle('drHosting', r.Hosting, 'Применять к хостингу'), 'drHosting') : ''}
+</div></section>`;
+}
+function readRules_() {
+  if (!$('drIdle')) return undefined;
+  const r = {
+    Hours: [...document.querySelectorAll('#drHours .hourRow')].map((x) => ({ Days: [...x.querySelectorAll('.days input:checked')].map((i) => +i.value).sort(), From: x.querySelector('.hf').value, To: x.querySelector('.ht').value })),
+    IdleMinutes: +$('drIdle').value || 0,
+    Games: $('drGames').checked,
+    MaxCPUTemp: +$('drCPU').value || 0,
+    MaxGPUTemp: +$('drGPU')?.value || 0,
+    Charging: !!$('drCharge')?.checked,
+    WiFi: !!$('drWiFi')?.checked,
+    Stop: $('drStop').checked,
+    Hosting: !!$('drHosting')?.checked,
+  };
+  if (r.Hours.length) r.Zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  return r.Hours.length || r.IdleMinutes || r.Games || r.MaxCPUTemp || r.MaxGPUTemp || r.Charging || r.WiFi ? r : null;
+}
+document.addEventListener('click', async (e) => {
+  const b = e.target.closest('[data-devx]');
+  if (!b) return;
+  if (b.dataset.devx === 'houradd') $('drHours').insertAdjacentHTML('beforeend', hourRow());
+  if (b.dataset.devx === 'hourdel') b.closest('.hourRow').remove();
+  if (b.dataset.devx !== 'bench') return sheetState && (sheetState.dirty = true);
+  try {
+    await act('bench', { Name: b.dataset.name });
+    toast('Измерение начнётся, когда устройство освободится');
+  } catch (err) {
+    fail(err);
+  }
+});

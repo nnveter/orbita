@@ -1,0 +1,56 @@
+orbita: 1
+name: Рендер Blender
+description: Рендерит кадры сцены параллельно, по одному кадру на запуск. Кадры собираются в одной папке.
+about:
+  category: Изображения и видео
+  icon: gpu
+  inputs: Файл .blend. Текстуры и связанные файлы должны быть упакованы в сцену (File → External Data → Pack Resources).
+  outputs: Изображение на каждый кадр.
+  needs: Blender 3.6 или новее на устройстве.
+  devices: Устройства с установленным Blender. Версии должны быть близкими, иначе кадры могут отличаться.
+  limits: Симуляции, которые зависят от предыдущих кадров, нужно заранее запечь в сцену.
+params:
+  - {name: scene, title: Сцена, type: file, required: true, hint: Файл .blend из хранилища.}
+  - {name: frames, title: Кадры, type: range, required: true, default: {from: 1, to: 24, step: 1}, min: 0, max: 1000000}
+  - {name: samples, title: Сэмплов на пиксель, type: number, default: 0, min: 0, max: 65536, integer: true, hint: 0 оставляет настройку сцены.}
+  - {name: percent, title: Размер кадра, type: number, default: 100, min: 1, max: 400, integer: true, hint: В процентах от размера в сцене.}
+  - {name: output, title: Папка результата, type: string, default: Рендер}
+task:
+  program:
+    language: py
+    code: |
+      import glob, os, subprocess, sys
+
+      frame = int(input())
+      files = os.environ["CLUSTER_FILES"]
+      scenes = glob.glob(os.path.join(glob.escape(files), "*.blend"))
+      if len(scenes) != 1:
+          sys.exit("Выберите один файл .blend")
+      setup = """
+      import bpy, os
+      s = bpy.context.scene
+      s.render.resolution_percentage = int(os.environ["PARAM_PERCENT"])
+      s.render.use_overwrite, s.render.use_file_extension = True, True
+      n = int(os.environ["PARAM_SAMPLES"])
+      if n:
+          if s.render.engine == "CYCLES":
+              s.cycles.samples = n
+          elif hasattr(s, "eevee"):
+              s.eevee.taa_render_samples = n
+      s.render.threads_mode, s.render.threads = "FIXED", int(os.environ["CLUSTER_CPU"])
+      """
+      setup = "\n".join(line[0:] for line in setup.strip().splitlines())
+      out = os.path.join(os.environ["CLUSTER_OUTPUT"], "frame_#####")
+      run = subprocess.run(["blender", "-b", scenes[0], "--python-exit-code", "3", "--python-expr", setup, "-o", out, "-f", str(frame)],
+                           capture_output=True, text=True, encoding="utf-8", errors="replace")
+      made = os.listdir(os.environ["CLUSTER_OUTPUT"])
+      if run.returncode or not made:
+          print((run.stdout + run.stderr)[-3000:])
+          sys.exit(f"Кадр {frame} не отрендерен")
+      # Имя без номера части, чтобы кадры лежали рядом.
+      print(f"Кадр {frame}: {made[0]}")
+  input: {range: "${{ frames }}"}
+  distribute: {merge: lines, keep_going: true}
+  environment: {files: ["${{ scene }}"], tools: ["python>=3.9", "blender>=3.6"]}
+  resources: {cpu: 4, memory_mib: 4096, timeout: 14400}
+  result: {folder: "${{ output }}"}

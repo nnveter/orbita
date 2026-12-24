@@ -3,6 +3,7 @@ package main
 import (
 	"crypto/rand"
 	_ "embed"
+	"encoding/csv"
 	"encoding/json"
 	"fmt"
 	"math"
@@ -33,6 +34,8 @@ type Plan struct {
 	// Mesh: all parts start together and exchange data through Main.
 	Mesh  bool `json:",omitempty"`
 	Merge string
+	// Columns name the values of the runs, for a table of results.
+	Columns []string `json:",omitempty"`
 }
 type Progress struct {
 	Completed, Running int
@@ -46,8 +49,18 @@ type PartView struct {
 	Index         int
 	State, Worker string
 	DurationMS    int64
-	Attempts      int    `json:",omitempty"`
-	Error         string `json:",omitempty"`
+	Attempts      int                `json:",omitempty"`
+	Error         string             `json:",omitempty"`
+	Vars          map[string]string  `json:",omitempty"`
+	Metrics       map[string]float64 `json:",omitempty"`
+	Fail          string             `json:",omitempty"`
+	Use           *runUse            `json:",omitempty"`
+	Tries         []attempt          `json:",omitempty"`
+	Progress      *float64           `json:",omitempty"`
+	Step          string             `json:",omitempty"`
+	Started       int64              `json:",omitempty"`
+	Checkpoint    string             `json:",omitempty"`
+	Why           string             `json:",omitempty"`
 }
 type GroupView struct {
 	Job
@@ -83,6 +96,7 @@ func (q *queue) canRunWhole(t Task) bool {
 func (q *queue) submitGroup(a request, now time.Time) (Job, error) {
 	t := a.Task
 	p := a.Plan
+	p.Columns = a.columns
 	if p.PartMiB == 0 {
 		p.PartMiB = min(256, t.MiB)
 	}
@@ -176,7 +190,7 @@ func (q *queue) submitGroup(a request, now time.Time) (Job, error) {
 		if p.Merge == "" {
 			p.Merge = "json"
 		}
-		if p.Merge != "json" && p.Merge != "lines" && p.Merge != "sum" {
+		if p.Merge != "json" && p.Merge != "lines" && p.Merge != "sum" && p.Merge != "table" {
 			return Job{}, bad("Неизвестный способ объединения")
 		}
 		if len(inputs) == 0 && chunks == nil {
@@ -186,7 +200,20 @@ func (q *queue) submitGroup(a request, now time.Time) (Job, error) {
 				}
 			}
 		}
-		if chunks == nil && (len(inputs) < 2 && !t.PerFile || len(inputs) > maxParts) {
+		if a.only > 0 { // a trial of one run
+			if a.only > len(inputs) {
+				return Job{}, bad(fmt.Sprintf("Запуска %d нет, всего их %d", a.only, len(inputs)))
+			}
+			i := a.only - 1
+			inputs = inputs[i : i+1]
+			if chunks != nil {
+				chunks = chunks[i : i+1]
+			}
+			if perFile != nil {
+				perFile = perFile[i : i+1]
+			}
+			p.Parts = 1
+		} else if chunks == nil && (len(inputs) < 2 && !t.PerFile || len(inputs) > maxParts) {
 			return Job{}, bad(fmt.Sprintf("Нужно от 2 до %d запусков, получилось %d", maxParts, len(inputs)))
 		}
 		if len(inputs) > maxParts {
@@ -205,10 +232,11 @@ func (q *queue) submitGroup(a request, now time.Time) (Job, error) {
 		t.MeshToken, t.MeshParts = rand.Text()+rand.Text(), p.Parts
 	}
 	t.Input = ""
-	root := Job{Task: t, ID: rand.Text(), Created: now.Unix(), State: "pending", Plan: &p}
+	root := Job{Task: t, ID: rand.Text(), Created: now.Unix(), State: "pending", Plan: &p, Doc: a.doc, Origin: a.origin, Lineage: a.lineage}
 	db := q.database
 	db.Jobs = append(slices.Clone(db.Jobs), root)
 	part := t
+	part.Params = nil // the root keeps them
 	part.Attach = nil // the agent gets the task's files with each run
 	part.Resources = Resources{p.PartCPU, p.PartMiB}
 	if t.Kind == "pi" {
@@ -217,6 +245,9 @@ func (q *queue) submitGroup(a request, now time.Time) (Job, error) {
 	}
 	for i, input := range inputs {
 		a.assignInput(&part, i, input)
+		if i < len(a.vars) {
+			part.Vars, part.Env = a.vars[i], withVars(t.Env, a.vars[i])
+		}
 		if chunks != nil {
 			part.Input, part.Stream, part.Blob = "", nil, chunks[i]
 			q.partCipher(&part, chunks[i]) // the key of this chunk only
@@ -228,18 +259,14 @@ func (q *queue) submitGroup(a request, now time.Time) (Job, error) {
 			db.Jobs[len(q.Jobs)].InputBytes += part.Stream.Bytes
 		}
 		if !part.valid() {
-			return Job{}, bad("Проверьте профиль и параметры части.")
+			return Job{}, part.explain()
 		}
 		db.Jobs = append(db.Jobs, Job{ID: rand.Text(), Parent: root.ID, Index: i + 1, Task: part, State: "pending", Created: root.Created})
 	}
-	if len(a.Binary) > 0 && (part.Kind == "wasm" || part.Kind == "program") {
-		if e := q.keepModule(a.Binary); e != nil {
-			return Job{}, e
-		}
-	}
 	root.MeshSite = q.chooseMesh(root, part)
 	db.Jobs[len(q.Jobs)].MeshSite = root.MeshSite
-	return root, q.save(db)
+	keep := len(a.Binary) > 0 && (part.Kind == "wasm" || part.Kind == "program")
+	return root, q.saveNew(&db, &a, keep)
 }
 
 func (q *queue) groupView(root Job, parts []Job, full bool) GroupView {
@@ -272,7 +299,20 @@ func (q *queue) groupView(root Job, parts []Job, full bool) GroupView {
 			if len(msg) > 300 {
 				msg = strings.ToValidUTF8(msg[:300], "")
 			}
-			view.Items = append(view.Items, PartView{p.Index, p.State, p.Worker, p.DurationMS, p.Attempts, msg})
+			item := PartView{Index: p.Index, State: p.State, Worker: p.Worker, DurationMS: p.DurationMS, Attempts: p.Attempts, Error: msg, Vars: p.Vars, Metrics: p.Metrics, Fail: p.Fail, Use: p.Use, Tries: p.Tries}
+			if len(item.Tries) > 5 && len(parts) > 100 {
+				item.Tries = item.Tries[len(item.Tries)-5:]
+			}
+			if l, ok := q.leases[p.ID]; ok {
+				item.Started, item.Why = l.Started.Unix(), l.Why
+				if x, ok := q.live[p.ID]; ok {
+					item.Progress, item.Step, item.Metrics = x.Progress, x.Step, x.Metrics
+				}
+			}
+			if p.Checkpoint != nil {
+				item.Checkpoint = p.Checkpoint.Name
+			}
+			view.Items = append(view.Items, item)
 		}
 	}
 	for n := range names {
@@ -284,6 +324,34 @@ func (q *queue) groupView(root Job, parts []Job, full bool) GroupView {
 		view.State = "running"
 	}
 	return view
+}
+
+// resultTable is a CSV with the values of every run next to its result, so
+// nothing has to be matched by hand; failed runs keep their rows.
+func resultTable(root Job, parts []Job, text func(Job) string) string {
+	var b strings.Builder
+	w := csv.NewWriter(&b)
+	head := append([]string{"run"}, root.Plan.Columns...)
+	if len(root.Plan.Columns) == 0 {
+		head = append(head, "input")
+	}
+	w.Write(append(head, "state", "output"))
+	for _, p := range parts {
+		row := []string{strconv.Itoa(p.Index)}
+		if len(root.Plan.Columns) == 0 {
+			row = append(row, p.Input)
+		}
+		for _, c := range root.Plan.Columns {
+			row = append(row, p.Vars[c])
+		}
+		out := strings.TrimSpace(text(p))
+		if p.State == "failed" {
+			out = p.Error
+		}
+		w.Write(append(row, p.State, out))
+	}
+	w.Flush()
+	return b.String()
 }
 
 func byGroup(jobs []Job) map[string][]Job {
@@ -302,6 +370,9 @@ func mergeParts(root Job, parts []Job, text func(Job) string) (Result, error) {
 	var total int64
 	var outputs []string
 	for _, p := range parts {
+		if root.Plan.Merge == "table" {
+			continue
+		}
 		if p.State == "failed" {
 			if root.Plan.Merge == "json" {
 				outputs = append(outputs, "") // keeps the places of the others
@@ -336,6 +407,8 @@ func mergeParts(root Job, parts []Job, text func(Job) string) (Result, error) {
 		}
 	}
 	switch root.Plan.Merge {
+	case "table":
+		r.Output = resultTable(root, parts, text)
 	case "pi":
 		r.Pi = float64(total) / 1e17
 		if r.Pi < 3 || r.Pi > 4 {
@@ -426,6 +499,25 @@ func cancelParts(jobs []Job, id string, now time.Time) {
 	}
 }
 
+// cloneGroup appends a fresh copy of a group with all its parts. Called with
+// q locked.
+func (q *queue) cloneGroup(db *database, root Job, parts []Job, now time.Time, lostMesh bool) Job {
+	c := Job{Task: root.Task, InputBytes: root.InputBytes, Plan: root.Plan, State: "pending", Created: now.Unix(), ID: rand.Text(), Doc: root.Doc}
+	if c.Plan.Mesh && len(parts) > 0 {
+		c.MeshToken = rand.Text() + rand.Text()
+		c.MeshSite = q.chooseMesh(c, parts[0].Task)
+	}
+	if lostMesh {
+		c.Retries--
+	}
+	db.Jobs = append(db.Jobs, c)
+	for _, p := range parts {
+		p.MeshToken, p.Retries = c.MeshToken, c.Retries
+		db.Jobs = append(db.Jobs, Job{Task: p.Task, Parent: c.ID, Index: p.Index, State: "pending", Created: now.Unix(), ID: rand.Text()})
+	}
+	return c
+}
+
 func (q *queue) changeGroup(root Job, a request, now time.Time) (any, error) {
 	parts := byGroup(q.Jobs)[root.ID]
 	db := q.database
@@ -433,6 +525,7 @@ func (q *queue) changeGroup(root Job, a request, now time.Time) (any, error) {
 	switch a.Action {
 	case "detail":
 		root.Output = q.output(root)
+		root.Doc = ""
 		view := q.groupView(root, parts, true)
 		if root.Dataset == "" && root.Kind != "pi" {
 			size := 0
@@ -448,6 +541,19 @@ func (q *queue) changeGroup(root Job, a request, now time.Time) (any, error) {
 			}
 		}
 		return view, nil
+	case "hold", "release":
+		if root.State != "pending" {
+			return nil, bad("Задача уже завершена")
+		}
+		if root.Plan.Mesh {
+			return nil, bad("Запуски этой задачи работают одновременно и обмениваются данными: приостановить выдачу нельзя")
+		}
+		for i := range db.Jobs {
+			if db.Jobs[i].ID == root.ID {
+				db.Jobs[i].Held = a.Action == "hold"
+			}
+		}
+		return true, q.save(db)
 	case "priority":
 		if root.State != "pending" {
 			return nil, bad("Приоритет меняется только у задач в очереди")
@@ -464,19 +570,7 @@ func (q *queue) changeGroup(root Job, a request, now time.Time) (any, error) {
 		if err := q.roomFor(len(parts) + 1); err != nil {
 			return nil, err
 		}
-		copyRoot := Job{Task: root.Task, InputBytes: root.InputBytes, Plan: root.Plan, State: "pending", Created: now.Unix(), ID: rand.Text()}
-		if copyRoot.Plan.Mesh && len(parts) > 0 {
-			copyRoot.MeshToken = rand.Text() + rand.Text()
-			copyRoot.MeshSite = q.chooseMesh(copyRoot, parts[0].Task)
-		}
-		if a.lostMesh {
-			copyRoot.Retries--
-		}
-		db.Jobs = append(db.Jobs, copyRoot)
-		for _, p := range parts {
-			p.MeshToken, p.Retries = copyRoot.MeshToken, copyRoot.Retries
-			db.Jobs = append(db.Jobs, Job{Task: p.Task, Parent: copyRoot.ID, Index: p.Index, State: "pending", Created: now.Unix(), ID: rand.Text()})
-		}
+		copyRoot := q.cloneGroup(&db, root, parts, now, a.lostMesh)
 		return copyRoot, q.save(db)
 	case "repeat-failed":
 		// Only the runs that did not succeed, as a new task.
@@ -516,8 +610,8 @@ func (q *queue) changeGroup(root Job, a request, now time.Time) (any, error) {
 		}
 		cancelParts(db.Jobs, root.ID, now)
 	case "delete":
-		if q.scheduled(root.ID) {
-			return nil, bad("Задача служит образцом расписания; сначала удалите расписание")
+		if err := q.removable(root.ID); err != nil {
+			return nil, err
 		}
 		if root.State == "pending" {
 			return nil, bad("Сначала отмените задачу")
@@ -536,8 +630,10 @@ func (q *queue) changeGroup(root Job, a request, now time.Time) (any, error) {
 		q.removeOutput(root)
 		for _, p := range parts {
 			q.removeOutput(p)
+			q.removeRunLogs(p.ID)
 			q.removeInput(p.Stream)
 		}
+		q.dropCheckpoints(parts)
 		if len(parts) > 0 {
 			q.removeUnusedModule(parts[0].Module)
 		}
@@ -549,6 +645,21 @@ func (q *queue) changeGroup(root Job, a request, now time.Time) (any, error) {
 // folder written as "folder:PATH" with every file under it in path order.
 // Called with q locked.
 func (q *queue) datasetFiles(id, owner string) ([]StoredFile, error) {
+	if list, ok := strings.CutPrefix(id, "files:"); ok {
+		var out []StoredFile
+		for _, one := range strings.Split(list, ",") {
+			files, err := q.datasetFiles(strings.TrimPrefix(one, "files:"), owner)
+			if err != nil {
+				return nil, err
+			}
+			for _, f := range files {
+				if !slices.ContainsFunc(out, func(x StoredFile) bool { return x.ID == f.ID }) {
+					out = append(out, f)
+				}
+			}
+		}
+		return out, nil
+	}
 	viewer := &owner
 	if owner == "" {
 		viewer = nil

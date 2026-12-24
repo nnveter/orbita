@@ -1,0 +1,27 @@
+orbita: 1
+name: Проект из GitHub
+description: Скачивает репозиторий, один раз готовит окружение и запускает указанную команду. Точный коммит сохраняется вместе с результатом.
+open: true
+about:
+  category: Программы
+  icon: globe
+  inputs: Репозиторий, ветка, тег или коммит и необязательная папка с данными.
+  outputs: Вывод команды и файлы, сохранённые ею в папке из переменной CLUSTER_OUTPUT.
+  needs: Среда для языка проекта на устройстве, например Python или Node.js.
+  devices: Устройства с разрешённым собственным кодом и нужной средой.
+  limits: Репозиторий без подмодулей и файлов Git LFS, до 32 МиБ в архиве. Код выбирает тот, кто запускает, поэтому нужно право на собственный код.
+params:
+  - {name: repo, title: Репозиторий, type: string, required: true, hint: "Например: owner/name или ссылка на github.com."}
+  - {name: ref, title: "Ветка, тег или коммит", type: string, hint: Пусто — основная ветка.}
+  - {name: token, title: Токен для приватного репозитория, type: secret}
+  - {name: setup, title: Подготовка окружения, type: string, hint: "Выполняется один раз для каждой версии, например: pip install -r requirements.txt -t ."}
+  - {name: command, title: Команда запуска, type: string, required: true, default: python main.py}
+  - {name: data, title: Данные, type: folder, hint: Папка хранилища; её путь указан в переменной CLUSTER_FILES.}
+  - {name: output, title: Папка результата, type: string, default: Проект из GitHub}
+task:
+  program:
+    git: {repo: "${{ repo }}", ref: "${{ ref }}", token: "${{ token }}"}
+    command: ${{ command }}
+  environment: {setup: "${{ setup }}", files: ["${{ data }}"]}
+  resources: {cpu: 2, memory_mib: 2048, timeout: 3600}
+  result: {folder: "${{ output }}"}

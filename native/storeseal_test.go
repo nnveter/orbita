@@ -100,3 +100,24 @@ func TestCodeEncryptedAtRest(t *testing.T) {
 		t.Fatal("old code read back", string(got))
 	}
 }
+
+// Code in the buffer of one Main is not taken for code of another.
+func TestBufferedCodeBelongsToItsMain(t *testing.T) {
+	a, _ := newQueue(t)
+	b, _ := newQueue(t)
+	code := []byte("print(1)")
+	for _, q := range []*queue{a, b} {
+		if err := q.keepModule(code); err != nil {
+			t.Fatal(err)
+		}
+		rd, _, err := q.openModule(digest(code))
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, _ := io.ReadAll(rd)
+		rd.Close()
+		if string(got) != string(code) {
+			t.Fatalf("got %q", got)
+		}
+	}
+}

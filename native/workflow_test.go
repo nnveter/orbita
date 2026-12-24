@@ -213,7 +213,7 @@ func TestImageTask(t *testing.T) {
 	j := Job{ID: "IMG1", Task: Task{Kind: "image", Image: "busybox:1.36", Args: []string{"sh", "-c", "cat /in/a.txt; echo $GREETING; wc -w"}, Resources: Resources{1, 128}, Timeout: 120,
 		Env: map[string]string{"GREETING": "hello"}, Files: []TaskFile{{Path: "/in/a.txt", Content: "from file"}}, Input: "one two three"}}
 	var out bytes.Buffer
-	if err := runImage(context.Background(), j, strings.NewReader(j.Input), &out, Node{Name: "t"}, t.TempDir(), ""); err != nil {
+	if err := runImage(context.Background(), testRunner(t, j), j, strings.NewReader(j.Input), &out, &out, Node{Name: "t"}, t.TempDir(), ""); err != nil {
 		t.Fatal(err, out.String())
 	}
 	if s := out.String(); !strings.Contains(s, "from file") || !strings.Contains(s, "hello") || !strings.Contains(s, "3") {

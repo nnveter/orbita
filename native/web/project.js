@@ -7,6 +7,8 @@ const projectSections = [
   ['logs', 'logs', 'Журналы'],
   ['domains', 'globe', 'Домены'],
   ['env', 'key', 'Переменные'],
+  ['data', 'storage', 'Диски и секреты'],
+  ['rollout', 'chart', 'Постепенная публикация'],
   ['rules', 'shield', 'Доступ и правила'],
   ['cron', 'clock', 'По расписанию'],
   ['git', 'git', 'Публикация'],
@@ -27,7 +29,7 @@ function openProject(id, tab = 'overview') {
 
 // Sections with forms are drawn once and again after saving, so live
 // updates never wipe what the person is typing.
-const formTabs = new Set(['env', 'rules', 'cron', 'git', 'settings']);
+const formTabs = new Set(['env', 'data', 'rules', 'cron', 'git', 'settings']);
 function renderProjectPage() {
   const [, id, tabName] = hostPath();
   const p = (hs().Projects || []).find((x) => x.ID === id);
@@ -63,10 +65,11 @@ function drawSection(p, force = false) {
   if (formTabs.has(projectTab)) {
     if (body.dataset.done && !force) return;
     body.dataset.done = 1;
-    body.innerHTML = { env: envTab, rules: rulesTab, cron: cronTab, git: gitTab, settings: projectSettings }[projectTab](p);
+    body.innerHTML = { env: envTab, data: dataTab, rules: rulesTab, cron: cronTab, git: gitTab, settings: projectSettings }[projectTab](p);
     bindSection(p);
     return;
   }
+  if (projectTab === 'rollout') return drawRollout(p, body);
   if (projectTab === 'domains') {
     // The list is live, the form below keeps its input.
     if (!$('domLive')) {
@@ -111,7 +114,7 @@ function projectOverview(p) {
   const last = p.Deployments?.[0];
   let html = '';
   if (!prod)
-    html += `<p class="fit wait">${last?.State === 'error' ? `Не удалось развернуть: ${esc((last.Error || 'ошибка сборки').split('\n')[0])}. <a href="#hosting/${p.ID}/deployments">Открыть журнал сборки</a>` : last?.Waiting ? `Сборка ждёт очереди. ${esc(last.Waiting)}.` : 'Выполняется первое развёртывание.'}</p>`;
+    html += `<p class="fit wait">${last?.State === 'error' ? `Не удалось развернуть: ${esc((last.Error || 'ошибка сборки').split('\n')[0])}. <a href="#hosting/${p.ID}/deployments">Открыть журнал сборки</a>` : last?.Waiting ? `Сборка ожидает очереди. ${esc(last.Waiting)}.` : 'Выполняется первое развёртывание.'}</p>`;
   if (last && prod && last.ID !== prod.ID && last.Target === 'production' && last.State === 'error')
     html += `<p class="fit wait">Последнее обновление завершилось ошибкой, действует предыдущая версия. ${esc((last.Error || '').split('\n')[0])} <a href="#hosting/${p.ID}/deployments">Подробности</a></p>`;
   if (s?.Waiting) html += `<p class="fit wait">${esc(s.Waiting)}</p>`;
@@ -122,7 +125,7 @@ function projectOverview(p) {
     html += `<section class="block"><div class="head"><h2>Опубликованная версия</h2>${before ? `<button class="ghost" data-promote="${before.ID}" data-rollback>${icon('undo', 16)}Вернуть предыдущую</button>` : ''}</div><dl class="facts">
 <dt>Изменение</dt><dd>${esc(prod.Message || 'Без описания')}<br><span class="muted">${[prod.SHA ? `<code>${prod.SHA.slice(0, 7)}</code>` : '', esc(prod.Branch || ''), esc(prod.Author || ''), ago(prod.Created)].filter(Boolean).join(', ')}</span></dd>
 <dt>Источник</dt><dd>${p.Repo ? `<a href="https://github.com/${esc(p.Repo)}" target="_blank" rel="noopener">${esc(p.Repo)}</a>, ветка ${esc(p.Branch)}` : p.Builder === 'image' ? `образ <code>${esc(p.Image)}</code>` : 'загруженный архив'}</dd>
-<dt>Адреса</dt><dd>${[`<a href="${esc(absolute(p.URL))}" target="_blank" rel="noopener">${esc(shortURL(p.URL))}</a>`, ...(p.Domains || []).map((d) => `<a href="${esc(d.URL)}" target="_blank" rel="noopener">${esc(d.Domain + (d.Prefix === '/' ? '' : d.Prefix))}</a>${d.Verified ? '' : ' <span class="warnTag">ждёт DNS</span>'}`)].join('<br>')}</dd></dl></section>`;
+<dt>Адреса</dt><dd>${[`<a href="${esc(absolute(p.URL))}" target="_blank" rel="noopener">${esc(shortURL(p.URL))}</a>`, ...(p.Domains || []).map((d) => `<a href="${esc(d.URL)}" target="_blank" rel="noopener">${esc(d.Domain + (d.Prefix === '/' ? '' : d.Prefix))}</a>${d.Verified ? '' : ' <span class="warnTag">ожидает DNS</span>'}`)].join('<br>')}</dd></dl></section>`;
   }
   if (s) {
     html += `<section class="block"><div class="head"><h2>Где работает</h2></div>${
@@ -336,6 +339,11 @@ function bindSection(p) {
       };
   };
   on('envForm', () => patchProject(p.ID, { Env: readKV('envAll'), PreviewEnv: readKV('envPre') }), 'Переменные сохранены');
+  on('dataForm', () => projectApi({ Action: 'attach', ID: p.ID, ...readData() }), 'Сохранено; проект перезапускается');
+  if (projectTab === 'data' && !secretList.length)
+    loadSecrets()
+      .then(() => projectTab === 'data' && secretList.length && drawSection(p, true))
+      .catch(() => {});
   on('rulesForm', () => patchProject(p.ID, { Edge: readRules(), EdgePassword: $('ePass').value }), 'Правила действуют');
   on('cronForm', () => patchProject(p.ID, { Crons: [...$('cronRows').querySelectorAll('.rule')].map((r) => ({ Path: r.querySelector('.path').value.trim(), Cron: r.querySelector('.when').value.trim(), Paused: !r.querySelector('.on').checked })).filter((c) => c.Path) }), 'Расписание сохранено');
   on(
@@ -383,10 +391,12 @@ document.addEventListener('click', async (e) => {
       rule: ['eRules', ruleRow()],
       head: ['eHeads', headRow()],
       cron: ['cronRows', cronRow()],
+      disk: ['pdDisks', mountRow()],
+      secret: ['pdSecrets', secretRow()],
       secure: ['eHeads', [['X-Frame-Options', 'SAMEORIGIN'], ['X-Content-Type-Options', 'nosniff'], ['Referrer-Policy', 'strict-origin-when-cross-origin'], ['Strict-Transport-Security', 'max-age=31536000']].map(([Name, Value]) => headRow({ Name, Value })).join('')],
     }[d.rowadd];
     $(box).insertAdjacentHTML('beforeend', html);
-    $(box).lastElementChild.querySelector('input').focus();
+    $(box).lastElementChild.querySelector('input,select').focus();
   }
   if (d.gpreview !== undefined) {
     const branch = $('gPreview').value.trim();
@@ -402,7 +412,7 @@ document.addEventListener('click', async (e) => {
 });
 
 /* Ready-made applications */
-const templates = [
+const hostTemplates = [
   ['Nginx', 'nginx', 'nginx:1.27-alpine', 80, 64, '', 'Веб-сервер для проверки хостинга', {}],
   ['Uptime Kuma', 'uptime-kuma', 'louislam/uptime-kuma:1', 3001, 256, '/app/data', 'Следит за доступностью сайтов и присылает уведомления', {}],
   ['Vaultwarden', 'vaultwarden', 'vaultwarden/server:latest', 80, 128, '/data', 'Менеджер паролей, совместимый с Bitwarden', {}],
@@ -417,11 +427,11 @@ const templates = [
   ['IT Tools', 'it-tools', 'corentinth/it-tools:latest', 80, 64, '', 'Набор утилит для разработчиков', {}],
 ];
 const templateGrid = () =>
-  `<div class="templates">${templates.map(([t, , image, , mem, vol, text], i) => `<button type="button" data-template="${i}"><b>${t}</b><small>${text}</small><small class="muted">${mib(mem)}${vol ? ', хранит данные' : ''}</small></button>`).join('')}</div>`;
+  `<div class="templates">${hostTemplates.map(([t, , image, , mem, vol, text], i) => `<button type="button" data-template="${i}"><b>${t}</b><small>${text}</small><small class="muted">${mib(mem)}${vol ? ', хранит данные' : ''}</small></button>`).join('')}</div>`;
 document.addEventListener('click', (e) => {
   const b = e.target.closest('[data-template]');
   if (!b) return;
-  const [Framework, name, Image, Port, MiB, Volume, , Env] = templates[+b.dataset.template];
+  const [Framework, name, Image, Port, MiB, Volume, , Env] = hostTemplates[+b.dataset.template];
   const host = (hs().Hosts || []).find((h) => h.Name && h.Builders?.length);
   step2({ source: 'image', name }, { Framework, Kind: 'docker', Builder: 'image', Image, Port, MiB, Volume, Env, MaxReplicas: 1, Device: Volume ? host?.Name || '' : '' });
 });

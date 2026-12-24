@@ -84,12 +84,15 @@ ${section(
       options('csHistory', [[0, 'Без ограничения'], [7, '7 дней'], [30, '30 дней'], [90, '90 дней'], [365, '1 год']], s.HistoryDays || 0),
       'csHistory',
     ) +
+    setRow('Хранение журналов запусков', 'Подробные журналы удаляются раньше самих задач.', options('csLogDays', [[0, 'Вместе с задачей'], [3, '3 дня'], [7, '7 дней'], [30, '30 дней'], [90, '90 дней']], s.Raw?.LogDays || 0), 'csLogDays') +
+    setRow('Журнал одного запуска', 'При превышении сохраняются начало и конец.', unitInput('csLogMiB', s.Raw?.LogMiB || '', 'МиБ', 'min="1" max="1024" placeholder="8"'), 'csLogMiB') +
     setRow('Автоматическое обновление агентов', 'Выполняется при отсутствии задач на устройстве. Агенты в Docker обновляются вместе с образом.', toggle('csUpdates', s.AgentUpdates !== false, 'Автоматическое обновление агентов'), 'csUpdates'),
 )}
 ${section(
   'storage',
   'Хранилище',
   setRow('Число копий', 'Копии размещаются на разных компьютерах. Для папки можно задать отдельное значение.', unitInput('csCopies', s.Copies || 2, 'шт.', `min="1" max="${s.MaxCopies || 10}"`), 'csCopies') +
+    setRow('Площадок для копий', 'Наименьшее число разных площадок. Площадка указывается в настройках устройства.', unitInput('csSites', s.Raw?.SiteSpread || '', 'шт.', `min="0" max="${s.MaxCopies || 10}" placeholder="Не учитывать"`), 'csSites') +
     setRow('Число версий файла', 'Прежние версии, сохраняемые при перезаписи. Значение 0 отключает хранение версий.', unitInput('csVersions', s.Versions ?? 10, 'шт.', 'min="0" max="100"'), 'csVersions') +
     setRow('Срок хранения в корзине', '', unitInput('csTrash', s.TrashDays || 7, 'дней', 'min="1" max="365"'), 'csTrash') +
     setRow(
@@ -160,6 +163,9 @@ async function saveSettings(extra = {}) {
         ScrubMinutes: +v('csScrub'),
         ScrubCopies: +v('csScrubCopies') || 0,
         HistoryDays: +v('csHistory') || 0,
+        LogDays: +v('csLogDays') || 0,
+        LogMiB: +v('csLogMiB') || 0,
+        SiteSpread: +v('csSites') || 0,
         Domain: v('csDomain').trim(),
         SleepMinutes: +v('csSleep') || 0,
         NoAgentUpdates: !$('csUpdates').checked,

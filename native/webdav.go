@@ -626,7 +626,7 @@ func (q *queue) davPut(w http.ResponseWriter, r *http.Request, owner, p string, 
 	out, err := q.upload(r.Context(), r.Body, f, chunkSize(size, 0), limit)
 	if err != nil {
 		code := 500
-		if _, ok := err.(bad); ok {
+		if isBad(err) {
 			code = http.StatusInsufficientStorage
 		}
 		http.Error(w, err.Error(), code)

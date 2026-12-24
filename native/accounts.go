@@ -160,7 +160,7 @@ func (q *queue) checkTask(t *Tenant, a *request, now time.Time) error {
 	switch a.Kind {
 	case "", "pi", "local", "grep":
 	case "wasm", "program", "image":
-		if !t.Programs {
+		if !t.Programs && !a.approved {
 			return bad("Запуск собственных программ не разрешён для учётной записи. Доступны проверочный расчёт и программы, установленные на устройствах")
 		}
 	default:
@@ -191,10 +191,10 @@ func (q *queue) checkTask(t *Tenant, a *request, now time.Time) error {
 		n = len(a.Batch)
 	}
 	if limit(u.Tasks+n, t.Tasks) {
-		return bad(fmt.Sprintf("Достигнут лимит задач в очереди: %d из %s. Дождитесь завершения или отмените ненужные задачи", u.Tasks, quotaText(t.Tasks)))
+		return limitError(fmt.Sprintf("Достигнут лимит задач в очереди: %d из %s. Дождитесь завершения или отмените ненужные задачи", u.Tasks, quotaText(t.Tasks)))
 	}
 	if t.CPUHours != Unlimited && u.ComputeHours >= float64(t.CPUHours) {
-		return bad(fmt.Sprintf("Исчерпан лимит процессорного времени: %.1f из %d CPU-часов за последние 24 часа", u.ComputeHours, t.CPUHours))
+		return limitError(fmt.Sprintf("Исчерпан лимит процессорного времени: %.1f из %d CPU-часов за последние 24 часа", u.ComputeHours, t.CPUHours))
 	}
 	return nil
 }
@@ -242,6 +242,7 @@ func (q *queue) tenantStatus(t *Tenant) map[string]any {
 	if t.can(accessHosting) {
 		out["Hosting"] = q.hostingView(t)
 	}
+	out["Chains"] = q.chainViews(&t.ID)
 	if t.can(accessStorage) {
 		out["Storage"] = q.storageView(&t.ID)
 	}
@@ -258,9 +259,9 @@ type tenantAccount struct {
 
 // purgeOwned deletes the user's finished tasks.
 func (q *queue) purgeOwned(owner string) (any, error) {
-	finished := map[string]bool{}
+	finished, kept := map[string]bool{}, q.neededRuns()
 	for _, j := range q.Jobs {
-		if j.Parent == "" && j.State != "pending" && j.Owner == owner && !q.scheduled(j.ID) {
+		if j.Parent == "" && j.State != "pending" && j.Owner == owner && !kept[j.ID] {
 			finished[j.ID] = true
 		}
 	}

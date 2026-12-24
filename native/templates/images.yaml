@@ -1,0 +1,63 @@
+orbita: 1
+name: Пакетная обработка изображений
+description: Меняет размер, формат и качество всех изображений папки. Каждый файл обрабатывается отдельным запуском, поэтому работа делится между устройствами.
+about:
+  category: Изображения и видео
+  icon: image
+  inputs: Папка хранилища с файлами JPEG, PNG, WebP, BMP, TIFF или GIF. Остальные файлы пропускаются.
+  outputs: Готовые изображения в папке результата, пути внутри папки сохраняются.
+  needs: Python 3.9+ и библиотека Pillow (устанавливается автоматически).
+  devices: Любые с Python и разрешённым собственным кодом.
+  limits: Из анимированных файлов берётся первый кадр. RAW-снимки камер не поддерживаются.
+params:
+  - {name: folder, title: Папка с изображениями, type: folder, required: true}
+  - {name: size, title: Наибольшая сторона, type: number, default: 1600, min: 16, max: 20000, integer: true, hint: В пикселях. Маленькие изображения не увеличиваются.}
+  - {name: format, title: Формат, type: list, default: как в исходном, options: [как в исходном, jpeg, png, webp]}
+  - {name: quality, title: Качество, type: number, default: 85, min: 1, max: 100, integer: true, hint: Для JPEG и WebP.}
+  - {name: exif, title: Удалить метаданные съёмки, type: switch, default: true}
+  - {name: output, title: Папка результата, type: string, default: Обработанные изображения}
+task:
+  program:
+    language: py
+    code: |
+      import os
+      from PIL import Image, ImageOps
+
+      name = input()
+      out_dir = os.environ["CLUSTER_OUTPUT"]
+      size = int(os.environ["PARAM_SIZE"])
+      quality = int(os.environ["PARAM_QUALITY"])
+      target = os.environ["PARAM_FORMAT"]
+      stem, ext = os.path.splitext(name)
+
+      if ext.lower() not in (".jpg", ".jpeg", ".png", ".webp", ".bmp", ".tif", ".tiff", ".gif"):
+          print(f"{name}: пропущен, это не изображение")
+          raise SystemExit
+
+      source = Image.open(name)
+      exif = source.getexif()
+      kind = source.format
+      img = ImageOps.exif_transpose(source)
+      img.thumbnail((size, size), Image.Resampling.LANCZOS)
+      if target in ("jpeg", "png", "webp"):
+          kind, ext = target.upper(), {"jpeg": ".jpg"}.get(target, "." + target)
+      if kind == "JPEG" and img.mode not in ("RGB", "L"):
+          flat = Image.new("RGB", img.size, "white")
+          flat.paste(img.convert("RGBA"), mask=img.convert("RGBA").getchannel("A"))
+          img = flat
+
+      options = {}
+      if kind in ("JPEG", "WEBP"):
+          options["quality"] = quality
+      if os.environ["PARAM_EXIF"] != "true" and len(exif):
+          exif[0x0112] = 1  # поворот уже применён
+          options["exif"] = exif.tobytes()
+      path = os.path.join(out_dir, stem + ext)
+      os.makedirs(os.path.dirname(path), exist_ok=True)
+      img.save(path, kind, **options)
+      print(f"{name}: {source.width}x{source.height} -> {img.width}x{img.height}, {os.path.getsize(path)} байт")
+  input: {files: ["${{ folder }}"], per_file: true}
+  distribute: {merge: lines, keep_going: true}
+  environment: {packages: [pillow], tools: ["python>=3.9"]}
+  resources: {cpu: 1, memory_mib: 1024, timeout: 900}
+  result: {folder: "${{ output }}"}

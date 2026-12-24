@@ -23,5 +23,9 @@ func lowThread() {}
 
 // sample adds up the agent and the programs it runs, long-running services too.
 func sample() (float64, float64) {
-	return treeSample(parsePS(output(3*time.Second, "ps", "-A", "-o", "pid=,ppid=,rss=,time=")))
+	return treeSample(procList())
+}
+
+func procList() []proc {
+	return parsePS(output(3*time.Second, "ps", "-A", "-o", "pid=,ppid=,rss=,time="))
 }

@@ -52,7 +52,7 @@ func cleanOutputName(n string) (string, bool) {
 /* Agent */
 
 // uploadOutputs sends every file of dir to Main for the task.
-func uploadOutputs(ctx context.Context, base, key string, node Node, j Job, dir string) error {
+func uploadOutputs(ctx context.Context, base, key string, node Node, j Job, dir string, sent []string) error {
 	var files []string
 	err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() || !d.Type().IsRegular() {
@@ -69,6 +69,9 @@ func uploadOutputs(ctx context.Context, base, key string, node Node, j Job, dir 
 	}
 	for _, p := range files {
 		rel, _ := filepath.Rel(dir, p)
+		if slices.Contains(sent, filepath.ToSlash(rel)) {
+			continue // the program had it sent already
+		}
 		if err := uploadOutput(ctx, base, key, node, j.ID, filepath.ToSlash(rel), p); err != nil {
 			return fmt.Errorf("файл результата %s: %w", rel, err)
 		}
@@ -196,7 +199,7 @@ func (q *queue) receiveOutput(w http.ResponseWriter, r *http.Request, key string
 	}
 	copies := q.folderReplicas(j.Owner, stored)
 	q.Unlock()
-	f := StoredFile{ID: randomID(), Name: stored, Owner: j.Owner, Replicas: copies, Created: time.Now().Unix()}
+	f := StoredFile{ID: randomID(), Name: stored, Owner: j.Owner, Replicas: copies, Created: time.Now().Unix(), trial: root.Trial}
 	out, err := q.upload(r.Context(), r.Body, f, chunkSize(r.ContentLength, 0), limit)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)

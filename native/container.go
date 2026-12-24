@@ -31,6 +31,13 @@ type Container struct {
 	Port       int    `json:",omitempty"` // port the container listens on
 	Volume     string `json:",omitempty"` // container path kept on the device
 	Device     string `json:",omitempty"` // device the project is pinned to
+	// Cmd replaces the command of the image, Entry its entry point.
+	Cmd   string `json:",omitempty"`
+	Entry string `json:",omitempty"`
+	// Worker answers no requests: it is healthy while it runs. HealthCmd is
+	// run inside the container instead of asking a page.
+	Worker    bool   `json:",omitempty"`
+	HealthCmd string `json:",omitempty"`
 }
 
 var builders = []string{"dockerfile", "nixpacks", "railpack", "buildpacks", "image"}
@@ -81,6 +88,12 @@ func validContainer(c *Container, kind string, replicas int) error {
 		}
 	} else {
 		c.Dockerfile = ""
+	}
+	if len(c.Cmd) > 2000 || len(c.Entry) > 500 || len(c.HealthCmd) > 1000 || strings.ContainsAny(c.Cmd+c.Entry+c.HealthCmd, "\x00\n\r") {
+		return bad("Команда контейнера — в одну строку, до 2000 символов")
+	}
+	if _, err := splitCommand(c.Cmd); err != nil {
+		return bad("Команда контейнера: " + err.Error())
 	}
 	if c.Volume != "" {
 		if !volumePattern.MatchString(c.Volume) {
@@ -154,9 +167,12 @@ func buildCommand(s replicaSpec, dir string) []string {
 
 // runArgs builds the docker run arguments for a replica.
 func runArgs(s replicaSpec, agent, name string, port int, volumeDir string) []string {
-	args := []string{"run", "--rm", "--name", name, "--label", "orbita.agent=" + agent, "--label", "orbita.replica=" + s.ID,
-		"-p", fmt.Sprintf("127.0.0.1:%d:%d", port, s.Port), "--memory", fmt.Sprintf("%dm", s.MiB), "--memory-swap", fmt.Sprintf("%dm", s.MiB),
-		"-e", fmt.Sprintf("PORT=%d", s.Port), "-e", "BASE_PATH=" + s.Prefix, "-e", "ORBITA_SERVICE=" + s.Name}
+	args := []string{"run", "--rm", "--name", name, "--label", "orbita.agent=" + agent, "--label", "orbita.replica=" + s.ID}
+	if !s.Worker {
+		args = append(args, "-p", fmt.Sprintf("127.0.0.1:%d:%d", port, s.Port))
+	}
+	args = append(args, "--add-host", "host.docker.internal:host-gateway", "--memory", fmt.Sprintf("%dm", s.MiB), "--memory-swap", fmt.Sprintf("%dm", s.MiB),
+		"-e", fmt.Sprintf("PORT=%d", s.Port), "-e", "BASE_PATH="+s.Prefix, "-e", "ORBITA_SERVICE="+s.Name)
 	if s.CPU > 0 {
 		args = append(args, "--cpus", fmt.Sprint(s.CPU))
 	}
@@ -166,7 +182,49 @@ func runArgs(s replicaSpec, agent, name string, port int, volumeDir string) []st
 	if s.Volume != "" && volumeDir != "" {
 		args = append(args, "-v", volumeDir+":"+s.Volume)
 	}
-	return append(args, imageTag(s))
+	for _, d := range s.Disks {
+		args = append(args, "-v", diskDir(d.ID)+":"+d.Path)
+	}
+	for _, e := range diskEnv(s, func(d diskRef) string { return d.Path }) {
+		args = append(args, "-e", e)
+	}
+	if s.HealthCmd != "" {
+		args = append(args, "--health-cmd", s.HealthCmd, "--health-interval", "10s", "--health-timeout", "10s", "--health-retries", "5", "--health-start-period", "30s")
+	}
+	if s.Entry != "" {
+		args = append(args, "--entrypoint", s.Entry)
+	}
+	args = append(args, imageTag(s))
+	if s.Cmd != "" {
+		if cmd, err := splitCommand(s.Cmd); err == nil {
+			args = append(args, cmd...)
+		}
+	}
+	return args
+}
+
+// checkBox asks Docker about a container that serves no pages.
+func (h *hoster) checkBox(r *hosted) string {
+	h.mu.Lock()
+	id, cmd := r.spec.ID, r.spec.HealthCmd
+	h.mu.Unlock()
+	state := output(10*time.Second, "docker", "inspect", "--format", "{{.State.Running}} {{if .State.Health}}{{.State.Health.Status}}{{end}}", "orbita-"+strings.ToLower(id))
+	up, health, _ := strings.Cut(state, " ")
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if up != "true" || r.halted || !r.alive {
+		return r.state
+	}
+	switch {
+	case cmd == "" && time.Since(r.started) > 3*time.Second, health == "healthy":
+		r.state, r.ok = "running", time.Now()
+	case health == "unhealthy" && !r.ok.IsZero() && time.Since(r.ok) > hungAfter && r.stop != nil:
+		r.state = "restarting"
+		go r.stop()
+	case health == "unhealthy" && time.Since(r.ok) > healthPatience:
+		return "starting"
+	}
+	return r.state
 }
 
 // startContainer builds the image if needed and runs one container.

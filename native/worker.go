@@ -40,6 +40,7 @@ var gpuUse gpuMeter
 type computation struct {
 	stop   context.CancelFunc
 	result chan Result
+	cards  []int
 }
 
 // check rejects an assignment this agent cannot run. The agent reports an
@@ -93,7 +94,22 @@ func run(a *agent) {
 		}
 		node.FreeDiskMiB, _ = freeDiskMiB(workRoot)
 		if node.GPUFound != "" {
-			node.GPUUsedMiB = gpuUse.read()
+			refreshCards(&node, gpuUse.read())
+		}
+		toolbox.look(30 * time.Minute)
+		node.Tools, node.ToolsAt = toolbox.report()
+		node.Senses = readSenses()
+		if a.benchDue && len(active) == 0 {
+			a.benchDue = false
+			b := runBench(node.CPU, workDir("tmp"))
+			log.Printf("speed test: %.0f MiB/s on one core, %.0f on all, disk %.0f/%.0f MiB/s", b.CPU1, b.CPUAll, b.DiskWrite, b.DiskRead)
+			a.node.Bench, node.Bench = &b, &b
+		}
+		cards := map[string][]int{}
+		for id, c := range active {
+			if len(c.cards) > 0 {
+				cards[id] = c.cards
+			}
 		}
 		ids := make([]string, 0, len(active))
 		for id := range active {
@@ -117,7 +133,7 @@ func run(a *agent) {
 		}
 		started := time.Now()
 		var jobs []Job
-		err := send(ctx, poller, base, "poll", secret, Poll{Node: node, Results: results, Active: ids, WaitMS: ms}, &jobs)
+		err := send(ctx, poller, base, "poll", secret, Poll{Node: node, Results: results, Active: ids, Cards: cards, WaitMS: ms}, &jobs)
 		interrupted := ctx.Err() != nil
 		close(stop)
 		cancel()
@@ -183,7 +199,7 @@ func run(a *agent) {
 			log.Printf("starting %s (%d CPU)", j.ID, j.CPU)
 			ctx, cancel := context.WithCancel(context.Background())
 			done := make(chan Result, 1)
-			active[j.ID] = computation{cancel, done}
+			active[j.ID] = computation{cancel, done, j.GPUCards}
 			go func() {
 				done <- execute(ctx, j, programs, base, secret, node)
 				select {

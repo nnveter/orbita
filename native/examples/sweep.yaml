@@ -1,0 +1,24 @@
+# cluster run examples/sweep.yaml -wait
+# 36 запусков: все сочетания трёх параметров, результат одной таблицей.
+orbita: 1
+name: Перебор параметров
+task:
+  program:
+    language: py
+    code: |
+      import json, os
+
+      rate = float(os.environ["PARAM_RATE"])
+      size = int(os.environ["PARAM_SIZE"])
+      kind = os.environ["PARAM_KIND"]
+      score = 1 - abs(rate - 0.01) - size / 1000 - (kind == "sgd") * 0.1
+      with open(os.environ["CLUSTER_PROGRESS"], "a", encoding="utf-8") as f:
+          f.write(json.dumps({"progress": 1, "metrics": {"score": score}}) + "\n")
+      print(round(score, 4))
+  input:
+    matrix:
+      rate: [0.001, 0.01, 0.1, 1]
+      size: [16, 32, 64]
+      kind: [adam, sgd, rms]
+  distribute: {merge: table}
+  resources: {cpu: 1, memory_mib: 256, timeout: 120}

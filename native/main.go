@@ -78,7 +78,7 @@ func send(ctx context.Context, c *http.Client, base, path, secret string, in, ou
 }
 func main() {
 	if len(os.Args) < 2 {
-		log.Fatal("cluster key | version | main | gateway | worker | submit | status | download (use -h after command)")
+		log.Fatal("cluster key | version | main | gateway | worker | run | check | export | templates | logs | submit | status | download | storage | settings (use -h after command)")
 	}
 	cmd := os.Args[1]
 	f := flag.NewFlagSet(cmd, flag.ExitOnError)
@@ -187,8 +187,11 @@ func main() {
 				q.reconcileBuilds()
 				q.failBrokenDeps(now)
 				q.runSchedules(now)
+				q.runRules(now)
 				q.runCrons(now)
 				q.watchSites(now)
+				q.watchRollouts(now)
+				q.runKept(now)
 				q.watchCluster(now)
 				q.watchNetwork(now)
 				q.failLostMesh(now)
@@ -196,6 +199,11 @@ func main() {
 				q.sendNotifications()
 				q.pruneDeployments()
 				q.pruneLiveLogs(now)
+				if now.Sub(q.lastLogs) > time.Hour {
+					q.lastLogs = now
+					days := q.Settings.LogDays
+					go q.pruneRunLogs(days, now)
+				}
 				q.pruneHistory(now)
 				q.Unlock()
 			}
@@ -208,6 +216,12 @@ func main() {
 				q.saveFlow() // often: a new leader goes on from here
 				q.recheckDomains(now)
 				q.pollGitHub()
+				q.watchRepos()
+				q.runLife(now)
+				q.Lock()
+				q.moveCursors(now)
+				q.pruneHeld(now)
+				q.Unlock()
 				if now.Minute()%5 == 0 {
 					q.saveStats()
 				}
@@ -222,6 +236,7 @@ func main() {
 			}
 		}()
 		q.loadStats()
+		go q.chainLoop(context.Background())
 		go q.storageLoop()
 		s := &http.Server{Addr: *addr, Handler: q.controllerHandler(q.api(admin, worker)), ReadHeaderTimeout: 20 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: time.Minute, IdleTimeout: 2 * time.Minute}
 		log.Printf("main %s listening on %s", version, *addr)
@@ -231,6 +246,9 @@ func main() {
 		return
 	case "settings":
 		settingsCLI(os.Args[2:])
+		return
+	case "run", "check", "export", "templates", "logs":
+		runCLI(cmd, os.Args[2:])
 		return
 	case "worker", "submit", "status", "download":
 	default:
@@ -256,6 +274,9 @@ func main() {
 	}
 	var name, target, profiles, profile, wasm, program, command, input, title string
 	var plan Plan
+	var gpus, gpuVendor string
+	var bench bool
+	syncFolders := syncDirs{}
 	var gpu, allowCode, allowHosting, allowDocker, storage, autoUpdate, detach bool
 	var hostListen, hostPublic, hwid, labels string
 	var peerListen string
@@ -270,7 +291,10 @@ func main() {
 	if cmd == "worker" {
 		host, _ := os.Hostname()
 		f.StringVar(&profiles, "profiles", "", "local JSON profile file")
-		f.BoolVar(&gpu, "gpu", false, "enable one NVIDIA GPU")
+		f.BoolVar(&gpu, "gpu", false, "offer the first video card, the same as -gpus 0: NVIDIA, else one with memory of its own")
+		f.StringVar(&gpus, "gpus", "", "video cards to offer: numbers or makers (nvidia, amd, intel, apple) separated by commas, discrete, or all")
+		f.Var(syncFolders, "sync-dir", "let the panel sync this folder with the storage: name=path, may be repeated")
+		f.BoolVar(&bench, "bench", true, "run a short speed test after the first connection")
 		f.StringVar(&name, "name", host, "unique worker name; auto = the computer's name with a random tail, kept in the work folder")
 		f.DurationVar(&wait, "wait", 5*time.Second, "long-poll wait for new work (0 = poll every second)")
 		f.BoolVar(&allowCode, "allow-code", false, "run programs uploaded by the administrator (trusted clusters only)")
@@ -303,6 +327,7 @@ func main() {
 		f.StringVar(&title, "name", "", "task name")
 		f.StringVar(&input, "input", "", "stdin text file")
 		f.BoolVar(&gpu, "gpu", false, "require GPU")
+		f.StringVar(&gpuVendor, "gpu-vendor", "", "with -gpu: makers of cards that will do, e.g. amd,intel, or any (default nvidia)")
 		f.IntVar(&timeout, "timeout", 300, "timeout in seconds")
 		f.IntVar(&retries, "retries", 0, "extra attempts after a failure (0-10)")
 		f.IntVar(&priority, "priority", 0, "priority from -10 to 10, higher runs first")
@@ -371,6 +396,7 @@ func main() {
 		if allowCode {
 			log.Print("uploaded programs are allowed on this device (-allow-code)")
 		}
+		clearMounts(workDir("tmp"))
 		n.HWIDs = hardwareIDs(hwid)
 		if peerRelay && peerListen == "" || peerListen != "" && !n.Storage {
 			log.Fatal("-peer-relay requires -peer-listen and listening requires storage")
@@ -391,11 +417,15 @@ func main() {
 		if !validLabels(n.Labels) {
 			log.Fatal("labels: up to 16 of letters, digits, dots, dashes and underscores")
 		}
-		programs, err := configure(&n, profiles, gpu)
+		if gpu && gpus == "" {
+			gpus = "0"
+		}
+		programs, err := configure(&n, profiles, gpus)
 		if err != nil {
 			log.Fatal(err)
 		}
 		n.GPUName = n.GPU
+		n.SyncDirs = syncFolders.names()
 		if allowDocker {
 			if n.Builders = detectBuilders(); len(n.Builders) > 0 {
 				cleanupContainers(n.Name)
@@ -403,7 +433,18 @@ func main() {
 			}
 		}
 		a := &agent{base: u.String(), key: secret, node: n, programs: programs, wait: wait, launch: r, launchDisk: disk,
-			profilesFile: profiles, hostListen: hostListen, hostPublic: hostPublic, autoUpdate: autoUpdate}
+			profilesFile: profiles, hostListen: hostListen, hostPublic: hostPublic, autoUpdate: autoUpdate, offered: n.GPUs, benchDue: bench && !fileExists(filepath.Join(workRoot, "bench.done"))}
+		if a.benchDue {
+			os.WriteFile(filepath.Join(workDir("."), "bench.done"), nil, 0o644)
+		}
+		n.CanMount, n.NoMount = canMount(allowCode)
+		a.node.CanMount, a.node.NoMount = n.CanMount, n.NoMount
+		if len(syncFolders) > 0 {
+			a.sync = newSyncer(u.String(), secret, n, syncFolders)
+		}
+		if allowHosting {
+			a.keep = newKeeper(u.String(), secret, n, func() *hoster { return a.hosting.Load() })
+		}
 		a.mesh = &meshWorker{base: u.String(), key: secret, node: n}
 		denied := false
 		if d := ownDigest(); len(d) >= 12 {
@@ -419,6 +460,7 @@ func main() {
 				log.Fatal(err)
 			}
 			a.node.Hosting = true
+			a.hosting.Store(a.hoster)
 			log.Print("hosting of services is enabled on this device (-allow-hosting)")
 		}
 		if n.Storage {
@@ -448,6 +490,9 @@ func main() {
 	var payload any
 	if cmd == "submit" {
 		t := Task{Resources: r, Name: title, Steps: steps, Target: target, Kind: "pi", GPU: gpu, Timeout: timeout, Retries: retries, Priority: priority, DiskMiB: diskMiB}
+		if gpuVendor != "" {
+			t.GPUVendors = strings.Split(gpuVendor, ",")
+		}
 		var data []byte
 		if profile != "" {
 			t.Kind = "local"

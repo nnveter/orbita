@@ -23,6 +23,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"log"
 	"maps"
@@ -84,6 +85,13 @@ type StoredFile struct {
 	ETag string `json:",omitempty"`
 	// Modified is the time a client set (WebDAV); 0 means Created.
 	Modified int64 `json:",omitempty"`
+
+	// While a file is received: the running hash of its contents, and the
+	// one the sender announced. Neither is stored.
+	sum  hash.Hash
+	want string
+	// trial: a trial run made it (database.TrialFiles).
+	trial bool
 }
 
 func (q *queue) storedFile(id string) *StoredFile {
@@ -255,7 +263,7 @@ func (q *queue) storageHolders(owner string, needMiB int, exclude []string) []ho
 		return false
 	})
 	// External buckets come after devices (s3target.go).
-	return append(out, q.s3Holders(owner, needMiB, exclude, used)...)
+	return q.spreadSites(append(out, q.s3Holders(owner, needMiB, exclude, used)...), exclude)
 }
 
 func (q *queue) mainBlob(digest string) string {
@@ -471,6 +479,9 @@ func (q *queue) uploadWith(ctx context.Context, body io.Reader, f StoredFile, ch
 				}
 			}
 			put(pending[:take])
+			if f.sum != nil {
+				f.sum.Write(pending[:take])
+			}
 			pending = pending[take:]
 		}
 		if size == 0 {
@@ -538,6 +549,10 @@ func (q *queue) uploadWith(ctx context.Context, body io.Reader, f StoredFile, ch
 			}
 		}
 	}
+	if f.want != "" && hex.EncodeToString(f.sum.Sum(nil)) != f.want {
+		return f, errSyncChanged // the file changed while it was sent
+	}
+	f.sum, f.want = nil, ""
 	if progress != nil {
 		return f, nil
 	}
@@ -1119,7 +1134,7 @@ func openLocalBlob(digest string) (io.ReadCloser, bool) {
 // repair pass registers the chunk and moves it to devices.
 func (q *queue) keepModule(data []byte) error {
 	d := digest(data)
-	if _, ok := pendingSeal.Load(d); ok {
+	if _, ok := q.pendingSeal.Load(d); ok {
 		return nil
 	}
 	// Encrypted with a key of its own, like every chunk (storeseal.go).
@@ -1132,7 +1147,7 @@ func (q *queue) keepModule(data []byte) error {
 	if err := atomicWrite(q.mainBlob(name), ct); err != nil {
 		return err
 	}
-	pendingSeal.Store(d, sealMeta{Of: name, IV: hex.EncodeToString(iv)})
+	q.pendingSeal.Store(d, sealMeta{Of: name, IV: hex.EncodeToString(iv)})
 	q.bufferDirty.Store(true)
 	q.kickStorage()
 	return nil
@@ -1319,7 +1334,7 @@ func (q *queue) moduleRefs(out map[string]blobNeed) {
 		}
 		if c := q.Sealed[d]; c != "" {
 			d = c
-		} else if v, ok := pendingSeal.Load(d); ok {
+		} else if v, ok := q.pendingSeal.Load(d); ok {
 			d = v.(sealMeta).Of
 		}
 		n := out[d]
@@ -1342,6 +1357,7 @@ func (q *queue) moduleRefs(out map[string]blobNeed) {
 	for _, a := range q.artifacts {
 		add(a.digest, "")
 	}
+	q.eachModule(add)
 }
 
 type countingReader struct {

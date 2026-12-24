@@ -38,6 +38,9 @@ func (old AgentSettings) configure(s AgentSettings, now time.Time) (AgentSetting
 	if len(s.Machine) > 64 || strings.ContainsAny(s.Machine, "<>\"'&\x00\n\r") {
 		return old, bad("Название компьютера — до 64 символов")
 	}
+	if len(s.Site) > 64 || strings.ContainsAny(s.Site, "<>\"'&\x00\n\r") || strings.HasPrefix(s.Site, "s3:") {
+		return old, bad("Название площадки — до 64 символов")
+	}
 	if !validLabels(s.Labels) {
 		return old, bad("Метки: до 16 меток из букв, цифр, точек, дефисов и подчёркиваний")
 	}
@@ -45,6 +48,7 @@ func (old AgentSettings) configure(s AgentSettings, now time.Time) (AgentSetting
 	next.Rev, next.Updated = old.Rev+1, now.Unix()
 	next.CPU, next.MiB, next.DiskMiB, next.Code, next.Hosting, next.GPU, next.Peer = s.CPU, s.MiB, s.DiskMiB, s.Code, s.Hosting, s.GPU, s.Peer
 	next.GPUMiB, next.StorageMiB, next.MaxTasks = s.GPUMiB, s.StorageMiB, s.MaxTasks
+	next.Site = strings.TrimSpace(s.Site)
 	next.Machine, next.Labels = strings.TrimSpace(s.Machine), s.Labels
 	return next, nil
 }

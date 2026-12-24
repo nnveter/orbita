@@ -40,6 +40,7 @@ const (
 	permAuditView        = "audit.view"
 	permSettings         = "settings.manage"
 	permBackup           = "cluster.backup"
+	permTemplates        = "templates.approve" // code others may run
 
 	maxRoles = 50
 	// accessNone marks a user with roles but without own resources.
@@ -54,7 +55,7 @@ var permissions = map[string][]string{
 	permStorageManage: {permDevicesView}, permStorageFiles: nil,
 	permTasksManage: {permTasksView}, permHostingManage: {permHostingView},
 	permUsersInvite: {permUsersView}, permUsersManage: {permUsersView}, permRolesManage: {permUsersView},
-	permAuditView: nil, permSettings: nil, permBackup: nil,
+	permAuditView: nil, permSettings: nil, permBackup: nil, permTemplates: nil,
 }
 
 // Role is a named set of permissions.
@@ -188,7 +189,7 @@ func actionPerm(a request) string {
 	switch a.Action {
 	case "pause", "resume":
 		return permDevicesPause
-	case "configure", "configure-reset", "reload-profiles":
+	case "configure", "configure-reset", "reload-profiles", "device-rules", "bench":
 		return permDevicesConfigure
 	case "issue", "join-issue", "connect-qr":
 		return permDevicesConnect
@@ -196,7 +197,7 @@ func actionPerm(a request) string {
 		return permDevicesRevoke
 	case "audit":
 		return permAuditView
-	case "cluster-settings", "notify-test", "gateway-issue", "gateway-revoke", "gateway-device", "gateway-check", "peer-check":
+	case "trust", "untrust", "cluster-settings", "notify-test", "gateway-issue", "gateway-revoke", "gateway-device", "gateway-check", "peer-check":
 		return permSettings
 	case "group":
 		if a.Group != nil {
@@ -442,7 +443,7 @@ func (q *queue) addStaffStatus(t *Tenant, out, full map[string]any) {
 	p := q.permsOf(t)
 	out["Me"] = q.me(t)
 	if p.may(permTasksView) {
-		out["Jobs"], out["Schedules"] = full["Jobs"], full["Schedules"]
+		out["Jobs"], out["Schedules"], out["Chains"] = full["Jobs"], full["Schedules"], full["Chains"]
 	}
 	if p.may(permDevicesView) {
 		nodes := full["Nodes"].([]*nodeStatus)

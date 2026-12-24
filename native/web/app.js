@@ -3,8 +3,75 @@ const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => '&#' + c.charCodeAt(0) + ';');
 const states = { running: 'Выполняется', pending: 'В очереди', done: 'Готово', failed: 'Ошибка', cancelled: 'Отменена' };
 const kinds = { pi: 'Расчёт π', wasm: 'WebAssembly', local: 'Профиль', program: 'Собственный код', grep: 'Поиск текста', image: 'Образ контейнера' };
-const merges = { pi: 'сумма вкладов π', json: 'массив JSON', sum: 'сумма чисел', lines: 'по строкам' };
+const merges = { pi: 'сумма вкладов π', json: 'массив JSON', sum: 'сумма чисел', lines: 'по строкам', table: 'таблица CSV' };
 const audits = {
+  'work-launch': 'Запуск по описанию',
+  'work-relaunch': 'Повторный запуск',
+  'work-schedule': 'Новое расписание',
+  'schedule-run': 'Запуск вне расписания',
+  'schedule-update': 'Изменение расписания',
+  'work-template-save': 'Сохранение шаблона',
+  'work-template-copy': 'Копия шаблона',
+  'work-template-restore': 'Восстановление версии шаблона',
+  'work-template-access': 'Доступ к шаблону',
+  'work-template-approve': 'Утверждение шаблона',
+  'work-template-unapprove': 'Снятие утверждения шаблона',
+  'work-template-delete': 'Удаление шаблона',
+  'work-chain-cancel': 'Отмена цепочки',
+  'work-chain-pause': 'Пауза цепочки',
+  'work-chain-resume': 'Продолжение цепочки',
+  'work-chain-retry': 'Повтор этапа',
+  'work-chain-skip': 'Пропуск этапа',
+  'work-chain-delete': 'Удаление запуска цепочки',
+  'work-secret-save': 'Сохранение секрета',
+  'work-secret-delete': 'Отзыв секрета',
+  'work-rule-save': 'Правило событий',
+  'work-rule-key': 'Новый ключ правила',
+  'work-rule-on': 'Включение правила',
+  'work-rule-off': 'Отключение правила',
+  'work-rule-delete': 'Удаление правила',
+  'work-project-set': 'Проект задачи',
+  'work-rerun-one': 'Повтор одного запуска',
+  'work-life-save': 'Правило хранения файлов',
+  'work-life-run': 'Запуск правила хранения',
+  'work-life-on': 'Включение правила хранения',
+  'work-life-off': 'Отключение правила хранения',
+  'work-life-delete': 'Удаление правила хранения',
+  'work-sync-save': 'Синхронизация папки',
+  'work-sync-confirm': 'Начало синхронизации',
+  'work-sync-allow': 'Подтверждение удаления файлов',
+  'work-sync-pause': 'Пауза синхронизации',
+  'work-sync-resume': 'Продолжение синхронизации',
+  'work-sync-delete': 'Удаление синхронизации',
+  hold: 'Приостановка выдачи запусков',
+  release: 'Продолжение выдачи запусков',
+  continue: 'Продолжение с контрольной точки',
+  schedule: 'Новое расписание',
+  trust: 'Устройство отмечено доверенным',
+  untrust: 'Снято доверие к устройству',
+  'device-rules': 'Правила доступности устройства',
+  bench: 'Тест производительности',
+  'disk-create': 'Создание диска',
+  'disk-resize': 'Размер диска',
+  'disk-move': 'Перенос диска',
+  'keep-backup': 'Резервная копия диска или базы',
+  'keep-restore': 'Восстановление из копии',
+  'keep-plan': 'Расписание копий',
+  'keep-copy-delete': 'Удаление резервной копии',
+  'keep-cancel': 'Отмена операции',
+  'keep-delete': 'Удаление диска или базы',
+  'db-create': 'Создание базы',
+  'db-update': 'Настройки базы',
+  'db-stop': 'Остановка базы',
+  'db-start': 'Запуск базы',
+  'db-password': 'Смена пароля базы',
+  'compose-deploy': 'Публикация Compose',
+  'project-rollout': 'Правила публикации',
+  'project-attach': 'Диски и секреты проекта',
+  'project-canary-start': 'Начало постепенной публикации',
+  'project-canary-set': 'Доля новой версии',
+  'project-canary-finish': 'Публикация новой версии целиком',
+  'project-canary-abort': 'Отмена постепенной публикации',
   submit: 'Новая задача',
   cancel: 'Отмена задачи',
   delete: 'Удаление задачи',
@@ -103,6 +170,11 @@ const audits = {
   'storage-purge': 'Окончательное удаление',
   'storage-empty-trash': 'Очистка корзины',
   'storage-version-restore': 'Восстановление версии',
+};
+// Tabs wider than the screen are scrolled to the chosen one.
+const showTab = (bar) => {
+  const t = bar?.querySelector('[aria-selected=true], [aria-pressed=true]');
+  if (t) bar.scrollLeft = t.offsetLeft - bar.offsetLeft - (bar.clientWidth - t.offsetWidth) / 2;
 };
 const nf = (n, d = 1) => Number(n || 0).toLocaleString('ru-RU', { maximumFractionDigits: d });
 const mib = (m) => (m >= 1024 ? nf(m / 1024) + ' ГиБ' : nf(m, 0) + ' МиБ');
@@ -519,7 +591,7 @@ function route() {
   view = location.hash.slice(1).split('/')[0];
   if (!allowed.includes(view)) view = allowed[0];
   // Each section offers its own main action.
-  const inner = location.hash.includes('/') && location.hash !== '#hosting/devices';
+  const inner = location.hash.includes('/') && !['#hosting/devices', '#hosting/data'].includes(location.hash);
   $('new').hidden = !(view === 'home' || view === 'jobs') || (role === 'tenant' && !can('compute'));
   $('newProject').hidden = view !== 'hosting' || inner;
   $('add').hidden = !may('devices.connect') || !(view === 'home' || view === 'nodes');
@@ -595,7 +667,7 @@ function lede() {
   if (view === 'account') return accountLede();
   if (view === 'network') return networkLede();
   if (view === 'settings') return settingsLede();
-  if (view === 'new') return location.hash.includes('/') ? 'План выполнения формируется по указанным параметрам.' : 'Выбор типа задачи.';
+  if (view === 'new') return { chain: 'Сборка цепочки из этапов.', templates: 'Готовые описания с параметрами.', config: 'Описание задачи или цепочки в YAML и JSON.' }[location.hash.split('/')[1]] || (location.hash.includes('/') ? 'Main проверяет план по мере заполнения.' : 'Выбор типа задачи.');
   if (view === 'jobs') {
     const base = `${count(data.Jobs.length, 'задача', 'задачи', 'задач')} в истории.`;
     if (role !== 'tenant' || !data.Account) return base;
@@ -941,7 +1013,9 @@ function stateCell(j) {
     html += `<span class="progress" aria-hidden="true"><i style="width:${pct}%"></i></span><span class="sub">${j.Completed} из ${j.Plan.Parts}${j.Running ? `, в работе ${j.Running}` : ''}</span>`;
   } else if (j.Attempts && (j.State === 'pending' || j.State === 'running'))
     html += `<span class="sub">Попытка ${j.Attempts + 1} из ${j.Retries + 1}</span>`;
-  if (j.State === 'pending' && !j.Running) {
+  if (j.Live && !j.Plan) html += `${j.Live.Progress != null ? `<span class="progress" aria-hidden="true"><i style="width:${100 * j.Live.Progress}%"></i></span>` : ''}<span class="sub">${j.Live.Progress != null ? Math.floor(100 * j.Live.Progress) + '% ' : ''}${esc(j.Live.Step || j.Live.Message || '')}</span>`;
+  if (j.Held) html += '<span class="sub warnText">Выдача приостановлена</span>';
+  else if (j.State === 'pending' && !j.Running) {
     const w = why(groupNeed(j));
     html += `<span class="sub${w.blocked ? ' warnText' : ''}">${esc(w.short)}</span>`;
   }
@@ -965,7 +1039,7 @@ function rows(list, full) {
       const running = j.State === 'running';
       const fresh = seen && !seen.has(j.ID) ? ' fresh' : '';
       return `<tr data-job="${j.ID}" class="${fresh}" tabindex="0" data-focus="job-${j.ID}">
-<td><div class="task"><span class="kind${running ? ' tint' : ''}" ${running ? `style="--h:${hue(j.ID)};color:#fff"` : ''}>${icon(kindIcon(j), 16)}</span><div><b>${esc(jobName(j))}</b><small>${j.Owner && j.Owner !== me().ID && may('tasks.view') ? `<span class="ownerTag">${esc(ownerName(j.Owner))}</span> ` : ''}${esc(j.Profile || kinds[j.Kind] || '')}${j.Plan ? ', ' + count(j.Plan.Parts, 'часть', 'части', 'частей') : ''}</small></div></div></td>
+<td><div class="task"><span class="kind${running ? ' tint' : ''}" ${running ? `style="--h:${hue(j.ID)};color:#fff"` : ''}>${icon(kindIcon(j), 16)}</span><div><b>${esc(jobName(j))}</b><small>${j.Trial ? '<span class="ownerTag">проба</span> ' : ''}${j.Chain ? '<span class="ownerTag">цепочка</span> ' : ''}${j.Owner && j.Owner !== me().ID && may('tasks.view') ? `<span class="ownerTag">${esc(ownerName(j.Owner))}</span> ` : ''}${esc(j.Profile || kinds[j.Kind] || '')}${j.Plan ? ', ' + count(j.Plan.Parts, 'часть', 'части', 'частей') : ''}</small></div></div></td>
 <td>${stateCell(j)}</td>
 <td data-label="Устройство:">${where(j)}</td>
 <td data-label="Ресурсы:">${jobSize(j)}${j.DiskMiB ? ', диск ' + gib(j.DiskMiB) : ''}</td>
@@ -975,6 +1049,7 @@ ${full ? `<td data-label="Приоритет:">${prio(j.Priority || 0)}</td><td 
     .join('');
 }
 function renderJobs(c) {
+  if (renderWorkTabs()) return;
   put($('states'), chips(c, false));
   const q = $('query').value.trim().toLowerCase();
   let list = data.Jobs.filter(
@@ -1208,6 +1283,8 @@ function why(j) {
       return r('Пул ресурсов пользователя занят другими задачами и проектами. Задача будет запущена после освобождения ресурсов в пределах лимита.', 'Ожидает лимит пользователя');
   }
   if (j.GPU && !c.some((n) => n.GPU)) return r('Нет устройства с видеокартой.', 'Нет видеокарты', true);
+  if (j.GPU && !c.some((n) => gpuFits(j, n))) return r(`Нет устройства с видеокартой ${gpuWants(j) || 'NVIDIA'}. Другого производителя можно выбрать в настройках задачи.`, `Нет карты ${gpuWants(j) || 'NVIDIA'}`, true);
+  if (j.GPU) c = c.filter((n) => gpuFits(j, n));
   if (j.GPU && !j.GPUMiB && !c.some((n) => n.GPU && wholeCard(n))) return r('Задача занимает видеокарту целиком, а объём видеопамяти на устройствах ограничен. Укажите требуемый объём видеопамяти.', 'Видеокарта ограничена', true);
   if (j.GPUMiB && !c.some((n) => n.GPU && videoOf(n) >= j.GPUMiB)) return r(`Ни у одной видеокарты нет ${mib(j.GPUMiB)} памяти.`, `Нужно ${mib(j.GPUMiB)} видеопамяти`, true);
   if (j.GPU && !c.some((n) => n.GPUFree)) return r('Видеокарта занята другой задачей.', 'Видеокарта занята');
@@ -1224,8 +1301,16 @@ function why(j) {
 }
 const groupNeed = (j) => (j.Plan ? { ...j, CPU: j.Plan.PartCPU || 1, MiB: j.Plan.PartMiB } : j);
 const reason = (j) => why(j).text;
-const jobStamp = (j) => j && [j.State, j.Completed, j.Failed, j.Running, j.Worker, j.Attempts, j.Priority, j.Finished, j.MeshGone].join(':') + ':' + JSON.stringify((data.Schedules || []).filter((x) => x.Job === j.ID));
-const gpuText = (j) => `, видеокарта ${j.GPUMiB ? mib(j.GPUMiB) : 'целиком'}`;
+const jobStamp = (j) => j && [j.Held, j.Live && Math.round(100 * (j.Live.Progress || 0)) + (j.Live.Step || ''), j.State, j.Completed, j.Failed, j.Running, j.Worker, j.Attempts, j.Priority, j.Finished, j.MeshGone].join(':') + ':' + JSON.stringify((data.Schedules || []).filter((x) => x.Job === j.ID));
+// Makers of video cards; a task that names none runs on NVIDIA.
+const gpuMakers = { nvidia: 'NVIDIA', amd: 'AMD', intel: 'Intel', apple: 'Apple', qualcomm: 'Qualcomm', moore: 'Moore Threads' };
+const gpuFits = (j, n) => {
+  const v = j.GPUVendors || [];
+  const any = v.length ? v.includes('any') : !!j.GPUModel || /\D/.test(j.GPUIndex || '');
+  return !!n.GPU && (n.Cards?.length ? n.Cards : [{}]).some((c) => any || (v.length ? v : ['nvidia']).includes(c.Vendor || 'nvidia'));
+};
+const gpuWants = (j) => (j.GPUVendors || []).filter((v) => v !== 'any').map((v) => gpuMakers[v] || v).join(' или ');
+const gpuText = (j) => `, видеокарта ${gpuWants(j) ? gpuWants(j) + ' ' : ''}${j.GPUMiB ? mib(j.GPUMiB) : 'целиком'}`;
 let detailBusy = false;
 async function openJob(id, keep = false) {
   const summary = data.Jobs.find((j) => j.ID === id);
@@ -1233,6 +1318,7 @@ async function openJob(id, keep = false) {
   detailBusy = true;
   try {
     const j = await act('detail', { ID: id });
+    const wait = j.State === 'pending' && summary?.State !== 'running' ? await act('why', { ID: id }).catch(() => null) : null;
     if (keep && sheetState?.id !== id) return;
     // Someone else's task with a role that only lets look.
     $('sheet').classList.toggle('foreign', role === 'tenant' && j.Owner !== me().ID && !may('tasks.manage'));
@@ -1254,20 +1340,22 @@ async function openJob(id, keep = false) {
       }
       html += `<div class="bigProgress ${state}"><div class="line"><strong>${pct}%</strong><span class="muted">${j.Completed} из ${j.Plan.Parts} готово${j.Failed ? `, <b class="badText">не удалось ${j.Failed}</b>` : ''}${j.Running ? `, в работе ${j.Running}` : ''}${active && eta(s) ? `, осталось ${eta(s)}` : ''}</span></div>
 <span class="progress"><i style="width:${pct}%"></i></span>
-<div class="parts" role="img" aria-label="Состояние частей">${items.map((p) => `<i class="${p.State}${p.Attempts ? ' retry' : ''}" title="Часть ${p.Index}: ${states[p.State]}${p.Worker ? ', ' + esc(p.Worker) : ''}${p.Attempts ? ', попыток ' + (p.Attempts + 1) : ''}${p.Error ? '\n' + esc(p.Error) : ''}"></i>`).join('')}</div>
+<div class="parts" role="group" aria-label="Состояние частей">${items.map((p) => `<i data-part="${p.Index}" class="${p.State}${p.Attempts ? ' retry' : ''}" title="Часть ${p.Index}: ${states[p.State]}${p.Worker ? ', ' + esc(p.Worker) : ''}${p.Attempts ? ', попыток ' + (p.Attempts + 1) : ''}${p.Error ? '\n' + esc(p.Error) : ''}"></i>`).join('')}</div>
 <div class="byWorker">${[...per].map(([w, v]) => `<div><b>${esc(w)}</b><span>готово ${v.done}${v.running ? `, в работе ${v.running}` : ''}</span></div>`).join('')}</div></div>`;
     }
-    if (state === 'pending') html += `<p class="fit wait">${esc(reason(j.Plan ? { ...j, CPU: 1, MiB: j.Plan.PartMiB } : j))}</p>`;
+    html += runLive(s, j);
+    if (state === 'pending' || j.Held) html += waitHTML(j, wait);
+    if (j.Trial) html += '<p class="fit slim">Пробный запуск: результат хранится отдельно и не инициирует последующие запуски.</p>';
     html += meshNote({ ...j, MeshGone: s.MeshGone });
     if (j.FailedParts) html += `<p class="fit wait">Не удалось ${count(j.FailedParts, 'запуск', 'запуска', 'запусков')} из ${j.Plan.Parts}; результат собран из остальных. Первая ошибка: ${esc(j.LastError || '')}</p>`;
     if (j.LastError && active) html += `<h3>Последняя ошибка, задача повторяется</h3><pre class="bad">${esc(j.LastError)}</pre>`;
-    if (j.Error) html += `<h3>Ошибка</h3><pre class="bad">${esc(j.Error)}</pre>${j.Plan?.Mesh && state === 'failed' ? `<div class="row"><button class="primary" data-net="repeat" data-job="${j.ID}">${icon('repeat', 16)}Повторить группу</button></div>` : ''}`;
+    if (j.Error) html += `<h3>${failTitle(j)}</h3><pre class="bad">${esc(j.Error)}</pre>${j.Plan?.Mesh && state === 'failed' ? `<div class="row"><button class="primary" data-net="repeat" data-job="${j.ID}">${icon('repeat', 16)}Повторить группу</button></div>` : ''}`;
     if (j.Outputs?.length)
       html += `<h3>Файлы результата</h3><div class="tableWrap"><table class="files chunks"><tbody>${j.Outputs.slice(0, 200)
-        .map((o) => `<tr data-fopen="${o.File}" tabindex="0"><td><b>${esc(o.Name)}</b>${o.Part ? `<small class="muted">часть ${o.Part}</small>` : ''}</td><td>${gib(o.Size / 1048576)}</td><td><div class="ops"><button class="ghost" data-fget="${o.File}" title="Скачать">${icon('download', 16)}</button></div></td></tr>`)
+        .map((o) => `<tr data-fopen="${o.File}" tabindex="0"><td><b>${esc(o.Name)}</b>${o.Part ? `<small class="muted">часть ${o.Part}</small>` : ''}</td><td>${size(o.Size)}</td><td><div class="ops"><button class="ghost" data-fget="${o.File}" title="Скачать">${icon('download', 16)}</button></div></td></tr>`)
         .join('')}</tbody></table></div>${j.Outputs.length > 200 ? `<p class="hint">Показаны первые 200 из ${j.Outputs.length}; все файлы доступны на вкладке «Хранилище».</p>` : ''}`;
     const out = j.Output || (j.Pi ? String(j.Pi) : '');
-    const streaming = active && ['local', 'wasm', 'program'].includes(j.Kind) && !j.Plan;
+    const streaming = active && ['local', 'wasm', 'program', 'image'].includes(j.Kind) && !j.Plan;
     const pre = $('output');
     const follow = !pre || pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 20;
     if (streaming)
@@ -1275,6 +1363,7 @@ async function openJob(id, keep = false) {
     else if (out || state === 'done')
       html += `<h3>Результат</h3><pre id="output">${esc(out.slice(0, 200000)) || 'Пустой вывод'}</pre>${out.length > 200000 ? '<p class="hint">Показана начальная часть результата. Полный результат доступен для скачивания.</p>' : ''}
 <div class="row"><button data-download="${j.ID}">${icon('download', 16)}Скачать</button><button data-copy="output">${icon('copy', 16)}Скопировать</button></div>`;
+    html += runDetails(j);
     if (j.Input) html += `<h3>Входные данные</h3><pre>${esc(j.Input.slice(0, 20000))}</pre>`;
     const facts = [
       ['Тип', esc(j.Profile ? `Профиль ${j.Profile}` : kinds[j.Kind])],
@@ -1285,8 +1374,17 @@ async function openJob(id, keep = false) {
       j.After?.length ? ['После', j.After.map((id) => `<button class="link" data-open="${id}">${esc(jobName(data.Jobs.find((x) => x.ID === id) || { ID: id }))}</button>`).join(', ') + (j.InputFrom ? ', получает её результат' : '')] : null,
       j.Labels?.length ? ['Метки устройств', esc(j.Labels.join(', '))] : null,
       j.Env && Object.keys(j.Env).length ? ['Переменные', `<code>${esc(Object.keys(j.Env).join(', '))}</code>`] : null,
+      j.Git ? ['Репозиторий', `<code>${esc(j.Git.repo)}</code>${j.Git.ref ? ` ${esc(j.Git.ref)}` : ''}, коммит <code title="${esc(j.Git.sha || '')}">${esc((j.Git.sha || '').slice(0, 10))}</code>`] : null,
+      j.Template ? ['Шаблон', `<a href="#new/templates/${esc(j.Template)}">версия ${j.TemplateVersion}</a>`] : null,
+      j.Chain ? ['Цепочка', `<a href="#jobs/chains/${esc(j.Chain)}">этап ${esc(j.Stage)}</a>`] : null,
+      j.Params && Object.keys(j.Params).length ? ['Параметры', Object.entries(j.Params).map(([k, v]) => `${esc(k)}: ${esc(typeof v === 'object' ? JSON.stringify(v) : storeTitle(v))}`).join('<br>')] : null,
+      j.Secrets ? ['Секреты', `<code>${esc(Object.keys(j.Secrets).join(', '))}</code>`] : null,
+      j.Tools?.length ? ['Требования', esc(j.Tools.join(', '))] : null,
+      j.Setup ? ['Подготовка', `<code>${esc(j.Setup)}</code>`] : null,
+      j.Mounts?.length ? ['Папки хранилища', j.Mounts.map((m) => esc(m.folder) + (m.write ? ' (запись)' : '')).join(', ')] : null,
+      ['Проект', `${j.Project ? `<a href="#jobs/projects/${encodeURIComponent(j.Project)}">${esc(j.Project)}</a> ` : ''}<button class="link" data-jobx="project" data-id="${j.ID}">${j.Project ? 'изменить' : 'добавить в проект'}</button>`],
       j.Notify ? ['Уведомление', `<code>${esc(j.Notify)}</code>${j.Notified ? ', отправлено' : ''}`] : null,
-      ['Ресурсы', j.Plan ? `на запуск ${j.Plan.PartCPU || 1} CPU и ${mib(j.Plan.PartMiB)}, одновременно до ${Math.min(Math.floor(j.CPU / (j.Plan.PartCPU || 1)), Math.floor(j.MiB / j.Plan.PartMiB))}${j.GPU ? gpuText(j) : ''}` : `${j.CPU} CPU, ${mib(j.MiB)}${j.GPU ? gpuText(j) : ''}`],
+      ['Ресурсы', j.Plan ? `на запуск ${j.Plan.PartCPU || 1} CPU и ${mib(j.Plan.PartMiB)}, одновременно до ${Math.min(j.Plan.Parts || 1e6, Math.floor(j.CPU / (j.Plan.PartCPU || 1)), Math.floor(j.MiB / j.Plan.PartMiB))}${j.GPU ? gpuText(j) : ''}` : `${j.CPU} CPU, ${mib(j.MiB)}${j.GPU ? gpuText(j) : ''}`],
       meshFact({ ...j, MeshGone: s.MeshGone }),
       j.Plan && j.Plan.Merge ? ['Объединение', merges[j.Plan.Merge]] : null,
       j.Attach?.length ? ['Приложенные файлы', j.Attach.map((a) => esc(a.Name)).slice(0, 10).join(', ') + (j.Attach.length > 10 ? ` и ещё ${j.Attach.length - 10}` : '')] : null,
@@ -1305,7 +1403,7 @@ async function openJob(id, keep = false) {
       ['ID', `<code>${j.ID}</code>`],
     ].filter(Boolean);
     html += `<h3>Параметры</h3><dl class="facts">${facts.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('')}</dl>`;
-    const scheds = (data.Schedules || []).filter((x) => x.Job === j.ID);
+    const scheds = (data.Schedules || []).filter((x) => x.Job === j.ID || x.Jobs?.includes(j.ID));
     html += `<h3>Расписание</h3>${
       scheds.length
         ? scheds
@@ -1314,27 +1412,136 @@ async function openJob(id, keep = false) {
                 `<div class="sched"><code>${esc(x.Cron)}</code><span class="muted">${x.Paused ? 'приостановлено' : `следующий запуск ${stamp(x.Next)}`}${x.Runs ? `, запусков ${x.Runs}` : ''}</span>${x.Error ? `<span class="badText">${esc(x.Error)}</span>` : ''}<span class="row" style="margin:0"><button class="ghost" data-sched="${x.Paused ? 'schedule-resume' : 'schedule-pause'}" data-sid="${x.ID}">${x.Paused ? 'Возобновить' : 'Приостановить'}</button><button class="ghost danger" data-sched="schedule-delete" data-sid="${x.ID}">Удалить</button></span></div>`,
             )
             .join('')
-        : `<form id="schedForm" class="addline"><input id="schedCron" placeholder="Формат cron, например 0 3 * * *" autocomplete="off" spellcheck="false" aria-label="Расписание cron"><button>Добавить расписание</button></form>`
+        : `<button data-jobx="schedule" data-id="${j.ID}">${icon('clock', 16)}Повторять по расписанию</button>`
     }`;
-    html += `<div class="actions">${active ? `<button class="danger" data-do="cancel" data-job="${j.ID}">${icon('stop', 16)}Отменить</button>` : `<button class="danger" data-do="delete" data-job="${j.ID}">${icon('trash', 16)}Удалить</button>`}${!active && j.Plan && j.Kind !== 'pi' && (j.Failed || (j.Items || []).some((p) => p.State === 'cancelled')) ? `<button data-do="repeat-failed" data-job="${j.ID}">${icon('repeat', 16)}Повторить завершённые с ошибкой</button>` : ''}<button data-ntedit="${j.ID}" ${['build', 'fetch'].includes(j.Kind) ? 'hidden' : ''}>${icon('settings', 16)}Изменить</button><button class="primary" data-do="repeat" data-job="${j.ID}">${icon('repeat', 16)}Повторить</button></div>`;
+    html += `<div class="actions">${active ? `<button class="danger" data-do="cancel" data-job="${j.ID}">${icon('stop', 16)}Отменить</button>` : `<button class="danger" data-do="delete" data-job="${j.ID}">${icon('trash', 16)}Удалить</button>`}${!active && j.Plan && j.Kind !== 'pi' && (j.Failed || (j.Items || []).some((p) => p.State === 'cancelled')) ? `<button data-do="repeat-failed" data-job="${j.ID}">${icon('repeat', 16)}Повторить завершённые с ошибкой</button>` : ''}${jobActions(j, active)}</div>`;
     sheet(jobName(j), html, { type: 'job', id, stamp: jobStamp(s), priority: j.Priority || 0, live: streaming && state === 'running' });
-    const sf = $('schedForm');
-    if (sf)
-      sf.onsubmit = async (e) => {
-        e.preventDefault();
-        try {
-          await act('schedule', { ID: j.ID, Cron: $('schedCron').value.trim() });
-          toast('Расписание создано');
-        } catch (err) {
-          fail(err);
-        }
-      };
+    if ($('jobCharts')) loadCharts(j.ID, active);
     if (keep) $('sheet').scrollTop = scroll;
     if (streaming && follow && $('output')) $('output').scrollTop = $('output').scrollHeight;
   } finally {
     detailBusy = false;
   }
 }
+/* What a run tells about itself */
+function runLive(s, j) {
+  const l = s.Live;
+  if (!l || s.State === 'done') return '';
+  const pct = l.Progress != null && !j.Plan ? Math.floor(100 * l.Progress) : null;
+  return `${pct != null ? `<div class="bigProgress running"><div class="line"><strong>${pct}%</strong><span class="muted">${esc(l.Step || '')}</span></div><span class="progress"><i style="width:${pct}%"></i></span></div>` : l.Step && !j.Plan ? `<p>${esc(l.Step)}</p>` : ''}${l.Message ? `<p class="muted">${esc(l.Message)}</p>` : ''}`;
+}
+function waitHTML(j, p) {
+  if (!p) return j.Held ? '<p class="fit wait">Выдача новых запусков приостановлена. Начатые запуски продолжаются.</p>' : `<p class="fit wait">${esc(reason(j.Plan ? { ...j, CPU: 1, MiB: j.Plan.PartMiB } : j))}</p>`;
+  const devs = (p.Devices || []).filter((d) => !d.Now);
+  return `<p class="fit wait">${esc(p.Text)}</p>${devs.length ? `<details class="more"><summary>Почему не подходят устройства</summary><ul class="planDevs">${devs.map((d) => `<li class="${d.Max ? '' : 'off'}"><i class="dot ${d.Max ? 'busy' : 'paused'}"></i><span>${esc(d.Name)}</span><small>${esc(d.Reason || '')}</small></li>`).join('')}</ul></details>` : ''}`;
+}
+const failTitle = (j) => 'Ошибка' + (j.Fail && failNames[j.Fail] ? ': ' + failNames[j.Fail].replace(/^ошибка /, '') : '');
+const failAdvice = { environment: 'Проверьте библиотеки, подготовку проекта и требуемые программы.', resources: 'Увеличьте память или диск задачи.', timeout: 'Увеличьте ограничение времени.', network: 'Проверьте связь устройства с Main и повторите.', agent: 'Устройство отключилось; повтор будет выполнен на другом.' };
+const useText = (u) => (u ? [u.CPUSeconds ? `CPU ${nf(u.CPUSeconds)} с` : '', u.PeakMiB ? `память до ${mib(Math.round(u.PeakMiB))}` : '', u.GPUPeakMiB ? `видеопамять до ${mib(u.GPUPeakMiB)}` : '', u.DiskMiB >= 1 ? `диск ${mib(Math.round(u.DiskMiB))}` : '', u.PrepareMS > 1000 ? `подготовка ${ms(u.PrepareMS)}` : ''].filter(Boolean).join(', ') : '') || 'нет данных';
+const triesHTML = (list) => `<ul class="tries">${list.map((t, i) => `<li class="${t.Kind ? 'bad' : ''}"><b>${i + 1}</b><span>${esc(t.Worker || '—')}, ${stamp(t.Started)}${t.MS ? ', ' + ms(t.MS) : ''}${t.From ? `, с контрольной точки ${esc(t.From)}` : ''}${t.Kind ? `<small class="badText">${esc(failNames[t.Kind] || t.Kind)}: ${esc(t.Error || '')}</small>` : `<small>успешно; ${useText(t.Use)}</small>`}${t.Why ? `<small class="muted">Выбор устройства: ${esc(t.Why)}</small>` : ''}</span></li>`).join('')}</ul>`;
+function runDetails(j) {
+  let html = '';
+  if (j.Error && failAdvice[j.Fail]) html += `<p class="hint">${failAdvice[j.Fail]}</p>`;
+  if (j.Metrics && Object.keys(j.Metrics).length) html += `<h3>Метрики</h3><div class="metricRow">${Object.entries(j.Metrics).map(([k, v]) => `<span><small>${esc(k)}</small><b>${esc(short(v))}</b></span>`).join('')}</div>`;
+  if (['program', 'image', 'local'].includes(j.Kind)) html += `<div id="jobCharts" data-id="${j.ID}">${chartCache.id === j.ID ? chartCache.html : ''}</div>`;
+  if (j.Tries?.length) html += `<h3>Попытки</h3>${triesHTML(j.Tries)}`;
+  if (j.Checkpoint) html += `<p class="hint">Последняя контрольная точка: ${esc(j.Checkpoint.Name)}, ${stamp(j.Checkpoint.At)}.</p>`;
+  const wait = j.Tries?.[0]?.Started ? j.Tries[0].Started - j.Created : null;
+  if (j.Finished && !j.Plan) html += `<p class="hint">Ожидание ${wait != null ? span(wait) : 'неизвестно'}, выполнение ${ms(j.DurationMS)}. Расход: ${useText(j.Use)}.${j.Place ? ` Среда: ${esc(Object.entries(j.Place).map(([k, v]) => k + ' ' + v).join(', '))}.` : ''}</p>`;
+  const items = (j.Items || []).filter((p) => p.Vars || p.State === 'failed' || p.State === 'running' || p.Tries?.length > 1);
+  if (items.length)
+    html += `<h3>Запуски</h3><ul class="plainList partsT">${items
+      .slice(0, 300)
+      .map((p) => `<li data-partrow="${p.Index}"><span class="muted">${p.Index}</span><span>${p.Vars ? esc(Object.entries(p.Vars).map(([k, v]) => `${k} = ${v}`).join(', ')) : ''}${p.Error ? `<small class="badText">${esc(failNames[p.Fail] ? failNames[p.Fail] + ': ' : '')}${esc(p.Error)}</small>` : ''}${p.Metrics ? `<small>${esc(Object.entries(p.Metrics).map(([k, v]) => `${k} ${short(v)}`).join(', '))}</small>` : ''}</span><span><span class="state ${p.State}">${states[p.State]}</span>${p.Progress != null ? ` ${Math.floor(100 * p.Progress)}%` : ''}<small>${esc(p.Worker || '')}</small></span><button class="ghost" data-jobx="part" data-id="${j.ID}" data-part="${p.Index}">Подробнее</button></li>`)
+      .join('')}</ul>`;
+  return html;
+}
+let chartCache = { id: '', html: '', at: 0 };
+async function loadCharts(id, live) {
+  if (chartCache.id === id && (!live || Date.now() - chartCache.at < 4000)) return;
+  chartCache = { id, html: chartCache.id === id ? chartCache.html : '', at: Date.now() };
+  const d = await work('series', { ID: id }).catch(() => null);
+  if (!d) return;
+  // Parts of a group are compared on the page of the project instead.
+  chartCache.html = Object.entries(d).filter(([, p]) => !p.some((x) => x.Part)).slice(0, 6).map(([k, p]) => lineHTML(k, p)).join('');
+  const box = $('jobCharts');
+  if (box?.dataset.id === id) put(box, chartCache.html);
+}
+function jobActions(j, active) {
+  const sys = ['build', 'fetch'].includes(j.Kind),
+    code = ['program', 'image', 'local', 'wasm'].includes(j.Kind);
+  const old = j.Git || j.Template || j.Dataset?.includes('folder:');
+  return `${code ? `<button data-jobx="logs" data-id="${j.ID}">${icon('logs', 16)}Журнал</button>` : ''}${active && j.Plan && !j.Plan.Mesh ? `<button data-jobx="${j.Held ? 'release' : 'hold'}" data-id="${j.ID}">${icon(j.Held ? 'play' : 'pause', 16)}${j.Held ? 'Продолжить выдачу' : 'Приостановить выдачу частей'}</button>` : ''}${!active && j.Checkpoint && j.State !== 'done' ? `<button data-jobx="continue" data-id="${j.ID}">${icon('play', 16)}Продолжить с контрольной точки</button>` : ''}${j.Plan || j.Series ? `<button data-jobx="compare" data-id="${j.ID}">${icon('chart', 16)}Сравнить запуски</button>` : ''}${sys ? '' : `<button data-jobx="export" data-id="${j.ID}">${icon('download', 16)}YAML</button><button data-ntedit="${j.ID}">${icon('settings', 16)}Изменить и запустить</button>`}${j.Trial ? `<button class="primary" data-ntedit="${j.ID}">${icon('play', 16)}Запустить полностью</button>` : `${old && !sys ? `<button data-jobx="latest" data-id="${j.ID}">${icon('repeat', 16)}Использовать последнюю версию</button>` : ''}${j.Series ? `<button data-jobx="series" data-id="${j.ID}">${icon('repeat', 16)}Повторить всю серию</button>` : ''}<button class="primary" data-jobx="repeat" data-id="${j.ID}">${icon('repeat', 16)}Повторить</button>`}`;
+}
+document.addEventListener('click', async (e) => {
+  const dot = e.target.closest('.parts [data-part]');
+  if (dot && sheetState?.type === 'job') return openPart(sheetState.id, +dot.dataset.part);
+  const b = e.target.closest('[data-jobx]');
+  if (!b) return;
+  const { jobx: what, id } = b.dataset;
+  const j = data.Jobs.find((x) => x.ID === id) || {};
+  b.disabled = true;
+  try {
+    if (what === 'logs') return await openLogs(id, jobName(j));
+    if (what === 'part') return await openPart(id, +b.dataset.part);
+    if (what === 'part-logs') return closeLayer($('modal')), await openLogs(id, jobName(j), +b.dataset.part);
+    if (what === 'rerun') return await work('rerun-one', { ID: id, Part: +b.dataset.part }), closeLayer($('modal')), toast('Запуск поставлен в очередь');
+    if (what === 'compare') {
+      closeLayer($('sheet'));
+      cmpQ = { IDs: [j.Series || id], title: jobName(j).replace(/ #\d+$/, ''), back: '#jobs' };
+      workKey = '';
+      return go('jobs/compare');
+    }
+    if (what === 'export') {
+      const { Text } = await work('export', { ID: id });
+      return saveText(fileSafe(jobName(j)) + '.yaml', Text);
+    }
+    if (what === 'project')
+      return formModal('Проект', `<form class="grid"><label>Название<input id="prName" value="${esc(j.Project || '')}" maxlength="100" list="prList" placeholder="Без проекта"></label><datalist id="prList">${[...new Set(data.Jobs.map((x) => x.Project).filter(Boolean))].map((x) => `<option value="${esc(x)}">`).join('')}</datalist><div class="actions"><button class="primary">Сохранить</button></div></form>`, async () => {
+        await work('project-set', { IDs: [id], Project: $('prName').value });
+        closeLayer($('modal'));
+        openJob(id, true);
+      });
+    if (what === 'schedule')
+      return (
+        formModal('Повторять по расписанию', `<form class="grid">${j.Series ? '<label class="check"><input type="checkbox" id="sdAll" checked>Повторять всю серию, а не только этот вариант</label>' : ''}${schedFields()}<div class="actions"><button class="primary">Создать</button></div></form>`, async () => {
+          await act('schedule', { ID: id, WholeSeries: !!$('sdAll')?.checked, ...readSched() });
+          closeLayer($('modal'));
+          toast('Расписание создано');
+          openJob(id, true);
+        }),
+        bindSched()
+      );
+    if (what === 'latest') return started(await work('relaunch', { ID: id, Latest: true, RequestID: requestID() }, 600000));
+    if (what === 'repeat') await work('relaunch', { ID: id });
+    if (what === 'series') await act('repeat', { ID: id, WholeSeries: true });
+    if (what === 'hold' || what === 'release') await act(what, { ID: id });
+    if (what === 'continue') await act('continue', { ID: id });
+    toast({ repeat: 'Задача повторно поставлена в очередь', series: 'Серия поставлена в очередь', hold: 'Новые части не выдаются, начатые продолжаются', release: 'Выдача частей продолжена', continue: 'Задача продолжится с контрольной точки' }[what]);
+    openJob(id, true).catch(() => {});
+  } catch (err) {
+    fail(err);
+  } finally {
+    b.disabled = false;
+  }
+});
+async function openPart(id, n) {
+  const j = await act('detail', { ID: id }),
+    p = (j.Items || []).find((x) => x.Index === n);
+  if (!p) return;
+  modal(
+    `Запуск № ${n}`,
+    `<p><span class="state ${p.State}">${states[p.State]}</span> ${esc(p.Worker || '')}${p.Progress != null ? `, ${Math.floor(100 * p.Progress)}%` : ''}${p.Step ? ', ' + esc(p.Step) : ''}</p>${p.Error ? `<pre class="bad">${esc(p.Error)}</pre>` : ''}${p.Vars ? `<dl class="facts">${Object.entries(p.Vars).map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join('')}</dl>` : ''}${p.Metrics ? `<div class="metricRow">${Object.entries(p.Metrics).map(([k, v]) => `<span><small>${esc(k)}</small><b>${esc(short(v))}</b></span>`).join('')}</div>` : ''}${p.Why ? `<p class="hint">Выбор устройства: ${esc(p.Why)}</p>` : ''}${p.Tries?.length ? `<h3>Попытки</h3>${triesHTML(p.Tries)}` : ''}<div class="actions"><button data-jobx="part-logs" data-id="${id}" data-part="${n}">${icon('logs', 16)}Журнал</button><button data-jobx="rerun" data-id="${id}" data-part="${n}">${icon('repeat', 16)}Повторить этот запуск</button></div>`,
+  );
+}
+$('compare').onclick = () => {
+  const q = $('query').value.trim().toLowerCase();
+  const list = data.Jobs.filter((j) => (!filter || j.State === filter) && (!q || [j.Name, j.ID, j.Worker, j.Profile].join(' ').toLowerCase().includes(q)) && !['pi', 'build', 'fetch'].includes(j.Kind)).slice(-50);
+  if (list.length < 1) return toast('Нет задач для сравнения');
+  cmpQ = { IDs: list.map((j) => j.ID), title: q ? `Поиск «${q}»` : 'Последние задачи', back: '#jobs' };
+  workKey = '';
+  go('jobs/compare');
+};
 function refreshSheet() {
   if (!sheetState || !$('sheet').open) return;
   if (sheetState.type === 'job') {
@@ -1405,7 +1612,7 @@ function pair(o = {}) {
 <label class="check"><input type="checkbox" id="pHost" ${o.host ? 'checked' : ''}>Размещение сайтов и приложений</label>
 <div class="pairSub" id="pHostRow" hidden><label>Порт для прямого доступа<input id="pPort" type="number" min="1" max="65535" value="${o.port || ''}" placeholder="Необязательно. По умолчанию используется туннель"></label></div>
 <label class="check"><input type="checkbox" id="pDocker" ${o.docker ? 'checked' : ''}>Запуск контейнеров Docker</label>
-<label class="check"><input type="checkbox" id="pGPU" ${o.gpu ? 'checked' : ''}>Использование видеокарты NVIDIA</label></section>
+<label class="check"><input type="checkbox" id="pGPU" ${o.gpu ? 'checked' : ''}>Использование видеокарты</label></section>
 <label>Папка для данных<input id="pWork" value="${esc(o.work || '')}" placeholder="По умолчанию в папке пользователя" autocomplete="off" spellcheck="false"></label>
 <div class="actions"><button class="primary">Продолжить</button></div></form>`,
   );
@@ -1458,7 +1665,8 @@ function pair(o = {}) {
 function forPlatform(o, os) {
   const out = { ...o, os },
     notes = [];
-  if (o.gpu && (os === 'macos' || os === 'android')) (out.gpu = false), notes.push('Видеокарта NVIDIA здесь не используется.');
+  if (o.gpu && os === 'android') (out.gpu = false), notes.push('Видеокарта телефона не используется.');
+  if (o.gpu && os === 'docker') notes.push('Контейнер получает только видеокарты NVIDIA. Для AMD и Intel установите агент без контейнера.');
   if (o.docker && (os === 'android' || os === 'docker')) (out.docker = false), notes.push(os === 'docker' ? 'Агент в контейнере не запускает другие контейнеры.' : 'Контейнеры на Android не запускаются.');
   if (os === 'android' && o.max) Object.assign(out, { max: false, cpu: 'max', mem: 1024 }), notes.push('Android останавливает программы, которые занимают много памяти, поэтому выделяется 1 ГиБ. Объём изменяется на предыдущем шаге.');
   if (os === 'browser') {

@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -28,18 +29,27 @@ type Program struct {
 	Args    []string
 }
 
-func configure(n *Node, file string, gpu bool) (map[string]Program, error) {
+func configure(n *Node, file, gpus string) (map[string]Program, error) {
 	programs := map[string]Program{}
 	// Without a usable GPU the agent still works, only without GPU tasks: a
 	// container restarted in a loop helps nobody. A card the owner did not
 	// offer is only mentioned in the panel.
-	if name, total, used, err := queryGPU(); err == nil {
-		n.GPUFound, n.GPUMiB, n.GPUUsedMiB = name, total, used
-		if gpu {
-			n.GPU = name
+	if cards, err := queryGPUs(); err == nil {
+		n.GPUFound, n.GPUMiB, n.GPUUsedMiB = cardTotals(cards[:1])
+		if gpus != "" {
+			offered, err := pickCards(cards, gpus)
+			if err != nil {
+				return nil, err
+			}
+			n.GPUs = offered
+			n.GPU, n.GPUMiB, n.GPUUsedMiB = cardTotals(offered)
+			n.GPUFound = n.GPU
+			for _, c := range offered {
+				log.Printf("video card %d: %s, %d MiB%s", c.Index, c.Name, c.MiB, map[bool]string{true: " of shared memory"}[c.Shared])
+			}
 		}
-	} else if gpu {
-		log.Printf("NVIDIA GPU 0 недоступна, агент работает без видеокарты: %v", err)
+	} else if gpus != "" {
+		log.Printf("видеокарты недоступны, агент работает без них: %v", err)
 	}
 	if file != "" {
 		var err error
@@ -81,29 +91,56 @@ func execute(parent context.Context, j Job, programs map[string]Program, base, k
 	defer cancel()
 	output := &limitedOutput{}
 	var err error
+	var run *runner
+	var stdout, stderr *lineWriter
 	defer func() {
 		if v := recover(); v != nil {
 			err = fmt.Errorf("аварийное завершение выполнения: %v", v)
 		}
+		if stdout != nil {
+			stdout.flush()
+			stderr.flush()
+		}
+		timeout := errors.Is(ctx.Err(), context.DeadlineExceeded)
 		if ctx.Err() != nil {
 			err = ctx.Err()
 		}
+		text := strings.ToValidUTF8(output.buf.String(), "?")
 		if err != nil {
-			r.Error = strings.ToValidUTF8(err.Error(), "?")
+			said := text
+			if j.Stdout == "data" && run != nil {
+				said = run.errTail // the last words went to the log
+			}
+			r.Error, r.Fail = strings.ToValidUTF8(err.Error(), "?"), failureKind(err, said, timeout)
 			// "exit status 1" says nothing: the last line of the output does.
 			var exit *exec.ExitError
-			if last := lastLine(output.buf.String()); errors.As(err, &exit) && last != "" && ctx.Err() == nil {
+			if last := lastLine(said); errors.As(err, &exit) && last != "" && ctx.Err() == nil {
 				r.Error = last + " (" + r.Error + ")"
 			}
+			if timeout {
+				r.Error = fmt.Sprintf("превышено ограничение времени: %s", time.Duration(max(1, j.Timeout))*time.Second)
+			}
 			if len(r.Error) > 2048 {
-				r.Error = r.Error[:2048]
+				r.Error = strings.ToValidUTF8(r.Error[:2048], "")
 			}
 		}
-		r.Output = strings.ToValidUTF8(output.buf.String(), "?")
+		r.Output = text
 		if output.clipped {
 			r.Output += "\n[output truncated]"
 		}
 		r.DurationMS = time.Since(start).Milliseconds()
+		if run != nil {
+			r.Error = run.mask(r.Error)
+			r.Place = run.place()
+			if r.Error != "" {
+				run.sys("Завершено с ошибкой: %s", r.Error)
+			} else {
+				run.sys("Завершено за %s с", strings.Replace(strconv.FormatFloat(time.Since(start).Seconds(), 'f', 1, 64), ".", ",", 1))
+			}
+			run.close()
+			use := run.use
+			r.Use, r.Metrics = &use, run.last.Metrics
+		}
 	}()
 	if j.MeshToken != "" {
 		env := map[string]string{}
@@ -133,6 +170,7 @@ func execute(parent context.Context, j Job, programs map[string]Program, base, k
 	}
 	stdin, err := openInput(ctx, base, key, node, j)
 	if err != nil {
+		err = networkError{err}
 		return
 	}
 	defer stdin.Close()
@@ -148,20 +186,33 @@ func execute(parent context.Context, j Job, programs map[string]Program, base, k
 		defer os.RemoveAll(outDir)
 		defer func() {
 			if err == nil && ctx.Err() == nil {
-				if e := uploadOutputs(ctx, base, key, node, j, outDir); e != nil {
-					err = e
-					r.Error = strings.ToValidUTF8(err.Error(), "?")
+				var sent []string
+				if run != nil {
+					run.readEvents() // files the program has just announced
+					sent = run.sent
+				}
+				if e := uploadOutputs(ctx, base, key, node, j, outDir, sent); e != nil {
+					err = networkError{e}
 				}
 			}
 		}()
 	}
-	if j.Parent == "" && (j.Kind == "local" || j.Kind == "wasm" || j.Kind == "program" || j.Kind == "image") {
-		live := newLogStream(base, key, node, "job="+j.ID+"&kind=run")
-		defer live.Close()
-		sink = io.MultiWriter(output, live)
+	var errSink io.Writer = output
+	if j.Kind == "local" || j.Kind == "wasm" || j.Kind == "program" || j.Kind == "image" {
+		if run, err = startRunner(base, key, node, j, outDir); err != nil {
+			return
+		}
+		run.sys("Запуск на устройстве %s", node.Name)
+		stdout = run.writer("out", output)
+		stderr = run.writer("err", output)
+		if j.Stdout == "data" {
+			stderr = run.writer("err", nil)
+		}
+		sink, errSink = stdout, stderr
 	}
 	files, dropFiles, err := placeFiles(ctx, base, key, node, j)
 	if err != nil {
+		err = networkError{err}
 		return
 	}
 	defer dropFiles()
@@ -174,7 +225,7 @@ func execute(parent context.Context, j Job, programs map[string]Program, base, k
 			err = errors.New("агент не выполняет загружаемый код; требуется запуск с флагом -allow-code")
 			return
 		}
-		err = runImage(ctx, j, stdin, sink, node, outDir, files)
+		err = runImage(ctx, run, j, stdin, sink, errSink, node, outDir, files)
 	case "fetch":
 		err = fetchInto(ctx, j, base, key, node, sink)
 	case "grep":
@@ -192,13 +243,9 @@ func execute(parent context.Context, j Job, programs map[string]Program, base, k
 		cmd := exec.CommandContext(ctx, p.Command, p.Args...)
 		cmd.Stdin = stdin
 		cmd.Stdout = sink
-		cmd.Stderr = sink
+		cmd.Stderr = errSink
 		cmd.WaitDelay = 2 * time.Second
-		visible := "-1"
-		if j.GPU {
-			visible = "0"
-		}
-		cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "PYTHONIOENCODING=utf-8", "CUDA_VISIBLE_DEVICES=" + visible, "OMP_NUM_THREADS=" + fmt.Sprint(j.CPU), "OPENBLAS_NUM_THREADS=" + fmt.Sprint(j.CPU), "CLUSTER_CPU=" + fmt.Sprint(j.CPU), "CLUSTER_MEMORY_MIB=" + fmt.Sprint(j.MiB), "CLUSTER_OUTPUT=" + outDir}
+		cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "PYTHONIOENCODING=utf-8", "OMP_NUM_THREADS=" + fmt.Sprint(j.CPU), "OPENBLAS_NUM_THREADS=" + fmt.Sprint(j.CPU), "CLUSTER_CPU=" + fmt.Sprint(j.CPU), "CLUSTER_MEMORY_MIB=" + fmt.Sprint(j.MiB), "CLUSTER_OUTPUT=" + outDir}
 		if j.MeshToken != "" {
 			for _, k := range []string{"CLUSTER_MESH_URL", "CLUSTER_MESH_TOKEN", "CLUSTER_PARTS", "CLUSTER_PART"} {
 				cmd.Env = append(cmd.Env, k+"="+j.Env[k])
@@ -207,9 +254,13 @@ func execute(parent context.Context, j Job, programs map[string]Program, base, k
 		if runtime.GOOS == "windows" {
 			cmd.Env = append(cmd.Env, "SystemRoot="+os.Getenv("SystemRoot"), "ProgramFiles="+os.Getenv("ProgramFiles"), "ProgramData="+os.Getenv("ProgramData"), "TEMP="+os.TempDir(), "TMP="+os.TempDir())
 		}
-		cmd.Env = append(append(cmd.Env, gpuEnv(j)...), fileEnv(j, files)...)
+		cmd.Env = append(append(append(cmd.Env, cardEnv(j, node)...), gpuEnv(j)...), fileEnv(j, files)...)
 		cmd.Dir = files
-		err = runLow(cmd)
+		if err = run.restore(ctx); err != nil {
+			return
+		}
+		cmd.Env = append(cmd.Env, run.env(run.dir)...)
+		err = run.runMeasured(cmd, outDir)
 	case "wasm":
 		var m *cachedModule
 		if m, err = acquireModule(ctx, base, key, node, j); err != nil {
@@ -224,10 +275,11 @@ func execute(parent context.Context, j Job, programs map[string]Program, base, k
 		}
 		var m *cachedModule
 		if m, err = acquireModule(ctx, base, key, node, j); err != nil {
+			err = networkError{err}
 			return
 		}
 		defer releaseModule(m)
-		err = runProgram(ctx, m, j, stdin, sink, outDir, files)
+		err = runProgram(ctx, run, m, j, stdin, sink, errSink, node, outDir, files)
 	case "build":
 		if !node.Code {
 			err = errors.New("агент не выполняет сборку проектов; требуется запуск с флагом -allow-code")

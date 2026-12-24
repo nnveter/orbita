@@ -17,7 +17,7 @@ const isUnder = (p, dir) => !dir || p === dir || p.startsWith(dir + '/');
 const joinPath = (...parts) => parts.filter(Boolean).join('/');
 const fsApi = (body) => api('storage/fs', body);
 // size shows bytes in readable units; small files are not rounded to zero.
-const size = (b) => (b < 1024 ? `${b} Б` : b < 1048576 ? `${(b / 1024).toFixed(b < 10240 ? 1 : 0)} КиБ` : gib(b / 1048576));
+const size = (b) => (b < 1024 ? `${b} Б` : b < 1048576 ? `${nf(b / 1024, b < 10240 ? 1 : 0)} КиБ` : gib(b / 1048576));
 const download = async (body) => (location.href = (await api('storage/link', body)).URL);
 
 /* Lede: usage against the user's limit */
@@ -106,14 +106,15 @@ function renderStorage() {
   const sections = [
     ['mine', 'Файлы'],
     ...(role === 'tenant' || (st.Files || []).some((f) => f.Shared) ? [['shared', 'Доступные мне']] : []),
+    ...(files ? [['auto', 'Автоматизация']] : []),
     ['trash', `Корзина${trashCount ? ` <em>${trashCount}</em>` : ''}`],
     ['access', 'Доступ и подключение'],
     ['place', may('storage.manage') ? 'Размещение' : 'Занятое место'],
   ].filter(([k]) => files || k === 'place');
   const nav = `<nav class="tabsBar" aria-label="Разделы хранилища">${sections.map(([k, t]) => `<button data-fsec="${k}" aria-pressed="${sec === k}">${t}</button>`).join('')}</nav>`;
-  const body = sec === 'access' ? `${connectBlock()}${linksSection()}` : sec === 'place' ? `${may('storage.manage') ? devicesSection() : ''}${files ? usageSection() : ''}` : filesSection();
+  const body = sec === 'auto' ? storeAutoSection() : sec === 'access' ? `${connectBlock()}${linksSection()}` : sec === 'place' ? `${may('storage.manage') ? devicesSection() + sitesSection() : ''}${files ? usageSection() : ''}` : filesSection();
   const focused = document.activeElement?.id;
-  put($('storageBody'), `${usageBar()}<div class="fsPage" data-drop>${nav}<div class="fsmain${sec === 'access' || sec === 'place' ? ' sections' : ''}">${body}</div></div>`);
+  put($('storageBody'), `${usageBar()}<div class="fsPage" data-drop>${nav}<div class="fsmain${['access', 'place', 'auto'].includes(sec) ? ' sections' : ''}">${body}</div></div>`);
   const qi = $('fsQuery');
   if (qi) {
     if (focused === 'fsQuery') {
@@ -667,7 +668,8 @@ function menuFor(target, at) {
         ['settings', 'Число копий для папки'],
         ['share', 'Публичная ссылка'],
         ...(fsState.section === 'mine' ? [['grant', 'Дать доступ пользователю']] : []),
-        ['process', 'Обработать все файлы'],
+        ...(can('compute') || role !== 'tenant' ? [['process', 'Обработать все файлы'], ['template', 'Запустить шаблон'], ['rule', 'Создать правило обработки']] : []),
+        ...(fsState.section === 'mine' ? [['life', 'Правило хранения']] : []),
         ['delete', 'Удалить'],
       ]
     : [
@@ -677,7 +679,7 @@ function menuFor(target, at) {
         ['move', 'Переместить'],
         ['copy', 'Копировать'],
         ['share', 'Публичная ссылка'],
-        ['process', 'Обработать'],
+        ...(can('compute') || role !== 'tenant' ? [['process', 'Обработать'], ['template', 'Запустить шаблон'], ['rule', 'Создать правило обработки']] : []),
         ['delete', 'Удалить'],
       ];
   popMenu(items, at, (k) => fileAction(k, folder, id, f));
@@ -736,6 +738,9 @@ async function fileAction(act, folder, id, f) {
   if (act === 'download') return download({ IDs: [id] });
   if (act === 'zip') return download({ Folder: id });
   if (act === 'move' || act === 'copy') return folderPicker(act, ids, folders);
+  if (act === 'template') return templateFor(id, folder);
+  if (act === 'rule') return openRule({ Name: '', Exts: folder ? [] : [f.Name.split('.').pop().toLowerCase()].filter((x) => x !== f.Name.toLowerCase()) }, folder ? id : parentPath(f.Name));
+  if (act === 'life') return lifeDialog({ Folder: id });
   if (act === 'process') return createJob('', folder ? 'folder:' + id : id);
   if (act === 'delete') {
     await fsApi({ Action: 'delete', IDs: ids, Folders: folders });
@@ -827,9 +832,10 @@ ${
     ? `<h3>Предыдущие версии</h3><div class="byWorker">${d.Versions.map((v) => `<div><b>${stamp(v.Created)}</b><span>${size(v.Size)} ${d.Writable ? `<button class="link" data-fver="${v.ID}">Восстановить</button>` : ''} <button class="link" data-fget="${v.ID}">Скачать</button></span></div>`).join('')}</div>`
     : ''
 }
+${runsHTML(f)}
 <h3>Распределение по устройствам</h3><div class="byWorker">${(d.Devices || []).map((x) => `<div><b>${esc(x.Device)}</b><span>${count(x.Chunks, 'часть', 'части', 'частей')}${x.Online ? '' : ', не в сети'}</span></div>`).join('') || '<p class="muted">Данные временно хранит Main.</p>'}</div>
 <details class="more"${prev?.chunksOpen ? ' open' : ''}><summary>Части (${chunks.length})</summary><div class="tableWrap"><table class="files chunks"><tbody>${shown.map((c) => `<tr><td>${c.Index}</td><td>${size(c.Size)}</td><td>${(c.Devices || []).map(copy).join('') || '<span class="badText">нет копий на устройствах</span>'}</td></tr>`).join('')}</tbody></table></div>${chunks.length > shown.length ? `<button class="link" data-fallchunks>Показать все ${chunks.length}</button>` : ''}</details>
-<div class="actions">${d.Writable ? `<button class="ghost danger" data-fone="delete" data-id="${f.ID}">${icon('trash', 16)}Удалить</button><button class="ghost" data-fsharefile="${f.ID}">${icon('share', 16)}Ссылка</button>` : ''}<button class="ghost" data-fget="${f.ID}">${icon('download', 16)}Скачать</button><button class="primary" data-fjob="${f.ID}">${icon('tasks', 16)}Обработать</button></div>`;
+<div class="actions">${d.Writable ? `<button class="ghost danger" data-fone="delete" data-id="${f.ID}">${icon('trash', 16)}Удалить</button><button class="ghost" data-fsharefile="${f.ID}">${icon('share', 16)}Ссылка</button>` : ''}<button class="ghost" data-fget="${f.ID}">${icon('download', 16)}Скачать</button>${can('compute') || role !== 'tenant' ? `<button class="ghost" data-ftemplate="${f.ID}">${icon('copy', 16)}Шаблон</button>` : ''}<button class="primary" data-fjob="${f.ID}">${icon('tasks', 16)}Обработать</button></div>`;
   const scroll = $('sheet').scrollTop;
   if (keep) put($('sheetBody'), html);
   else sheet(baseName(f.Name), html, { type: 'file', id });
@@ -1181,7 +1187,7 @@ document.addEventListener('keydown', (e) => {
   if (view !== 'storage' || e.target.closest('input,textarea,select,[role=menu]') || $('sheet').open || $('modal').open) return;
   if (e.key === 'Delete' && fsState.selected.size) document.querySelector('[data-fbulk=delete],[data-fbulk=purge]')?.click();
   if (e.key === 'Backspace' && fsState.cwd) cd(parentPath(fsState.cwd));
-  if ((e.ctrlKey || e.metaKey) && e.key === 'a' && !['access', 'place'].includes(fsState.section)) {
+  if ((e.ctrlKey || e.metaKey) && e.key === 'a' && !['access', 'place', 'auto'].includes(fsState.section)) {
     e.preventDefault();
     document.querySelectorAll('[data-fsel]').forEach((x) => fsState.selected.add(x.dataset.fsel));
     renderStorage();

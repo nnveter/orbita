@@ -74,6 +74,18 @@ type Project struct {
 	WatchPaths   []string `json:",omitempty"`
 	// DeployHook is the secret of an address that starts a deployment.
 	DeployHook string `json:",omitempty"`
+	// Rollout is how new versions are published, Canary the one that gets a
+	// share now. Previous and SwitchedAt let a bad version be taken back.
+	Rollout    Rollout        `json:",omitzero"`
+	Canary     *Canary        `json:",omitempty"`
+	RolloutLog []rolloutEvent `json:",omitempty"`
+	Previous   string         `json:",omitempty"`
+	SwitchedAt int64          `json:",omitempty"`
+	// Disks keep data between versions; Secrets are names by variable.
+	Disks   []DiskMount       `json:",omitempty"`
+	Secrets map[string]string `json:",omitempty"`
+	// Stack names the Compose file the project came from.
+	Stack string `json:",omitempty"`
 	// Notify receives deployments and outages of the project.
 	Notify           string `json:",omitempty"`
 	Created, Updated int64
@@ -184,6 +196,13 @@ type Settings struct {
 	SleepMinutes int `json:",omitempty"`
 	// HistoryDays: finished tasks are deleted after them; 0 keeps them.
 	HistoryDays int `json:",omitempty"`
+	// LogDays: logs of runs are deleted after them, 0 keeps them with their
+	// tasks. LogMiB limits the log of one attempt, 0: 8 MiB.
+	LogDays int `json:",omitempty"`
+	LogMiB  int `json:",omitempty"`
+	// SiteSpread demands that copies lie in so many physical places; 0 only
+	// prefers it.
+	SiteSpread int `json:",omitempty"`
 	// Notify receives failed tasks and trouble with devices and data.
 	Notify string `json:",omitempty"`
 	// NoAgentUpdates: agents do not update themselves.
@@ -400,6 +419,11 @@ type projectRequest struct {
 	Full           bool // the whole build log rather than its end
 	PublicURL      string
 	Patch          projectPatch
+	Rollout        Rollout
+	Percent        int
+	Disks          *[]DiskMount
+	Secrets        *map[string]string
+	Stack          string
 	Limit          int
 }
 
@@ -424,6 +448,11 @@ func (q *queue) projectUsage(projects []Project, services []Service, domains []D
 			u.CPU += n * p.CPU
 			u.MiB += n * p.MiB
 			u.DiskMiB += n * p.DiskMiB
+			if c := canaryCopies(p); c > 0 {
+				u.Replicas += c
+				u.CPU += c * p.CPU
+				u.MiB += c * p.MiB
+			}
 		}
 	}
 	for _, s := range services {
@@ -440,6 +469,8 @@ func (q *queue) projectUsage(projects []Project, services []Service, domains []D
 			u.Domains++
 		}
 	}
+	k := keepUsage(&q.database, owner)
+	u.Services, u.Replicas, u.CPU, u.MiB, u.DiskMiB = u.Services+k.Services, u.Replicas+k.Replicas, u.CPU+k.CPU, u.MiB+k.MiB, u.DiskMiB+k.DiskMiB
 	return u
 }
 
@@ -660,14 +691,19 @@ func (q *queue) createProject(r *http.Request, who role, owner string, a project
 		q.Unlock()
 		return nil, bad("Проект или сервис с таким именем уже существует")
 	}
-	if err := q.checkQuota(owner, append(slices.Clone(q.Projects), p), q.Domains); err != nil {
+	err := q.attachTo(&p, a, time.Now())
+	if err == nil {
+		err = q.checkQuota(owner, append(slices.Clone(q.Projects), p), q.Domains)
+	}
+	if err != nil {
 		q.Unlock()
 		return nil, err
 	}
+	p.Stack = a.Stack
 	public := q.Settings.PublicURL
 	db := q.database
 	db.Projects = append(slices.Clone(q.Projects), p)
-	err := q.save(db)
+	err = q.save(db)
 	q.Unlock()
 	if err != nil {
 		return nil, err
@@ -700,6 +736,30 @@ func (q *queue) createProject(r *http.Request, who role, owner string, a project
 		return nil, err
 	}
 	return map[string]string{"ID": p.ID, "Deployment": d.ID}, nil
+}
+
+// attachTo changes the disks and secrets of a project. Called with q locked.
+func (q *queue) attachTo(p *Project, a projectRequest, now time.Time) error {
+	if a.Disks != nil {
+		p.Disks = *a.Disks
+		for i := range p.Disks {
+			p.Disks[i].Path = strings.TrimSpace(p.Disks[i].Path)
+		}
+	}
+	if a.Secrets != nil {
+		p.Secrets = map[string]string{}
+		if len(*a.Secrets) > 100 {
+			return badAt("Secrets", "Секретов — до 100")
+		}
+		for name, ref := range *a.Secrets {
+			s := q.secretFor(ref, p.Owner)
+			if !envName.MatchString(name) || s == nil {
+				return badAt("Secrets", "Секрет для переменной "+clipName(name, 60)+" не найден или недоступен")
+			}
+			p.Secrets[name] = s.ID
+		}
+	}
+	return q.checkDisks(p)
 }
 
 func (q *queue) projectByName(name string) *Project {
@@ -987,6 +1047,7 @@ type artifactRef struct{ digest, os string }
 // publish promotes a ready production deployment and refreshes services.
 func (q *queue) publish(db *database, d *Deployment) {
 	if d.Target == "production" {
+		db.Projects = slices.Clone(db.Projects)
 		for i := range db.Projects {
 			p := &db.Projects[i]
 			if p.ID != d.Project {
@@ -999,7 +1060,17 @@ func (q *queue) publish(db *database, d *Deployment) {
 				}
 			}
 			if cur == nil || cur.Created <= d.Created {
-				db.Projects[i].Production = d.ID
+				now := time.Now()
+				if r := p.Rollout; r.On && cur != nil && cur.State == "ready" && !p.singleWriter() {
+					steps := r
+					steps.check()
+					p.startCanary(d.ID, steps.Steps[0], r.StepMinutes > 0, now, "")
+					if q.checkQuota(p.Owner, db.Projects, db.Domains) == nil {
+						continue
+					}
+					p.logRollout(rolloutEvent{At: now.Unix(), What: "finish", Deployment: d.ID, Percent: 100, Reason: "для второй версии не хватает лимита, опубликована сразу"})
+				}
+				p.switchTo(d.ID, now)
 			}
 		}
 	}
@@ -1026,7 +1097,7 @@ func (q *queue) syncServices(db *database, now time.Time) {
 		if o, ok := old[s.ID]; ok {
 			s.Created, s.Revision, s.Stopped = o.Created, o.Revision, o.Stopped
 			if o.Module != s.Module || o.Command != s.Command || o.Dir != s.Dir || o.Kind != s.Kind || o.SPA != s.SPA || o.Health != s.Health ||
-				fmt.Sprint(o.Env) != fmt.Sprint(s.Env) || o.Container != s.Container || o.Deployment != s.Deployment {
+				fmt.Sprint(o.Env) != fmt.Sprint(s.Env) || o.Container != s.Container || o.Deployment != s.Deployment || !slices.Equal(o.Disks, s.Disks) || o.SecretRev != s.SecretRev {
 				s.Revision++
 				s.Updated = now.Unix()
 			}
@@ -1037,12 +1108,26 @@ func (q *queue) syncServices(db *database, now time.Time) {
 		keep = append(keep, s)
 	}
 	for _, p := range db.Projects {
-		base := Service{Owner: p.Owner, Kind: p.Kind, Command: p.Start, Health: p.Health, Env: p.Env, Resources: p.Resources,
+		refs, device := q.diskRefs(db, p)
+		if len(refs) > 0 {
+			p.Device = device
+		}
+		secrets, secretRev := q.projectSecrets(db, p)
+		base := Service{Disks: refs, Secrets: secrets, SecretRev: secretRev, Owner: p.Owner, Kind: p.Kind, Command: p.Start, Health: p.Health, Env: p.Env, Resources: p.Resources,
 			SPA: p.SPA, Project: p.ID, File: "source.zip", DiskMiB: p.DiskMiB, Container: p.Container}
 		if d, ok := deps[p.Production]; ok && d.State == "ready" {
 			s := base
 			s.ID, s.Name, s.Deployment, s.Module, s.Dir = "p-"+p.ID, p.Name, d.ID, d.Artifact, d.Dir
 			s.Replicas, s.MaxReplicas, s.Sleep, s.OS, s.Scale = p.Replicas, p.MaxReplicas, p.Sleep, d.OS, p.Scale
+			if p.Kind != "app" {
+				s.OS = ""
+			}
+			add(s)
+		}
+		if d, ok := deps[canaryOf(p)]; ok && d.State == "ready" {
+			s := base
+			s.ID, s.Name, s.Deployment, s.Module, s.Dir, s.OS = "c-"+p.ID, d.Alias, d.ID, d.Artifact, d.Dir, d.OS
+			s.Replicas = canaryCopies(p)
 			if p.Kind != "app" {
 				s.OS = ""
 			}
@@ -1060,7 +1145,7 @@ func (q *queue) syncServices(db *database, now time.Time) {
 			s.ID, s.Name, s.Deployment, s.Module, s.Dir, s.OS = "d-"+d.ID, d.Alias, d.ID, d.Artifact, d.Dir, d.OS
 			s.Replicas, s.MaxReplicas, s.Sleep, s.Preview = 1, 1, true, true
 			s.Resources.CPU = 0
-			s.Volume, s.Device = "", "" // previews never touch production data
+			s.Volume, s.Device, s.Disks = "", "", nil // previews never touch production data
 			if len(p.PreviewEnv) > 0 {
 				s.Env = maps.Clone(p.Env)
 				if s.Env == nil {
@@ -1155,8 +1240,28 @@ func (q *queue) changeProject(r *http.Request, who role, owner string, a project
 			np.Token = q.seal.seal(a.Token)
 		}
 		np.Updated = now.Unix()
+		if err := q.checkDisks(&np); err != nil {
+			return nil, err
+		}
 		db.Projects[i] = np
 		if err := q.checkQuota(owner, db.Projects, q.Domains); err != nil {
+			return nil, err
+		}
+		q.syncServices(&db, now)
+	case "attach": // disks and secrets
+		db.Projects = slices.Clone(q.Projects)
+		i := slices.IndexFunc(db.Projects, func(x Project) bool { return x.ID == proj.ID })
+		np := db.Projects[i]
+		if err := q.attachTo(&np, a, now); err != nil {
+			return nil, err
+		}
+		np.Updated = now.Unix()
+		db.Projects[i] = np
+		q.syncServices(&db, now)
+	case "rollout", "canary-start", "canary-set", "canary-finish", "canary-abort":
+		db.Projects = slices.Clone(q.Projects)
+		i := slices.IndexFunc(db.Projects, func(x Project) bool { return x.ID == proj.ID })
+		if err := q.rolloutAction(&db, i, a, actorOf(r), now); err != nil {
 			return nil, err
 		}
 		q.syncServices(&db, now)
@@ -1191,7 +1296,9 @@ func (q *queue) changeProject(r *http.Request, who role, owner string, a project
 			if d == nil || d.Project != proj.ID {
 				return nil, bad("Развёртывание не найдено")
 			}
-			if d.ID != proj.Production {
+			if d.ID == canaryOf(proj) {
+				id = "c-" + proj.ID
+			} else if d.ID != proj.Production {
 				id = "d-" + d.ID
 			}
 		}
@@ -1222,7 +1329,8 @@ func (q *queue) changeProject(r *http.Request, who role, owner string, a project
 		db.Projects = slices.Clone(q.Projects)
 		for i := range db.Projects {
 			if db.Projects[i].ID == proj.ID {
-				db.Projects[i].Production = d.ID
+				db.Projects[i].switchTo(d.ID, now)
+				db.Projects[i].logRollout(rolloutEvent{At: now.Unix(), What: "finish", Deployment: d.ID, Percent: 100, By: actorOf(r)})
 			}
 		}
 		q.syncServices(&db, now)
@@ -1615,6 +1723,9 @@ func (q *queue) label(label string) (string, bool) {
 	}
 	for _, d := range q.Deployments {
 		if d.Alias == label {
+			if p := q.project(d.Project); p != nil && canaryOf(*p) == d.ID {
+				return "c-" + p.ID, true
+			}
 			if p := q.project(d.Project); p != nil && p.Production == d.ID {
 				return "p-" + p.ID, true
 			}
@@ -1761,12 +1872,12 @@ func (q *queue) pruneDeployments() {
 			continue
 		}
 		sort.Slice(list, func(i, j int) bool { return list[i].Created > list[j].Created })
-		prod := ""
+		var keep []string
 		if p := q.project(pid); p != nil {
-			prod = p.Production
+			keep = []string{p.Production, p.Previous, canaryOf(*p)}
 		}
 		for _, d := range list[keepDeploys:] {
-			if d.ID != prod && d.State != "building" && d.State != "queued" {
+			if !slices.Contains(keep, d.ID) && d.State != "building" && d.State != "queued" {
 				drop = append(drop, d)
 			}
 		}
@@ -1896,7 +2007,8 @@ type projectView struct {
 	Service     *serviceView `json:",omitempty"`
 	Deployments []deploymentView
 	Domains     []domainView
-	CronRuns    []cronRun `json:",omitempty"`
+	CronRuns    []cronRun        `json:",omitempty"`
+	Versions    []versionTraffic `json:",omitempty"`
 }
 
 func (q *queue) labelURL(label string) string {
@@ -1904,6 +2016,13 @@ func (q *queue) labelURL(label string) string {
 		return "https://" + label + "." + q.domain + "/"
 	}
 	return "/s/" + label + "/"
+}
+
+func canaryOf(p Project) string {
+	if p.Canary == nil {
+		return ""
+	}
+	return p.Canary.Deployment
 }
 
 func (q *queue) projectView(p Project) projectView {
@@ -1922,6 +2041,7 @@ func (q *queue) projectView(p Project) projectView {
 	if t := q.tenant(p.Owner); t != nil {
 		v.OwnerName = t.Name
 	}
+	v.Versions = q.versionViews(p, time.Now())
 	if s := q.service("p-" + p.ID); s != nil {
 		sv := q.serviceView(*s)
 		v.Service = &sv

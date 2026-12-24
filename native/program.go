@@ -221,13 +221,18 @@ func extractFiles(files []*zip.File, dir string, strip bool) error {
 }
 
 // runProgram starts uploaded code with stdin and the task budget in the env.
-func runProgram(ctx context.Context, m *cachedModule, j Job, stdin io.Reader, out io.Writer, outDir, files string) error {
-	dir, err := unpack(m, j.File)
+func runProgram(ctx context.Context, run *runner, m *cachedModule, j Job, stdin io.Reader, out, errs io.Writer, node Node, outDir, files string) error {
+	began := time.Now()
+	dir, err := run.prepareProject(ctx, m)
 	if err != nil {
 		return err
 	}
-	packages, err := preparePackages(ctx, j.Packages, dir, out)
+	py := pythonFor(j)
+	packages, err := preparePackages(ctx, j.Packages, dir, py, errs)
 	if err != nil {
+		return environmentError{err}
+	}
+	if err := run.restore(ctx); err != nil {
 		return err
 	}
 	args, err := splitCommand(j.Command)
@@ -237,8 +242,11 @@ func runProgram(ctx context.Context, m *cachedModule, j Job, stdin io.Reader, ou
 	if len(args) == 0 {
 		args = defaultCommand(j.File)
 	}
-	if args[0] == "python" || args[0] == "python3" {
-		args[0] = python() // the name differs between systems
+	switch args[0] {
+	case "python", "python3", "py", python():
+		args[0] = py // the name differs between systems
+	case "blender":
+		args[0] = toolPath(j, args[0])
 	}
 	if stdin, err = fillInput(args, stdin); err != nil {
 		return err
@@ -267,19 +275,38 @@ func runProgram(ctx context.Context, m *cachedModule, j Job, stdin io.Reader, ou
 	}
 	cmd.Stdin = stdin
 	cmd.Stdout = out
-	cmd.Stderr = out
+	cmd.Stderr = errs
 	cmd.WaitDelay = 2 * time.Second
-	visible := "-1"
-	if j.GPU {
-		visible = "0"
-	}
-	cmd.Env = append(baseEnv(j), "CUDA_VISIBLE_DEVICES="+visible, "CLUSTER_TMP="+tmp, "TMP="+tmp, "TEMP="+tmp, "TMPDIR="+tmp,
+	cmd.Env = append(baseEnv(j), "CLUSTER_TMP="+tmp, "TMP="+tmp, "TEMP="+tmp, "TMPDIR="+tmp,
 		"CLUSTER_PART="+fmt.Sprint(j.Index), "CLUSTER_TASK="+j.ID, "HOME="+tmp, "CLUSTER_OUTPUT="+outDir)
-	cmd.Env = append(append(cmd.Env, gpuEnv(j)...), fileEnv(j, files)...)
+	cmd.Env = append(append(append(cmd.Env, cardEnv(j, node)...), gpuEnv(j)...), fileEnv(j, files)...)
 	if packages != "" {
 		cmd.Env = append(cmd.Env, "PYTHONPATH="+packages, "PATH="+filepath.Join(packages, "bin")+string(os.PathListSeparator)+os.Getenv("PATH"))
 	}
-	return runLow(cmd)
+	if t, ok := toolbox.choose(j, "blender"); ok && filepath.IsAbs(t.command[0]) {
+		// A program may start it by name.
+		for i, e := range cmd.Env {
+			if strings.HasPrefix(e, "PATH=") {
+				cmd.Env[i] = e + string(os.PathListSeparator) + filepath.Dir(t.command[0])
+			}
+		}
+	}
+	for k, v := range j.SecretEnv {
+		cmd.Env = append(cmd.Env, k+"="+v)
+	}
+	cmd.Env = append(cmd.Env, run.env(run.dir)...)
+	drop, err := run.openMounts(ctx, cmd)
+	if err != nil {
+		return err
+	}
+	run.mu.Lock()
+	run.use.PrepareMS = time.Since(began).Milliseconds()
+	run.mu.Unlock()
+	err = run.runMeasured(cmd, tmp, outDir)
+	if e := drop(err == nil); err == nil {
+		err = e
+	}
+	return err
 }
 
 // inputMark in a command stands for the run's input, so programs that take

@@ -1,0 +1,14 @@
+# cluster run examples/task.yaml -p epochs=5 -wait
+# Папка project упаковывается без .git, venv и файлов с секретами.
+orbita: 1
+name: Пример проекта
+description: Считает по шагам, показывает прогресс и сохраняет контрольные точки.
+params:
+  - {name: epochs, title: Число шагов, type: number, default: 5, min: 1, max: 1000, integer: true}
+task:
+  program:
+    file: project
+    command: python main.py
+  resources: {cpu: 1, memory_mib: 512, timeout: 600}
+  control: {retries: 2, checkpoints: true}
+  result: {folder: Примеры}

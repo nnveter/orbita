@@ -242,6 +242,10 @@ func (q *queue) balanceJobs() (from string, digests []string) {
 		}) {
 			continue
 		}
+		// Nor may the copies end up in fewer places.
+		if after := append(slices.DeleteFunc(slices.Clone(b.Holders), func(h string) bool { return h == full.name }), empty.name); q.liveSites(after) < min(q.liveSites(b.Holders), max(1, q.wantedSites(need.replicas))) {
+			continue
+		}
 		digests = append(digests, d)
 	}
 	return full.name, digests

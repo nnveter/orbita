@@ -74,6 +74,7 @@ type hoster struct {
 	listen            int
 	mu                sync.Mutex
 	reps              map[string]*hosted
+	disks             diskUse
 	wake              chan struct{}
 	own               []string                      // gateways from ORBITA_GATEWAYS
 	extra             map[string]context.CancelFunc // gateways Main told about
@@ -278,6 +279,9 @@ func (h *hoster) check(r *hosted) string {
 		return state
 	}
 	c := http.Client{Timeout: 5 * time.Second, Transport: probeTransport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	if r.spec.Worker || r.spec.HealthCmd != "" {
+		return h.checkBox(r)
+	}
 	if path == "" {
 		path = "/"
 	}
@@ -375,6 +379,11 @@ func (h *hoster) fail(r *hosted, gen int, err error) {
 			fmt.Fprintf(r.live, "[%s] Копия завершилась: %v\n", time.Now().Format("15:04:05"), err)
 		}
 	}
+	if r.started.IsZero() { // stopped for work on its disk
+		r.state, r.next = "restarting", time.Now()
+		h.poke()
+		return
+	}
 	if time.Since(r.started) < 30*time.Second {
 		r.quick++
 	} else {
@@ -402,8 +411,14 @@ func (h *hoster) launch(r *hosted) {
 		h.fail(r, gen, err)
 		return
 	}
+	release, err := h.takeDisks(r, gen, spec)
+	if err != nil {
+		h.fail(r, gen, err)
+		return
+	}
 	port, err := freePort()
 	if err != nil {
+		release()
 		h.fail(r, gen, err)
 		return
 	}
@@ -422,6 +437,7 @@ func (h *hoster) launch(r *hosted) {
 		stop, done, err = h.startApp(spec, dir, port, out)
 	}
 	if err != nil {
+		release()
 		h.fail(r, gen, err)
 		return
 	}
@@ -429,13 +445,19 @@ func (h *hoster) launch(r *hosted) {
 	if r.halted || r.gen != gen {
 		h.mu.Unlock()
 		stop()
+		<-done
+		release()
 		return
 	}
 	r.dir, r.port, r.stop, r.alive, r.err = dir, port, stop, true, ""
 	active.Store(codeRoot(dir), true)
 	h.mu.Unlock()
 	h.poke()
-	go func() { h.fail(r, gen, <-done) }()
+	go func() {
+		err := <-done
+		release() // the next copy may write now
+		h.fail(r, gen, err)
+	}()
 }
 
 // prepare downloads and unpacks the service code once per digest and returns
@@ -631,6 +653,7 @@ func (h *hoster) startApp(s replicaSpec, dir string, port int, out io.Writer) (f
 			}
 		}
 	}
+	env = append(env, diskEnv(s, func(d diskRef) string { return diskDir(d.ID) })...)
 	for k, v := range s.Env {
 		env = append(env, k+"="+v)
 	}

@@ -33,6 +33,10 @@ type agentConfig struct {
 	Gateways []string `json:",omitempty"`
 	// Gateway makes this device one of them.
 	Gateway *gatewayOrder `json:",omitempty"`
+	// Syncs are the folders this device keeps in step with the storage.
+	Syncs []SyncRule `json:",omitempty"`
+	// Keep are the disks and databases of this device.
+	Keep []keepOrder `json:",omitempty"`
 }
 
 /* Main */

@@ -52,6 +52,11 @@ func validPackages(list []string) bool {
 func (q *queue) attachments(ids []string, owner string) ([]Attachment, error) {
 	var out []Attachment
 	names := map[string]bool{}
+	for _, id := range slices.Clone(ids) {
+		if list, ok := strings.CutPrefix(id, "files:"); ok {
+			ids = append(slices.DeleteFunc(slices.Clone(ids), func(x string) bool { return x == id }), strings.Split(list, ",")...)
+		}
+	}
 	for _, id := range ids {
 		files, err := q.datasetFiles(id, owner)
 		if err != nil {
@@ -117,7 +122,7 @@ func (q *queue) serveAttached(w http.ResponseWriter, r *http.Request, key string
 	q.Lock()
 	j, ok := q.find(r.URL.Query().Get("job"))
 	ok = ok && q.leases[j.ID].Owner == session && q.nodes[session].Key == key &&
-		slices.ContainsFunc(q.allAttached(j), func(a Attachment) bool { return a.File == id })
+		(slices.ContainsFunc(q.allAttached(j), func(a Attachment) bool { return a.File == id }) || j.Checkpoint != nil && j.Checkpoint.File == id)
 	f := q.storedFile(id)
 	var file StoredFile
 	if f != nil {
@@ -269,13 +274,12 @@ func copyFile(src, dest string) error {
 // preparePackages installs Python packages once per set and returns the
 // folder for PYTHONPATH. "requirements.txt" stands for that file of the
 // project.
-func preparePackages(ctx context.Context, list []string, project string, out io.Writer) (string, error) {
+func preparePackages(ctx context.Context, list []string, project, py string, out io.Writer) (string, error) {
 	if len(list) == 0 {
 		return "", nil
 	}
 	list = slices.Clone(list)
 	sort.Strings(list)
-	py := python()
 	h := sha256.New()
 	fmt.Fprintln(h, output(5*time.Second, py, "-c", "import sys,platform;print(sys.version_info[:2],platform.machine())"))
 	args := []string{"-m", "pip", "install", "--quiet", "--disable-pip-version-check", "--no-input"}

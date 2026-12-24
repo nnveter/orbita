@@ -14,15 +14,10 @@ import (
 	"maps"
 	"os"
 	"slices"
-	"sync"
 )
 
 // sealMeta tells, next to a chunk in Main's buffer, which code it holds.
 type sealMeta struct{ Of, IV string }
-
-// pendingSeal holds code sealed into Main's buffer but not yet registered
-// by the repair pass: plain digest -> sealMeta with the chunk name in Of.
-var pendingSeal sync.Map
 
 func sealSidecar(path string) string { return path + ".seal" }
 
@@ -44,7 +39,7 @@ func (q *queue) sealedChunk(d string) (name string, key, iv []byte) {
 			return c, chunkKey(q.storageKey(), iv), iv
 		}
 	}
-	if v, ok := pendingSeal.Load(d); ok {
+	if v, ok := q.pendingSeal.Load(d); ok {
 		m := v.(sealMeta)
 		iv, _ = hex.DecodeString(m.IV)
 		name = m.Of
@@ -71,8 +66,8 @@ func (q *queue) adoptSealed(db *database, name string, b *Blob) {
 	}
 	sealed[m.Of] = name
 	db.Sealed = sealed
-	if v, ok := pendingSeal.Load(m.Of); ok && v.(sealMeta).Of == name {
-		pendingSeal.Delete(m.Of)
+	if v, ok := q.pendingSeal.Load(m.Of); ok && v.(sealMeta).Of == name {
+		q.pendingSeal.Delete(m.Of)
 	}
 }
 

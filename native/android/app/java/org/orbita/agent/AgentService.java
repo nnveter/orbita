@@ -7,10 +7,13 @@ import android.app.PendingIntent;
 import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.net.ConnectivityManager;
 import android.net.LinkProperties;
 import android.net.Network;
+import android.net.NetworkCapabilities;
 import android.net.wifi.WifiManager;
+import android.os.BatteryManager;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
@@ -46,6 +49,7 @@ public final class AgentService extends Service {
     private Process process;
     private boolean stopping, again;
     private PowerManager.WakeLock awake;
+    private Handler senses;
     private WifiManager.WifiLock wifi;
     private ConnectivityManager.NetworkCallback network;
 
@@ -94,9 +98,45 @@ public final class AgentService extends Service {
             @Override
             public void onLinkPropertiesChanged(Network n, LinkProperties p) {
                 writeResolvers(p);
+                if (senses != null) senses.post(AgentService.this::writeSenses);
+            }
+
+            @Override
+            public void onLost(Network n) {
+                if (senses != null) senses.post(AgentService.this::writeSenses);
             }
         };
         getSystemService(ConnectivityManager.class).registerDefaultNetworkCallback(network);
+        senses = new Handler(Looper.getMainLooper());
+        senses.post(this::writeSenses);
+    }
+
+    /**
+     * The agent may not ask the system about the battery and the network, so
+     * the rules of the owner ("only while charging", "only over Wi-Fi") read
+     * this file.
+     */
+    private void writeSenses() {
+        Intent battery = registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+        ConnectivityManager cm = getSystemService(ConnectivityManager.class);
+        NetworkCapabilities net = cm.getNetworkCapabilities(cm.getActiveNetwork());
+        StringBuilder s = new StringBuilder("{\"At\":").append(System.currentTimeMillis() / 1000);
+        if (battery != null) {
+            s.append(",\"Charging\":").append(battery.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0);
+            s.append(",\"Temp\":").append(battery.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0) / 10.0);
+        }
+        s.append(",\"WiFi\":").append(net != null && (net.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) || net.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET))).append('}');
+        File home = new File(getFilesDir(), "home");
+        home.mkdirs();
+        File next = new File(home, "device.json.new");
+        try (OutputStream out = new FileOutputStream(next)) {
+            out.write(s.toString().getBytes(StandardCharsets.UTF_8));
+            next.renameTo(new File(home, "device.json"));
+        } catch (IOException e) {
+            // The agent treats an old file as unknown.
+        }
+        senses.removeCallbacksAndMessages(null);
+        if (!stopping) senses.postDelayed(this::writeSenses, 15000);
     }
 
     @Override
@@ -127,6 +167,7 @@ public final class AgentService extends Service {
             lock.notifyAll();
         }
         getSystemService(ConnectivityManager.class).unregisterNetworkCallback(network);
+        senses.removeCallbacksAndMessages(null);
         wifi.release();
         awake.release();
         set(State.OFF);

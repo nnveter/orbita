@@ -1,6 +1,14 @@
 """Offline tests for the SDK. Run: python -m unittest discover -s sdk"""
+import base64
+import contextlib
+import io
 import json
+import os
+import pathlib
+import tempfile
 import unittest
+import zipfile
+from unittest import mock
 
 import orbita
 
@@ -91,6 +99,150 @@ class MapTest(unittest.TestCase):
     def test_validates_arguments(self):
         with self.assertRaises(ValueError):
             FakeCluster().map('stats', ['1'], retries=11)
+
+
+def tree(folder, **files):
+    for name, text in files.items():
+        p = pathlib.Path(folder) / name
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(text, encoding='utf-8')
+
+
+class PackTest(unittest.TestCase):
+    """The same project as in native/cli_test.go."""
+
+    def test_leaves_secrets_and_rubbish(self):
+        with tempfile.TemporaryDirectory() as d:
+            tree(d, **{
+                'main.py': 'print(1)', 'src/lib.py': 'x=1', 'src/data/big.bin': 'no', 'src/keep.log': 'yes', 'logs/a.log': 'no',
+                '.gitignore': '*.log\n/src/data/\n!keep.log\n', 'src/.gitignore': 'tmp*\n', 'src/tmp1': 'no', '.env': 'KEY=1', '.env.example': 'KEY=',
+                'deploy/prod.env': 'S=1', 'certs/site.pem': 'no', 'allowed.key': 'public', '.orbitaignore': '!allowed.key\ndocs/**/draft?.md\n',
+                'docs/a/draft1.md': 'no', 'docs/draft2.md': 'no', 'docs/ok.md': 'yes', '.git/config': 'no', 'venv/bin/python': 'no',
+                'node_modules/x/index.js': 'no', 'src/__pycache__/lib.pyc': 'no', 'данные/файл.txt': 'yes'})
+            data, secrets = orbita.pack_project(d)
+            self.assertEqual(zipfile.ZipFile(io.BytesIO(data)).namelist(),
+                             ['.env.example', 'allowed.key', 'docs/ok.md', 'main.py', 'src/keep.log', 'src/lib.py', 'данные/файл.txt'])
+            self.assertEqual(sorted(secrets), ['.env', 'certs/site.pem', 'deploy/prod.env'])
+            self.assertEqual(orbita.pack_project(d)[0], data)
+
+
+class FakeWork(orbita.Cluster):
+    def __init__(self, doc, plan=None):
+        super().__init__(server='http://127.0.0.1:1', token='t' * 40)
+        self.doc, self.plan, self.calls = doc, plan or {'State': 'ready'}, []
+
+    def _send(self, path, body, retry):
+        self.calls.append(body)
+        out = {'parse': {'Doc': self.doc}, 'module': {'Module': 'abc', 'File': body.get('File')}, 'export': {'Text': 'orbita: 1'},
+               'launch': self.plan if body.get('Check') else {'ID': 'J1'}}[body['Action']]
+        return json.dumps(out).encode()
+
+
+class RunTest(unittest.TestCase):
+    DOC = {'orbita': 1, 'name': 'x', 'task': {'program': {'file': 'app', 'command': 'python main.py'}}}
+
+    def test_sends_the_project_folder(self):
+        with tempfile.TemporaryDirectory() as d, contextlib.redirect_stdout(io.StringIO()) as said:
+            tree(d, **{'app/main.py': 'print(1)', 'app/.env': 'KEY=1', 'task.yaml': 'text'})
+            c = FakeWork(self.DOC)
+            self.assertEqual(c.run(pathlib.Path(d) / 'task.yaml', {'n': 5}), 'J1')
+            self.assertEqual([b['Action'] for b in c.calls], ['parse', 'launch', 'module', 'launch'])
+            names = zipfile.ZipFile(io.BytesIO(base64.b64decode(c.calls[2]['Binary']))).namelist()
+            self.assertEqual(names, ['main.py'])
+            last = c.calls[3]
+            self.assertEqual(last['Spec']['task']['program'], {'file': 'project.zip', 'module': 'abc', 'command': 'python main.py'})
+            self.assertEqual((last['Params'], 'Text' in last, last['Check']), ({'n': 5}, False, False))
+            self.assertIn('.env', said.getvalue())
+
+    def test_check_sends_nothing(self):
+        with tempfile.TemporaryDirectory() as d:
+            tree(d, **{'app/main.py': 'print(1)', 'task.yaml': 'text'})
+            c = FakeWork(self.DOC)
+            self.assertEqual(c.check(pathlib.Path(d) / 'task.yaml')['State'], 'ready')
+            self.assertNotIn('module', [b['Action'] for b in c.calls])
+
+    def test_mistakes_stop_the_launch(self):
+        with tempfile.TemporaryDirectory() as d:
+            tree(d, **{'app/main.py': 'print(1)', 'task.yaml': 'text'})
+            c = FakeWork(self.DOC, {'State': 'invalid', 'Text': 'x', 'Errors': [{'Line': 5, 'Field': 'task', 'Text': 'wrong'}]})
+            with self.assertRaisesRegex(orbita.SpecError, 'line 5, task: wrong'):
+                c.run(pathlib.Path(d) / 'task.yaml')
+
+    def test_templates_and_export(self):
+        c = FakeWork({})
+        self.assertEqual(c.run('template:orbita-images', {'folder': 'Фото'}, trial=1), 'J1')
+        self.assertEqual((c.calls[0]['Template'], c.calls[0]['Trial']), ('orbita-images', {'Index': 1}))
+        self.assertEqual(c.export('J1'), 'orbita: 1')
+
+
+class SeriesTest(unittest.TestCase):
+    def cluster(self, answer, details):
+        c = FakeWork({})
+        c._send = lambda path, body, retry: json.dumps(answer).encode()
+        c.detail = lambda job: details[job].pop(0) if len(details[job]) > 1 else details[job][0]
+        return c
+
+    def test_waits_for_every_task(self):
+        busy = {'State': 'running'}
+        details = {'A': [busy, busy, {'ID': 'A', 'State': 'failed', 'Error': 'code 7'}], 'B': [{'ID': 'B', 'State': 'done', 'Output': 'b'}]}
+        c = self.cluster({'ID': 'B', 'SeriesJobs': ['A', 'B']}, details)
+        with mock.patch('time.sleep'), self.assertRaises(orbita.SeriesError) as caught:
+            c.run({'orbita': 1}, wait=True)
+        self.assertEqual([r['State'] for r in caught.exception.runs], ['failed', 'done'])
+        self.assertIn('#1 A: code 7', str(caught.exception))
+        details['A'] = [{'ID': 'A', 'State': 'done', 'Output': 'a'}]
+        self.assertEqual(c.run({'orbita': 1}, wait=True)['Outputs'], ['a', 'b'])
+        self.assertEqual(c.run({'orbita': 1}), ['A', 'B'])
+
+    def test_one_deadline_for_all(self):
+        c = self.cluster({}, {'A': [{'State': 'running'}], 'B': [{'State': 'running'}]})
+        with self.assertRaises(TimeoutError):
+            c.wait(['A', 'B'], timeout=0)
+
+    def test_only_a_schedule(self):
+        for answer in ({'Schedule': {'ID': 'S'}}, {'ID': 'J', 'State': 'template', 'Schedule': {'ID': 'S'}}):
+            c = self.cluster(answer, {})
+            self.assertEqual([c.run({'orbita': 1}), c.run({'orbita': 1}, wait=True)], ['S', 'S'])
+        # A schedule that also starts now is a task as before.
+        c = self.cluster({'ID': 'J', 'State': 'pending', 'Schedule': {'ID': 'S'}}, {'J': [{'State': 'done'}]})
+        self.assertEqual((c.run({'orbita': 1}), c.run({'orbita': 1}, wait=True)), ('J', {'State': 'done'}))
+
+
+class ReportTest(unittest.TestCase):
+    def test_progress_lines(self):
+        with tempfile.TemporaryDirectory() as d:
+            tree(d, **{'a.txt': 'result'})
+            out = pathlib.Path(d) / 'out'
+            out.mkdir()
+            with mock.patch.dict(os.environ, {'CLUSTER_PROGRESS': d + '/progress', 'CLUSTER_OUTPUT': str(out)}):
+                p = orbita.Progress()
+                p(1.5, step='эпоха 1', loss=0.5, bad=float('nan'))
+                p.result(d + '/a.txt', 'sub/b.txt')
+                with self.assertRaises(ValueError):
+                    p.result(d + '/a.txt', '../b.txt')
+            lines = [json.loads(x) for x in (pathlib.Path(d) / 'progress').read_text(encoding='utf-8').splitlines()]
+            self.assertEqual(lines, [{'progress': 1.0, 'step': 'эпоха 1', 'metrics': {'loss': 0.5}}, {'file': 'sub/b.txt'}])
+            self.assertEqual((out / 'sub/b.txt').read_text(), 'result')
+
+    def test_silent_without_the_cluster(self):
+        with mock.patch.dict(os.environ, clear=True):
+            orbita.Progress()(0.5, step='x')
+            cp = orbita.Checkpoint()
+            self.assertEqual((cp.enabled, cp.restored), (False, None))
+
+    def test_checkpoints(self):
+        with tempfile.TemporaryDirectory() as d:
+            tree(d, **{'restore/state.txt': '7'})
+            with mock.patch.dict(os.environ, {'CLUSTER_PROGRESS': d + '/progress', 'CLUSTER_CHECKPOINTS': d + '/cps', 'CLUSTER_RESTORE': d + '/restore'}):
+                cp = orbita.Checkpoint()
+                self.assertEqual((cp.restored / 'state.txt').read_text(), '7')
+                with cp.save('one') as folder:
+                    (folder / 'state.txt').write_text('8')
+                with self.assertRaises(KeyError):
+                    with cp.save('two'):
+                        raise KeyError
+            self.assertEqual([p.name for p in pathlib.Path(d, 'cps').iterdir()], ['one'])
+            self.assertEqual(json.loads(pathlib.Path(d, 'progress').read_text()), {'checkpoint': 'one'})
 
 
 if __name__ == '__main__':

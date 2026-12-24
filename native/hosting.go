@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"math"
 	"net"
 	"net/http"
@@ -104,6 +105,11 @@ type Service struct {
 	// DiskMiB is disk space each copy needs (data, uploads, caches).
 	DiskMiB int `json:",omitempty"`
 	Container
+	// Disks survive versions, Secrets are IDs by variable; SecretRev restarts
+	// the copies when a value changes.
+	Disks     []diskRef         `json:",omitempty"`
+	Secrets   map[string]string `json:",omitempty"`
+	SecretRev string            `json:",omitempty"`
 	// Scale decides how many copies between Replicas and MaxReplicas run.
 	Scale Scale
 }
@@ -296,6 +302,7 @@ type replicaSpec struct {
 	// Strip removes a single top-level folder when unpacking (git archives).
 	Strip bool `json:",omitempty"`
 	Container
+	Disks []diskRef `json:",omitempty"`
 }
 
 type replicaReport struct {
@@ -365,6 +372,14 @@ func (q *queue) reserved(session string) Resources {
 			}
 		}
 	}
+	if name := q.nodes[session].Name; name != "" {
+		for _, d := range q.DBs {
+			if d.Device == name && !d.Stopped {
+				r.CPU += d.CPU
+				r.MiB += d.MiB
+			}
+		}
+	}
 	return r
 }
 
@@ -373,6 +388,16 @@ func (q *queue) reservedDisk(session string) int {
 	n := 0
 	if name := q.nodes[session].Name; name != "" {
 		n += q.catalog.stored[name]
+		for _, d := range q.Disks {
+			if d.Device == name {
+				n += d.MiB
+			}
+		}
+		for _, d := range q.DBs {
+			if d.Device == name {
+				n += d.DiskMiB
+			}
+		}
 	}
 	for _, i := range q.leased(session) {
 		n += q.Jobs[i].DiskMiB
@@ -430,7 +455,14 @@ func (q *queue) dropHost(session string) {
 func (q *queue) hostAllowed(s *Service, p presence) bool {
 	return p.Hosting && !q.Paused[p.Name] && (s.Owner == "" || q.Shared[p.Name]) && (s.OS == "" || s.OS == p.OS) &&
 		(s.Builder == "" || slices.Contains(p.Builders, s.Builder)) && (s.Device == "" || s.Device == p.Name) &&
-		(!q.RequireDiskCrypt || p.DiskCrypt == "on")
+		(!q.RequireDiskCrypt || p.DiskCrypt == "on") && (p.Level >= 13 || len(s.Disks) == 0 && len(s.Secrets) == 0 && !s.Worker && s.HealthCmd == "" && s.Cmd == "") &&
+		(len(s.Secrets) == 0 || q.Agents[p.Name].Trusted) && !q.disksBusy(s) && !q.hostRests(p)
+}
+
+// hostRests: the owner's rules cover project copies too.
+func (q *queue) hostRests(p presence) bool {
+	r := q.Agents[p.Name].Rules
+	return r != nil && r.Hosting && q.taskRest(p.Node, time.Now()).Code != ""
 }
 
 // bestHost picks a device for one more replica of s. It balances latency to
@@ -511,7 +543,7 @@ func (q *queue) placeServices(now time.Time) {
 		s := q.service(r.Service)
 		p, online := q.nodes[r.Session]
 		stuck := r.State == "assigned" && now.Sub(r.Since) > replicaStartTimeout
-		if s == nil || !online || !p.Hosting || s.Owner != "" && !q.Shared[p.Name] || r.State == "failed" || stuck {
+		if s == nil || !online || !p.Hosting || s.Device != "" && s.Device != p.Name || q.disksBusy(s) && q.keepStates[s.Disks[0].ID].Working == "" || q.hostRests(p) && q.Agents[p.Name].Rules.Stop || s.Owner != "" && !q.Shared[p.Name] || r.State == "failed" || stuck {
 			if online && s != nil && (r.State == "failed" || stuck) {
 				q.avoid[s.ID+"/"+p.Name] = now.Add(avoidFor)
 				log.Printf("service %s: moving replica away from %s (%s)", s.Name, p.Name, r.State)
@@ -554,6 +586,11 @@ func (q *queue) placeServices(now time.Time) {
 		for _, r := range slices.Clone(list) {
 			sv := q.service(r.Service)
 			if r.Revision == sv.Revision {
+				continue
+			}
+			if sv.Volume != "" || len(sv.Disks) > 0 {
+				r.Revision = sv.Revision // the old copy must stop writing first
+				changed = true
 				continue
 			}
 			others := slices.DeleteFunc(slices.Clone(live[sv.ID]), func(x *replica) bool { return x.ID == r.ID })
@@ -754,6 +791,9 @@ func (q *queue) sync(m hostSync, observed string, now time.Time) []replicaSpec {
 			q.notify()
 		}
 		if r.Restarts != rep.Restarts || rep.State == "restarting" || rep.State == "failed" {
+			if r.Restarts != rep.Restarts || rep.State == "failed" && r.State != "failed" {
+				q.countFail(r.Service, now)
+			}
 			r.Served = false
 		}
 		if rep.State == "running" {
@@ -770,8 +810,20 @@ func (q *queue) sync(m hostSync, observed string, now time.Time) []replicaSpec {
 			continue
 		}
 		s := q.service(r.Service)
+		env := s.Env
+		if len(s.Secrets) > 0 {
+			env = maps.Clone(s.Env)
+			if env == nil {
+				env = map[string]string{}
+			}
+			for name, id := range s.Secrets {
+				if x := q.secretByID(id); x != nil {
+					env[name] = q.seal.open(x.Value)
+				}
+			}
+		}
 		out = append(out, replicaSpec{ID: r.ID, Service: s.ID, Name: s.Name, Kind: s.Kind, Module: s.Module, File: s.File,
-			Command: s.Command, Health: s.Health, Prefix: q.prefix(s), Env: s.Env, Resources: s.Resources, Revision: r.Revision,
+			Command: s.Command, Health: s.Health, Prefix: q.prefix(s), Disks: s.Disks, Env: env, Resources: s.Resources, Revision: r.Revision,
 			Dir: s.Dir, SPA: s.SPA, Strip: s.Project != "", Container: s.Container})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
@@ -988,6 +1040,7 @@ func (q *queue) proxy(w http.ResponseWriter, r *http.Request, id, prefix string)
 	rc.SetWriteDeadline(time.Time{})
 	now := time.Now()
 	q.Lock()
+	id = q.pickVersion(w, r, id, prefix)
 	s := q.service(id)
 	var routes []route
 	stopped, waking := false, false
@@ -1587,11 +1640,12 @@ type hostingView struct {
 	Settings *Settings `json:",omitempty"`
 	Services []serviceView
 	Hosts    []hostView
-	Tenants  []tenantView `json:",omitempty"`
-	Invites  []inviteView `json:",omitempty"`
-	Quota    *Quota       `json:",omitempty"`
-	Usage    *Quota       `json:",omitempty"`
-	Name     string       `json:",omitempty"`
+	Tenants  []tenantView   `json:",omitempty"`
+	Invites  []inviteView   `json:",omitempty"`
+	Kept     map[string]any `json:",omitempty"`
+	Quota    *Quota         `json:",omitempty"`
+	Usage    *Quota         `json:",omitempty"`
+	Name     string         `json:",omitempty"`
 }
 
 func (q *queue) serviceURL(s Service) string {
@@ -1698,6 +1752,11 @@ func (q *queue) hostingView(t *Tenant) hostingView {
 		}
 	}
 	sort.Slice(v.Services, func(i, j int) bool { return v.Services[i].Name < v.Services[j].Name })
+	if t != nil {
+		v.Kept = q.keptViews(&t.ID)
+	} else {
+		v.Kept = q.keptViews(nil)
+	}
 	if t != nil {
 		u := q.projectUsage(q.Projects, q.Services, q.Domains, t.ID)
 		u.BuildMinutes = q.buildMinutes(t.ID, time.Now())
@@ -1822,6 +1881,11 @@ func (q *queue) hostingAPI(w http.ResponseWriter, r *http.Request, admin, worker
 		q.projectAPI(w, r, who)
 		return
 	}
+	if path == "keep" || path == "compose" {
+		q.Unlock()
+		q.keepAPI(w, r, who, path)
+		return
+	}
 	var logOf struct{ Replica string }
 	var service serviceRequest
 	var change hostingAdmin
@@ -1938,6 +2002,12 @@ func (q *queue) hostingAgent(w http.ResponseWriter, r *http.Request, path, worke
 		q.receiveImported(w, r, h)
 	case "storage-attached":
 		q.serveAttached(w, r, h)
+	case "keep-get", "keep-put", "keep-report":
+		q.keepAgent(w, r, path, name, h)
+	case "sync-list", "sync-get", "sync-sum", "sync-put", "sync-delete", "sync-report":
+		q.syncAgent(w, r, path, name, h)
+	case "run-files", "run-file", "run-put", "run-remove", "run-move", "run-log", "run-report", "run-checkpoint":
+		q.runAgent(w, r, path, h)
 	case "storage-chunk-key":
 		q.issueChunkKey(w, r, h)
 	case "buildlog":

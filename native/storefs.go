@@ -44,6 +44,16 @@ type UploadSession struct {
 	Chunks          []string
 	Sizes           []int64
 	Created         int64
+	// Sum is the SHA-256 of the whole file as its sender announced it, Hash
+	// the state of the running hash after the stored chunks. A session goes
+	// on only with the same Sum, and the file appears only if it matches.
+	Sum  string `json:",omitempty"`
+	Hash []byte `json:",omitempty"`
+}
+
+// resumable: the stored chunks belong to these contents.
+func (s UploadSession) resumable(sum string) bool {
+	return sum != "" && s.Sum == sum && (len(s.Chunks) == 0 || len(s.Hash) > 0)
 }
 
 func (s UploadSession) committed() int64 {
@@ -132,6 +142,17 @@ func (q *queue) folderReplicas(owner, p string) int {
 // commitFile adds a stored file; a live file with the same path becomes an
 // earlier version. Called with q locked.
 func (q *queue) commitFile(db *database, f StoredFile) {
+	if f.trial {
+		// Noted in the same save as the file itself: rules never see it unmarked.
+		f.trial = false
+		ids := []string{f.ID}
+		for _, id := range db.TrialFiles {
+			if q.storedFile(id) != nil {
+				ids = append(ids, id)
+			}
+		}
+		db.TrialFiles = ids
+	}
 	if sameSlice(db.Files, q.Files) && q.liveFile(db.Files, f.Owner, f.Name) < 0 {
 		db.newFile = &f
 		return
@@ -318,6 +339,7 @@ type fsRequest struct {
 	Size     int64
 	Folder   string
 	Offset   int64
+	sum      string    // SHA-256 of the file, from a device that syncs
 	Target   *S3Target `json:",omitempty"` // an external bucket to save
 }
 

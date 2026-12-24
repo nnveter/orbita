@@ -1,0 +1,20 @@
+# cluster run examples/chain.yaml -p text="раз два три" -wait
+orbita: 1
+name: Пример цепочки
+params:
+  - {name: text, title: Текст, type: string, required: true}
+stages:
+  - id: count
+    name: Посчитать слова
+    task:
+      program: {code: "import json; print(json.dumps({'words': len(input().split())}))"}
+      input: {text: "${{ params.text }}"}
+  - {id: check, name: "Слов больше двух?", after: [count], if: "stages.count.json.words > 2"}
+  - id: long
+    name: Длинный текст
+    after: [check.yes]
+    task: {program: {code: "print('длинный:', input())"}, input: {text: "${{ stages.count.json.words }}"}}
+  - id: short
+    name: Короткий текст
+    after: [check.no]
+    task: {program: {code: "print('короткий')"}}

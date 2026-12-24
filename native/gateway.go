@@ -94,7 +94,7 @@ func (q *queue) gatewayTable(rep gatewayReport) gatewayTable {
 		}
 	}
 	for _, p := range q.Projects {
-		view.Projects = append(view.Projects, Project{ID: p.ID, Name: p.Name, Production: p.Production, Edge: p.Edge})
+		view.Projects = append(view.Projects, Project{ID: p.ID, Name: p.Name, Production: p.Production, Canary: p.Canary, Edge: p.Edge})
 	}
 	for _, d := range q.Deployments {
 		if d.Alias != "" {

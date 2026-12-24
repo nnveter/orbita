@@ -1,0 +1,75 @@
+orbita: 1
+name: Распознавание речи
+description: Преобразует записи в текст и субтитры с помощью модели Whisper. Записи обрабатываются на самих устройствах и не передаются третьим сторонам.
+about:
+  category: Текст и документы
+  icon: local
+  inputs: Папка со звуком или видео (MP3, WAV, M4A, FLAC, OGG, MP4 и другие).
+  outputs: Для каждой записи текст .txt и субтитры .srt.
+  needs: Python 3.9–3.13, библиотека faster-whisper устанавливается автоматически. Модель скачивается с huggingface.co.
+  devices: Любые с 2 ядрами и 4 ГиБ памяти. Для модели medium нужно 6 ГиБ. Android и ARM Windows не поддерживаются.
+  limits: Вычисления выполняются на процессоре. Точность зависит от модели и качества записи, результат требует проверки.
+  consent: Каждое устройство один раз скачает модель — от 75 МиБ (tiny) до 1,5 ГиБ (medium). Разрешить загрузку?
+params:
+  - {name: folder, title: Папка с записями, type: folder, required: true}
+  - {name: model, title: Модель, type: list, default: base, options: [tiny, base, small, medium], hint: "Чем больше модель, тем точнее и медленнее."}
+  - {name: language, title: Язык, type: list, default: auto, options: [auto, ru, en, de, fr, es, uk, kk, zh], hint: auto определяет язык по началу записи.}
+  - {name: output, title: Папка результата, type: string, default: Расшифровки}
+task:
+  program:
+    language: py
+    code: |
+      import json, os
+      import av
+      import numpy as np
+      from faster_whisper import WhisperModel
+
+      name = input()
+      stem, ext = os.path.splitext(name)
+      if ext.lower() not in (".mp3", ".wav", ".m4a", ".flac", ".ogg", ".opus", ".aac", ".wma", ".mp4", ".mov", ".mkv", ".webm", ".avi"):
+          print(f"{name}: пропущен, это не запись")
+          raise SystemExit
+
+      def report(**fields):
+          if path := os.environ.get("CLUSTER_PROGRESS"):
+              with open(path, "a", encoding="utf-8") as f:
+                  f.write(json.dumps(fields, ensure_ascii=False) + "\n")
+
+      def clock(t):
+          ms = int(round(t * 1000))
+          return f"{ms // 3600000:02}:{ms // 60000 % 60:02}:{ms // 1000 % 60:02},{ms % 1000:03}"
+
+      # Звук читается здесь, чтобы не зависеть от версии PyAV внутри faster-whisper.
+      def sound(path):
+          parts = []
+          to = av.AudioResampler(format="s16", layout="mono", rate=16000)
+          with av.open(path) as box:
+              if not box.streams.audio:
+                  raise SystemExit(f"{path}: в файле нет звука")
+              for frame in box.decode(audio=0):
+                  frame.pts = None
+                  parts += [f.to_ndarray().reshape(-1) for f in to.resample(frame)]
+              parts += [f.to_ndarray().reshape(-1) for f in to.resample(None)]
+          return np.concatenate(parts).astype(np.float32) / 32768 if parts else np.zeros(16000, np.float32)
+
+      report(step="подготовка модели")
+      model = WhisperModel(os.environ["PARAM_MODEL"], device="cpu", compute_type="int8", cpu_threads=int(os.environ["CLUSTER_CPU"]))
+      language = os.environ["PARAM_LANGUAGE"]
+      segments, info = model.transcribe(sound(name), language=None if language == "auto" else language, vad_filter=True)
+      text, srt = [], []
+      for i, s in enumerate(segments, 1):
+          text.append(s.text.strip())
+          srt.append(f"{i}\n{clock(s.start)} --> {clock(s.end)}\n{s.text.strip()}\n")
+          report(progress=min(1, s.end / max(info.duration, 0.1)), step="распознавание")
+      base = os.path.join(os.environ["CLUSTER_OUTPUT"], stem)
+      os.makedirs(os.path.dirname(base), exist_ok=True)
+      with open(base + ".txt", "w", encoding="utf-8") as f:
+          f.write("\n".join(text) + "\n")
+      with open(base + ".srt", "w", encoding="utf-8") as f:
+          f.write("\n".join(srt))
+      print(f"{name}: {info.duration:.0f} с, язык {info.language}, фраз {len(text)}")
+  input: {files: ["${{ folder }}"], per_file: true}
+  distribute: {merge: lines, keep_going: true}
+  environment: {packages: [faster-whisper, av, numpy], tools: ["python>=3.9"]}
+  resources: {cpu: 2, memory_mib: 4096, disk_mib: 3072, timeout: 21600}
+  result: {folder: "${{ output }}"}

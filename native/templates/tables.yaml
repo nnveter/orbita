@@ -1,0 +1,80 @@
+orbita: 1
+name: Обработка Excel и CSV
+description: Очищает таблицы, преобразует их в CSV или Excel и составляет сводку по столбцам.
+about:
+  category: Данные и обучение
+  icon: file
+  inputs: Папка с таблицами CSV, TSV, XLSX или XLSM.
+  outputs: Очищенные таблицы и файл «имя.сводка.csv» с типами, пропусками и средними.
+  needs: Python 3.9+, pandas и openpyxl устанавливаются автоматически.
+  devices: Любые с Python и разрешённым собственным кодом.
+  limits: Формулы Excel заменяются их последними значениями, оформление и макросы не сохраняются. Каждый лист становится отдельной таблицей.
+params:
+  - {name: folder, title: Папка с таблицами, type: folder, required: true}
+  - {name: format, title: Сохранить как, type: list, default: csv, options: [csv, xlsx]}
+  - {name: duplicates, title: Удалить повторяющиеся строки, type: switch, default: true}
+  - {name: empty, title: Удалить пустые строки и столбцы, type: switch, default: true}
+  - {name: output, title: Папка результата, type: string, default: Таблицы}
+task:
+  program:
+    language: py
+    code: |
+      import csv, os
+      import pandas as pd
+
+      name = input()
+      stem, ext = os.path.splitext(name)
+      ext = ext.lower()
+
+      def read_csv():
+          for encoding in ("utf-8-sig", "cp1251"):
+              try:
+                  with open(name, encoding=encoding, newline="") as f:
+                      sample = f.read(65536)
+                  break
+              except UnicodeDecodeError:
+                  continue
+          try:
+              sep = "\t" if ext == ".tsv" else csv.Sniffer().sniff(sample, ",;\t|").delimiter
+          except csv.Error:
+              sep = ","
+          return pd.read_csv(name, sep=sep, encoding=encoding)
+
+      if ext in (".csv", ".tsv"):
+          sheets = {"": read_csv()}
+      elif ext in (".xlsx", ".xlsm"):
+          sheets = pd.read_excel(name, sheet_name=None)
+          if len(sheets) == 1:
+              sheets = {"": next(iter(sheets.values()))}
+      else:
+          print(f"{name}: пропущен, это не таблица")
+          raise SystemExit
+
+      for sheet, t in sheets.items():
+          before = len(t)
+          t.columns = [str(c).strip() for c in t.columns]
+          for c in t.select_dtypes(include=["object", "string"]):
+              t[c] = t[c].map(lambda v: v.strip() if isinstance(v, str) else v).replace("", None)
+          if os.environ["PARAM_EMPTY"] == "true":
+              t = t.dropna(how="all").dropna(axis=1, how="all")
+          if os.environ["PARAM_DUPLICATES"] == "true":
+              t = t.drop_duplicates()
+          base = os.path.join(os.environ["CLUSTER_OUTPUT"], stem + (f" - {sheet}" if sheet else "")).replace(":", "_")
+          os.makedirs(os.path.dirname(base), exist_ok=True)
+          if os.environ["PARAM_FORMAT"] == "xlsx":
+              t.to_excel(base + ".xlsx", index=False)
+          else:
+              t.to_csv(base + ".csv", index=False, encoding="utf-8-sig")
+          pd.DataFrame({
+              "столбец": t.columns,
+              "тип": [str(x) for x in t.dtypes],
+              "пропусков": [int(t[c].isna().sum()) for c in t],
+              "разных": [int(t[c].nunique()) for c in t],
+              "среднее": [t[c].mean() if pd.api.types.is_numeric_dtype(t[c]) and not pd.api.types.is_bool_dtype(t[c]) else None for c in t],
+          }).to_csv(base + ".сводка.csv", index=False, encoding="utf-8-sig")
+          print(f"{name}{' / ' + sheet if sheet else ''}: строк {before} -> {len(t)}, столбцов {len(t.columns)}")
+  input: {files: ["${{ folder }}"], per_file: true}
+  distribute: {merge: lines, keep_going: true}
+  environment: {packages: [pandas, openpyxl], tools: ["python>=3.9"]}
+  resources: {cpu: 1, memory_mib: 2048, timeout: 1800}
+  result: {folder: "${{ output }}"}

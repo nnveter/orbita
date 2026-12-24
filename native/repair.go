@@ -17,7 +17,7 @@ const (
 )
 
 type deviceState struct {
-	machine, session                    string
+	site, machine, session              string
 	online, drain, rest, paused, shared bool
 }
 
@@ -168,6 +168,10 @@ func (q *queue) syncTopologyLocked(now time.Time) {
 		h := t.holder()
 		next[h] = deviceState{online: true, machine: "device:" + h, drain: t.Drain, rest: q.resting(h), shared: t.Shared}
 	}
+	for h, v := range next {
+		v.site = q.siteOf(h)
+		next[h] = v
+	}
 	r.targets = [2]map[string]bool{{}, {}}
 	for _, v := range next {
 		if v.online && !v.drain && !v.rest && !v.paused {
@@ -315,6 +319,20 @@ func (q *queue) planLocked(d string, now time.Time) repairPlan {
 	if checking {
 		return repairPlan{}
 	}
+	// Enough copies, but side by side: one more goes to another place, and
+	// the surplus leaves afterwards.
+	if want := q.wantedSites(wanted); want > 1 && !local && len(live) > 0 {
+		here := append(slices.Clone(live), drain...)
+		for _, h := range b.Holders {
+			if v := r.devices[h]; h != mainHolder && !v.online && !v.drain && (v.rest || now.Before(r.grace[h])) {
+				here = append(here, h)
+			}
+		}
+		if q.liveSites(here) < want && q.siteFree(here, need.owner, int(b.Size>>20)+1) {
+			return repairPlan{copy: true, owner: need.owner, priority: 1}
+		}
+	}
+	live = q.diverse(live)
 	p := repairPlan{priority: 2}
 	if local && len(live) > 0 {
 		p.drop = append(p.drop, mainHolder)

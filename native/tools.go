@@ -1,0 +1,324 @@
+package main
+
+import (
+	"context"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+/* Requirements like python>=3.12 */
+
+var toolPattern = regexp.MustCompile(`^([a-z][a-z0-9_.+-]{0,30}?)\s*(?:(==|>=|<=|>|<|=)\s*([0-9]+(?:\.[0-9]+){0,3}))?$`)
+
+func parseTool(s string) (name, op, version string, ok bool) {
+	m := toolPattern.FindStringSubmatch(strings.ToLower(strings.TrimSpace(s)))
+	if m == nil {
+		return "", "", "", false
+	}
+	return m[1], m[2], m[3], true
+}
+
+// versionCompare compares versions by the numbers both have: 3.12.4 is equal
+// to 3.12.
+func versionCompare(have, want string) int {
+	a, b := strings.Split(have, "."), strings.Split(want, ".")
+	for i := range min(len(a), len(b)) {
+		x, _ := strconv.Atoi(a[i])
+		y, _ := strconv.Atoi(b[i])
+		if x != y {
+			return x - y
+		}
+	}
+	return 0
+}
+
+func versionFits(have, op, want string) bool {
+	c := versionCompare(have, want)
+	switch op {
+	case "":
+		return true
+	case "=", "==":
+		return c == 0
+	case ">=":
+		return c >= 0
+	case "<=":
+		return c <= 0
+	case ">":
+		return c > 0
+	}
+	return c < 0
+}
+
+/* Agent: what is installed here */
+
+// probe asks a program for its version.
+type probe struct {
+	name string
+	// commands to try; every one that answers adds a version.
+	commands [][]string
+	pattern  *regexp.Regexp
+}
+
+var anyVersion = regexp.MustCompile(`(\d+(?:\.\d+){1,3})`)
+
+func probes() []probe {
+	p := []probe{
+		{"node", [][]string{{"node", "--version"}}, nil},
+		{"ffmpeg", [][]string{{"ffmpeg", "-version"}}, regexp.MustCompile(`version n?(\d+(?:\.\d+){0,3})`)},
+		{"blender", append([][]string{{"blender", "--version"}}, blenderPaths()...), regexp.MustCompile(`Blender (\d+(?:\.\d+){1,3})`)},
+		{"rocm", append([][]string{{"hipconfig", "--version"}}, installed("--version", "/opt/rocm*/bin/hipconfig", filepath.Join(os.Getenv("ProgramFiles"), "AMD", "ROCm", "*", "bin", "hipconfig.exe"))...), nil},
+		{"oneapi", append([][]string{{"icpx", "--version"}}, installed("--version", "/opt/intel/oneapi/compiler/latest/bin/icpx", filepath.Join(os.Getenv("ProgramFiles(x86)"), "Intel", "oneAPI", "compiler", "latest", "bin", "icpx.exe"))...), nil},
+		{"docker", [][]string{{"docker", "version", "--format", "{{.Server.Version}}"}}, nil},
+		{"git", [][]string{{"git", "--version"}}, nil},
+		{"go", [][]string{{"go", "version"}}, regexp.MustCompile(`go(\d+(?:\.\d+){1,3})`)},
+		{"java", [][]string{{"java", "-version"}}, regexp.MustCompile(`version "(\d+(?:\.\d+){0,3})`)},
+		{"rust", [][]string{{"rustc", "--version"}}, nil},
+		{"tesseract", [][]string{{"tesseract", "--version"}}, nil},
+		{"r", [][]string{{"Rscript", "--version"}}, nil},
+		{"dotnet", [][]string{{"dotnet", "--version"}}, nil},
+		{"php", [][]string{{"php", "--version"}}, nil},
+		{"ruby", [][]string{{"ruby", "--version"}}, nil},
+		{"pandoc", [][]string{{"pandoc", "--version"}}, nil},
+		{"imagemagick", [][]string{{"magick", "--version"}}, nil},
+	}
+	py := [][]string{{"python3", "--version"}, {"python", "--version"}}
+	for v := 8; v <= 15; v++ {
+		if runtime.GOOS == "windows" {
+			py = append(py, []string{"py", "-3." + strconv.Itoa(v), "--version"})
+		} else {
+			py = append(py, []string{"python3." + strconv.Itoa(v), "--version"})
+		}
+	}
+	return append(p, probe{"python", py, regexp.MustCompile(`Python (\d+(?:\.\d+){1,3})`)})
+}
+
+// installed finds programs that are not on PATH.
+func installed(arg string, globs ...string) (out [][]string) {
+	for _, g := range globs {
+		found, _ := filepath.Glob(g)
+		for _, f := range found {
+			out = append(out, []string{f, arg})
+		}
+	}
+	return
+}
+
+func blenderPaths() [][]string {
+	var globs []string
+	switch runtime.GOOS {
+	case "windows":
+		globs = []string{filepath.Join(os.Getenv("ProgramFiles"), "Blender Foundation", "*", "blender.exe")}
+	case "darwin":
+		globs = []string{"/Applications/Blender*.app/Contents/MacOS/Blender"}
+	}
+	return installed("--version", globs...)
+}
+
+// foundTool is one installed version and how to start it.
+type foundTool struct {
+	version string
+	command []string
+}
+
+// toolChest is the inventory of this device.
+type toolChest struct {
+	sync.Mutex
+	found map[string][]foundTool
+	at    time.Time
+	busy  bool
+}
+
+var toolbox toolChest
+
+// look finds the tools again in the background when the list is old.
+func (c *toolChest) look(every time.Duration) {
+	c.Lock()
+	defer c.Unlock()
+	if c.busy || !c.at.IsZero() && time.Since(c.at) < every {
+		return
+	}
+	c.busy = true
+	go func() {
+		found := findTools(probes())
+		c.Lock()
+		defer c.Unlock()
+		c.found, c.at, c.busy = found, time.Now(), false
+	}()
+}
+
+func findTools(list []probe) map[string][]foundTool {
+	out := map[string][]foundTool{}
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	slots := make(chan struct{}, 4)
+	for _, p := range list {
+		for _, cmd := range p.commands {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				slots <- struct{}{}
+				defer func() { <-slots }()
+				ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+				defer cancel()
+				c := exec.CommandContext(ctx, cmd[0], cmd[1:]...)
+				c.WaitDelay = time.Second
+				b, err := c.CombinedOutput()
+				if err != nil && len(b) == 0 || ctx.Err() != nil {
+					return
+				}
+				re := p.pattern
+				if re == nil {
+					re = anyVersion
+				}
+				m := re.FindSubmatch(b)
+				if m == nil || err != nil {
+					return
+				}
+				mu.Lock()
+				defer mu.Unlock()
+				v := string(m[1])
+				if !slices.ContainsFunc(out[p.name], func(f foundTool) bool { return f.version == v }) {
+					out[p.name] = append(out[p.name], foundTool{v, cmd[:len(cmd)-1]})
+				}
+			}()
+		}
+	}
+	wg.Wait()
+	for _, list := range out {
+		slices.SortFunc(list, func(a, b foundTool) int { return versionCompare(b.version, a.version) })
+	}
+	if cards, err := queryNVIDIA(); err == nil && len(cards) > 0 {
+		v := ""
+		if tool, err := nvidiaSMI(); err == nil {
+			if m := regexp.MustCompile(`CUDA (?:UMD )?Version\s*: *(\d+\.\d+)`).FindStringSubmatch(output(8*time.Second, tool)); m != nil {
+				v = m[1]
+			}
+		}
+		if v != "" {
+			out["cuda"] = []foundTool{{v, nil}}
+		}
+	}
+	return out
+}
+
+// report is the inventory for Main; nil until the first look is over.
+func (c *toolChest) report() (map[string][]string, int64) {
+	c.Lock()
+	defer c.Unlock()
+	if c.at.IsZero() {
+		return nil, 0
+	}
+	out := map[string][]string{}
+	for name, list := range c.found {
+		for _, f := range list {
+			out[name] = append(out[name], f.version)
+		}
+	}
+	return out, c.at.Unix()
+}
+
+// choose finds an installed version that fits the task's requirements.
+func (c *toolChest) choose(j Job, name string) (foundTool, bool) {
+	c.Lock()
+	defer c.Unlock()
+	for _, f := range c.found[name] {
+		ok := true
+		for _, t := range j.Tools {
+			if n, op, v, valid := parseTool(t); valid && n == name && op != "" && !versionFits(f.version, op, v) {
+				ok = false
+			}
+		}
+		if ok {
+			return f, true
+		}
+	}
+	return foundTool{}, false
+}
+
+func (c *toolChest) version(j Job, name string) string {
+	f, _ := c.choose(j, name)
+	return f.version
+}
+
+// pythonFor is the interpreter for a task: the required version, or the
+// usual one.
+func pythonFor(j Job) string {
+	if slices.ContainsFunc(j.Tools, func(t string) bool { n, op, _, _ := parseTool(t); return n == "python" && op != "" }) {
+		if f, ok := toolbox.choose(j, "python"); ok {
+			if f.command[0] == "py" { // the launcher tells where the version lies
+				if p := output(10*time.Second, "py", f.command[1], "-c", "import sys;print(sys.executable)"); p != "" {
+					return p
+				}
+			}
+			if p, err := exec.LookPath(f.command[0]); err == nil {
+				return p
+			}
+		}
+	}
+	return python()
+}
+
+// toolPath replaces the name of a tool by where it was found outside PATH.
+func toolPath(j Job, name string) string {
+	if f, ok := toolbox.choose(j, name); ok && filepath.IsAbs(f.command[0]) {
+		return f.command[0]
+	}
+	return name
+}
+
+/* Main: does the device have what a task needs */
+
+// lacksTool names the first requirement a device does not meet. Devices of
+// earlier versions do not say what they have. Called with q locked.
+func lacksTool(j Job, n Node) string {
+	for _, t := range j.Tools {
+		name, op, v, ok := parseTool(t)
+		if !ok {
+			continue
+		}
+		if n.Tools == nil {
+			return "проверка установленных программ ещё не закончена"
+		}
+		have := n.Tools[name]
+		if !slices.ContainsFunc(have, func(x string) bool { return versionFits(x, op, v) }) {
+			if len(have) == 0 {
+				return "нет " + t
+			}
+			return "нужен " + t + ", установлен " + strings.Join(have, ", ")
+		}
+	}
+	if need := scriptTool(j); need != "" && n.Tools != nil && len(n.Tools[need]) == 0 {
+		return "не установлен " + map[string]string{"python": "Python", "node": "Node.js"}[need]
+	}
+	return ""
+}
+
+// scriptTool is the interpreter a plain script needs without saying so.
+func scriptTool(j Job) string {
+	if j.Kind != "program" {
+		return ""
+	}
+	first, _, _ := strings.Cut(strings.TrimSpace(j.Command), " ")
+	switch first {
+	case "python", "python3":
+		return "python"
+	case "node", "npm", "npx":
+		return "node"
+	case "":
+		switch strings.ToLower(filepath.Ext(j.File)) {
+		case ".py":
+			return "python"
+		case ".js":
+			return "node"
+		}
+	}
+	return ""
+}
