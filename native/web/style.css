@@ -2977,32 +2977,158 @@ table.files .fname b {
 }
 .fsmenu {
   position: fixed;
-  z-index: 50;
-  display: grid;
-  min-width: 220px;
-  padding: 4px;
+  inset: auto;
+  width: max-content;
+  min-width: 248px;
+  max-width: min(320px, calc(100vw - 16px));
+  max-height: calc(100dvh - 16px);
+  margin: 0;
+  padding: 6px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
   border: 1px solid var(--line);
-  border-radius: var(--radius);
+  border-radius: 12px;
   background: var(--surface);
-  box-shadow: 0 10px 30px rgb(0 0 0 / 0.14);
-  & button {
-    min-height: 34px;
-    padding: 0 12px;
+  color: var(--ink);
+  box-shadow: 0 2px 6px rgb(0 0 0 / 0.08), 0 16px 40px rgb(0 0 0 / 0.2);
+  opacity: 1;
+  transition: opacity 0.12s ease-out, transform 0.12s ease-out;
+  @starting-style {
+    opacity: 0;
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    transform: none;
+    @starting-style {
+      transform: translateY(-6px);
+    }
+    &.above {
+      @starting-style {
+        transform: translateY(6px);
+      }
+    }
+  }
+  & header {
+    display: flex;
+    align-items: center;
+    gap: 11px;
+    margin-bottom: 6px;
+    padding: 7px 10px 11px;
+    border-bottom: 1px solid var(--line);
+    & svg {
+      flex: none;
+      color: var(--accent);
+    }
+    & div {
+      display: grid;
+      min-width: 0;
+    }
+    & b {
+      overflow: hidden;
+      font-size: 14px;
+      font-weight: 650;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    & small {
+      color: var(--muted);
+      font-size: 12px;
+    }
+  }
+  & [role='menu'] {
+    display: grid;
+  }
+  & hr {
+    width: auto;
+    margin: 6px 10px;
     border: 0;
-    border-radius: 6px;
+    border-top: 1px solid var(--line);
+  }
+  & button {
+    display: grid;
+    grid-template-columns: 20px minmax(0, 1fr) auto;
+    justify-content: stretch;
+    gap: 11px;
+    width: 100%;
+    height: 34px;
+    padding: 0 10px;
+    border: 0;
+    border-radius: 7px;
     background: none;
     color: var(--ink);
-    font: inherit;
+    font-size: 14px;
+    font-weight: 500;
     text-align: left;
-    cursor: pointer;
-    &:hover,
-    &:focus-visible {
+    & svg {
+      color: var(--muted);
+    }
+    & small {
+      color: var(--muted);
+      font-size: 12px;
+      font-weight: 400;
+    }
+    &:hover {
+      background: none;
+    }
+    &:focus {
       background: var(--hover);
       outline: none;
+      & svg {
+        color: var(--ink);
+      }
+    }
+    &:focus-visible {
+      box-shadow: inset 0 0 0 1.5px var(--accent);
     }
     &.danger {
       color: var(--bad);
+      & svg {
+        color: inherit;
+      }
+      &:focus {
+        background: color-mix(in srgb, var(--bad) 11%, transparent);
+      }
     }
+  }
+  /* On a phone: from the bottom edge, with rows for a thumb. */
+  @media (width < 620px) {
+    inset: auto 0 0;
+    width: 100%;
+    max-width: none;
+    max-height: 86dvh;
+    padding: 8px 8px calc(10px + env(safe-area-inset-bottom));
+    border-width: 1px 0 0;
+    border-radius: 18px 18px 0 0;
+    transition-duration: 0.2s;
+    @media (prefers-reduced-motion: no-preference) {
+      @starting-style {
+        transform: translateY(60px);
+      }
+    }
+    & button {
+      height: 46px;
+      font-size: 15px;
+    }
+    &::backdrop {
+      background: rgb(8 10 14 / 0.45);
+    }
+  }
+}
+[data-fmenu] svg {
+  color: var(--ink);
+  stroke-width: 2.8;
+}
+[data-fmenu][aria-expanded='true'] {
+  background: var(--hover);
+  opacity: 1;
+}
+.tile > .tileMenu {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  width: 32px;
+  height: 32px;
+  & svg {
+    color: var(--ink);
   }
 }
 .uploadbox {
@@ -5774,6 +5900,126 @@ form.grid:has(.fgroup) {
   gap: 32px;
   & > .usageGroup {
     margin-top: -18px;
+  }
+}
+.lostBox {
+  margin: 0 0 16px;
+  padding: 16px;
+  border: 1px solid color-mix(in srgb, var(--bad) 35%, var(--line));
+  border-radius: var(--radius);
+  background: color-mix(in srgb, var(--bad) 6%, var(--surface));
+  & p {
+    max-width: 82ch;
+    margin: 6px 0 10px;
+    color: var(--muted);
+    font-size: 14px;
+  }
+  & ul {
+    display: grid;
+    gap: 4px;
+    margin: 0 0 14px;
+    padding: 0;
+    list-style: none;
+    font-size: 14px;
+  }
+  & li {
+    overflow-wrap: anywhere;
+  }
+  & .link {
+    text-align: left;
+  }
+  & small {
+    color: var(--muted);
+  }
+}
+/* Tables of the usage share their columns, one under another. */
+.usageAct {
+  margin: 12px 0 10px;
+}
+table.usageTable {
+  table-layout: fixed;
+  & td {
+    padding-inline: 0 16px;
+    color: var(--muted);
+    font-weight: 400;
+    font-size: 14px;
+    &:nth-child(2) {
+      width: 100px;
+      white-space: nowrap;
+      color: var(--ink);
+    }
+    &:nth-child(3) {
+      width: 200px;
+    }
+    &:nth-child(4) {
+      width: 230px;
+      padding-right: 0;
+      text-align: right;
+    }
+    & b {
+      color: var(--ink);
+      font-weight: 600;
+    }
+    & small {
+      font-size: 12.5px;
+      line-height: 1.5;
+      overflow-wrap: anywhere;
+    }
+    & .link {
+      font-size: inherit;
+      font-weight: 500;
+      color: var(--accent);
+      text-decoration: none;
+      &:hover {
+        text-decoration: underline;
+      }
+    }
+  }
+  /* The rows do nothing by themselves. */
+  & tbody tr:nth-child(n):hover,
+  & tbody tr:nth-child(n):hover > td {
+    background: none;
+  }
+  & tr:last-child td {
+    border-bottom: 0;
+  }
+  @media (width < 860px) {
+    &,
+    & tbody {
+      display: block;
+    }
+    & tr {
+      display: grid;
+      grid-template-columns: auto minmax(0, 1fr) auto;
+      align-items: center;
+      gap: 4px 14px;
+      padding: 12px 0;
+      border-bottom: 1px solid var(--line);
+      &:last-child {
+        border-bottom: 0;
+      }
+    }
+    & td:nth-child(n) {
+      display: block;
+      grid-column: auto;
+      width: auto;
+      padding: 0;
+      border: 0;
+    }
+    & td:nth-child(1),
+    & td:nth-child(4):has(small) {
+      grid-column: 1 / -1;
+      text-align: left;
+    }
+    & .ops:has(small) {
+      justify-content: flex-start;
+    }
+  }
+  /* Two buttons leave no room for the date next to them. */
+  @media (width < 520px) {
+    & td:nth-child(4):has(button + button) {
+      grid-column: 1 / -1;
+    }
   }
 }
 .thSort {

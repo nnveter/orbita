@@ -389,7 +389,7 @@ func main() {
 		}
 		freeDisk, totalDisk := freeDiskMiB(workRoot)
 		capDisk := max(0, totalDisk-diskReserve(totalDisk))
-		disk := min(diskFlag.resolve(max(0, freeDisk-diskReserve(totalDisk))), capDisk)
+		disk := diskOffer(diskFlag, freeDisk, heldMiB(), totalDisk)
 		log.Printf("work folder %s: %d GiB free, offering %d GiB", workRoot, freeDisk>>10, disk>>10)
 		n := Node{InputStream: true, ReadsBlobs: true, Storage: storage && disk > 0, Resources: r, Name: name, OS: runtime.GOOS, Arch: runtime.GOARCH, Session: rand.Text(), Version: version, Level: agentLevel, Code: allowCode,
 			DiskMiB: disk, Capacity: cap, CapacityDiskMiB: capDisk, CanCode: allowCode, CanHosting: allowHosting, CanGateway: runtime.GOOS != "android", Container: fileExists("/.dockerenv")}
@@ -465,6 +465,8 @@ func main() {
 		}
 		if n.Storage {
 			blobDir = workDir("blobs")
+			n.StoreID = folderID(blobDir)
+			a.node.StoreID = n.StoreID
 			a.storer = startStorage(u.String(), secret, n, blobDir)
 			a.storer.mesh.Store(a.mesh)
 			log.Printf("storage: chunks of files are kept in %s", blobDir)

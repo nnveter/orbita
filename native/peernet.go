@@ -10,6 +10,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"maps"
 	"math/rand/v2"
 	"net"
 	"net/netip"
@@ -45,10 +46,29 @@ func (q *queue) peerOn() bool { return len(q.peers) > 0 || q.Settings.Peer != "o
 // peerMode is what a device should do: "on", "off" or "" as it was started.
 // Called with q locked.
 func (q *queue) peerMode(name string) string {
+	if !q.peerOn() {
+		return "off" // for the whole cluster
+	}
 	if m := q.Agents[name].Peer; m != "" {
 		return m
 	}
 	return q.Settings.Peer
+}
+
+// peerOff says why a device does not exchange data though its settings may
+// say it does. Called with q locked.
+func (q *queue) peerOff(n Node) string {
+	switch {
+	case n.Peer && q.peerOn():
+		return clip(n.NoPeer, 300)
+	case !q.peerOn():
+		return "обмен отключён в кластере"
+	case q.peerMode(n.Name) != "on":
+		return ""
+	case n.NoPeer != "":
+		return clip(n.NoPeer, 300)
+	}
+	return "агент ещё не подтвердил включение"
 }
 
 // peerAddrs lists where a listener may be reached. The administrator's
@@ -155,12 +175,15 @@ func (q *queue) checkPeers(now time.Time, all bool) {
 			}
 			slices.Sort(l.Failed)
 			q.Lock()
+			defer q.Unlock()
+			if !slices.ContainsFunc(slices.Collect(maps.Values(q.nodes)), func(n presence) bool { return n.Name == t.name && n.PeerPin == t.r.Pin }) {
+				return // closed or opened anew meanwhile
+			}
 			if q.peerLinks == nil {
 				q.peerLinks = map[string]peerLink{}
 			}
 			q.peerLinks[t.name] = l
 			q.notify()
-			q.Unlock()
 		}()
 	}
 	wg.Wait()
@@ -182,6 +205,12 @@ func (a *agent) applyPeer(mode string) {
 		mode = "off"
 	}
 	n.Peer = mode == "on" || mode != "off" && (l.peer || l.listen != "")
+	trouble := ""
+	if l.denied {
+		trouble = "запрещён при запуске агента (-peer=false)"
+	} else if n.Peer && s == nil {
+		trouble = "на устройстве отключено хранение, порт не открывается"
+	}
 	listen := l.listen
 	if mode == "on" && listen == "" {
 		listen = ":" + strconv.Itoa(peerPort)
@@ -191,7 +220,7 @@ func (a *agent) applyPeer(mode string) {
 	}
 	if s != nil {
 		s.peerOn.Store(n.Peer)
-		if cur := s.peer.Load(); listen != a.peerListen {
+		if cur := s.peer.Load(); listen != a.peerListen || cur != nil && cur.dead.Load() {
 			if cur != nil {
 				cur.Close()
 				s.peer.Store(nil)
@@ -206,6 +235,7 @@ func (a *agent) applyPeer(mode string) {
 				if err != nil {
 					log.Printf("peer: %v", err)
 					a.peerListen = "" // try again at the next refresh
+					trouble = "порт не открыт: " + clip(oneLine(err.Error()), 200)
 				} else {
 					p.mesh.Store(a.mesh)
 					s.peer.Store(p)
@@ -214,6 +244,7 @@ func (a *agent) applyPeer(mode string) {
 			}
 		}
 	}
+	n.NoPeer = trouble
 	n.PeerPort, n.PeerAddrs, n.PeerPin, n.PeerRelay, n.MeshAuto = 0, nil, "", false, false
 	if s == nil {
 		return

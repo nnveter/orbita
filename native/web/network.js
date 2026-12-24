@@ -8,13 +8,15 @@ const quietAfter = 25; // seconds, as Main counts
 const spares = () => mains().filter((m) => m.State === 'standby' && m.Age < quietAfter);
 const linkOf = (n) => net().Links?.[n.Name];
 // Agents since 1.8 open the exchange port when the panel asks.
+// The name of a flag is not broken at its dash.
+const whyOff = (n) => esc(n.NoPeer).replace('(-', '(-\u2060');
 const canExchange = (n) => (n.Level || 0) >= 12 && n.DiskMiB > 0 && n.OS !== 'browser';
 
 /* What a device can do for the others */
 function peerState(n) {
   // Main tells the state of the network only to those who may see it.
   if (!n.Peer || !data.Control) return null;
-  if (!n.PeerPort && !net().Fixed) return { tone: '', text: 'только исходящие соединения', short: 'Только исходящие' };
+  if (!n.PeerPort && !net().Fixed) return { tone: '', text: 'только исходящие соединения' + (n.NoPeer ? `: ${whyOff(n)}` : ''), short: 'Только исходящие' };
   const l = linkOf(n);
   if (!l) return { tone: 'busy', text: 'проверяется…', short: 'Проверяется' };
   if (!l.Tried) return { tone: '', text: 'для проверки требуется второе устройство', short: 'Не проверен' };
@@ -29,7 +31,7 @@ const detour = () => (relayReady() ? 'Данные передаются чере
 
 function peerFacts(n) {
   const s = peerState(n);
-  if (!s) return '';
+  if (!s) return data.Control && n.NoPeer && canExchange(n) ? `<dt>Прямой обмен</dt><dd>отключён: ${whyOff(n)}</dd>` : '';
   return `<dt>Прямой обмен</dt><dd>${s.closed ? `<span class="warnText">${s.text}.</span> ${detour()} <button class="link" data-net="port" data-name="${esc(n.Name)}">Инструкция</button>` : s.text}</dd>
 <dt>Передано с запуска</dt><dd>получено напрямую ${size(n.PeerReceived || 0)}, через ретранслятор ${size(n.RelayReceived || 0)}${n.PeerRelay ? `, переслано для других ${size(n.PeerForwarded || 0)}` : ''}</dd>`;
 }
@@ -183,7 +185,7 @@ function networkMap() {
   const devs = nodes
     .slice(0, mapDevices)
     .map((n) => {
-      const notes = [n.Replicas ? `сайты: ${count(n.Replicas, 'копия', 'копии', 'копий')}` : '', kind(n) === 'shut' ? 'порт закрыт' : kind(n) === 'none' ? (n.Peer ? 'обмен проверяется' : 'обмен через Main') : ''].filter(Boolean);
+      const notes = [n.Replicas ? `сайты: ${count(n.Replicas, 'копия', 'копии', 'копий')}` : '', kind(n) === 'shut' ? 'порт закрыт' : kind(n) === 'none' ? (n.Peer && (n.PeerPort || net().Fixed) && !linkOf(n)?.Tried ? 'обмен проверяется' : 'обмен через Main') : ''].filter(Boolean);
       return `<button type="button" class="mapNode dev ${kind(n)}${n.Replicas ? ' hostsSites' : ''}" data-node="${esc(n.Name)}" data-focus="map-${esc(n.Name)}"><b><i class="dot ${nodeState(n)}"></i><span>${esc(n.Name)}</span></b>${notes.length ? `<small>${notes.join(', ')}</small>` : ''}</button>`;
     })
     .join('');
@@ -258,7 +260,7 @@ function exchangeRows() {
       const p = peerState(n);
       const got = (n.PeerReceived || 0) + (n.RelayReceived || 0);
       const state = !canExchange(n) ? '<span class="statusTag plain">Требуется агент 1.8</span>' : p ? peerTag(p) : '<span class="statusTag plain">Отключён</span>';
-      const note = p?.closed ? `порт ${n.PeerPort}` : p && linkOf(n)?.OK ? `${esc(linkOf(n).Addr || '')}, ${linkOf(n).MS || 0} мс` : '';
+      const note = n.NoPeer ? whyOff(n) : p?.closed ? `порт ${n.PeerPort}` : p && linkOf(n)?.OK ? `${esc(linkOf(n).Addr || '')}, ${linkOf(n).MS || 0} мс` : '';
       return nodeRow(
         nodeState(n),
         n.Name,

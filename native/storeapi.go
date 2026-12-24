@@ -40,6 +40,8 @@ type fileView struct {
 	// Shared: the file belongs to another user who shared its folder.
 	Shared  bool `json:",omitempty"`
 	Version int  `json:",omitempty"` // number of earlier versions
+	// Away are the devices with the parts that are out of reach.
+	Away []string `json:",omitempty"`
 }
 
 type folderView struct {
@@ -68,6 +70,9 @@ func (q *queue) storageView(owner *string) map[string]any {
 		if p.Storage {
 			online[p.Name] = true
 		}
+	}
+	for _, t := range q.S3Targets {
+		online[t.holder()] = true
 	}
 	versions := map[string]int{}
 	for _, f := range q.Files {
@@ -105,6 +110,9 @@ func (q *queue) storageView(owner *string) map[string]any {
 			v.Copies, v.Available = f.Replicas, 1
 		} else {
 			v.Available = float64(avail) / float64(len(f.Chunks))
+			if avail < len(f.Chunks) && owner == nil {
+				v.Away, _ = q.awayOf(f, func(h string) bool { return h == mainHolder || online[h] })
+			}
 		}
 		files = append(files, v)
 	}
@@ -155,10 +163,10 @@ func (q *queue) storageView(owner *string) map[string]any {
 			}
 		}
 		devices := []map[string]any{}
-		for _, p := range q.nodes {
+		for session, p := range q.nodes {
 			if p.Storage {
 				lost, lostSize := q.unknownSize(p.Name)
-				devices = append(devices, map[string]any{"Unknown": lost, "UnknownMiB": int((lostSize + 1<<20 - 1) >> 20), "Blocked": q.drainBlocked(p.Name), "Name": p.Name, "StoredMiB": stored[p.Name], "DiskMiB": q.storageMiB(p.Node), "Shared": q.Shared[p.Name],
+				devices = append(devices, map[string]any{"Unknown": lost, "UnknownMiB": int((lostSize + 1<<20 - 1) >> 20), "Blocked": q.drainBlocked(p.Name), "Full": q.storageFree(session) < 1, "Name": p.Name, "StoredMiB": stored[p.Name], "DiskMiB": q.storageMiB(p.Node), "Shared": q.Shared[p.Name],
 					"Site": q.siteOf(p.Name), "Files": perDevice[p.Name], "Machine": q.machineOf(p.Name), "Draining": q.Agents[p.Name].Drain,
 					"Maintenance": q.resting(p.Name), "MaintenanceUntil": q.Agents[p.Name].MaintenanceUntil})
 			}
@@ -319,7 +327,7 @@ func (q *queue) storageAPI(w http.ResponseWriter, r *http.Request, admin string)
 	}
 	// Devices and buckets that keep data have a permission of their own.
 	manage := who.may(permStorageManage)
-	cluster := slices.Contains([]string{"unknown-delete", "s3-target-save", "drain", "maintenance", "s3-target-drain", "s3-target-undrain", "s3-target-delete", "scrub"}, route)
+	cluster := slices.Contains([]string{"unknown-delete", "away-forget", "s3-target-save", "drain", "maintenance", "s3-target-drain", "s3-target-undrain", "s3-target-delete", "scrub"}, route)
 	allowed := who.admin || who.tenant != nil && !who.tenant.Suspended && (who.tenant.can(accessStorage) || who.may(permStorageFiles) || cluster && manage)
 	// Keys outlive a role, so they always belong to the user in person.
 	keyOwner := ""
@@ -497,6 +505,36 @@ func (q *queue) storageAPI(w http.ResponseWriter, r *http.Request, admin string)
 		out = map[string]any{"ID": q.Uploads[i].ID, "Committed": q.Uploads[i].committed(), "Size": q.Uploads[i].Size}
 	case "usage":
 		out = q.usageView(owner)
+	case "code-delete":
+		me := ""
+		if who.actor != nil {
+			me = who.actor.ID
+		} else if who.tenant != nil {
+			me = who.tenant.ID
+		}
+		out, err = q.dropCode(a.IDs, a.Action == "all", func(u codeUse) bool {
+			if who.admin || u.owner == me && me != "" {
+				return true
+			}
+			perm := permTasksManage
+			if u.Kind == "source" || u.Kind == "build" {
+				perm = permHostingManage
+			}
+			return owner == nil && who.may(perm)
+		}, now)
+		if err == nil {
+			go q.record(r, "storage-code-delete", "", "", fmt.Sprintf("записей %d", out.(codeDropped).Deleted))
+		}
+	case "away-forget":
+		if !manage {
+			err = errNoPerm
+			break
+		}
+		var n int
+		if n, err = q.forgetAway(a.Name); err == nil {
+			go q.record(r, "storage-away-forget", a.Name, "", fmt.Sprintf("частей %d", n))
+		}
+		out = n
 	case "uploads-delete":
 		out, err = true, q.dropUploads(a.IDs, owner)
 	case "session-cancel":
@@ -898,6 +936,9 @@ func (q *queue) fileDetail(id string, owner *string) (any, error) {
 		if p.Storage {
 			online[p.Name] = true
 		}
+	}
+	for _, t := range q.S3Targets {
+		online[t.holder()] = true
 	}
 	machines := q.machines()
 	label := map[string]string{}

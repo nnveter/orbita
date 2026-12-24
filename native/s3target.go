@@ -238,7 +238,7 @@ func (q *queue) copyToS3(name, digest string) error {
 	}
 	src, size, err := q.openBlob(digest, "", 0, 0)
 	if err != nil {
-		return err
+		return fmt.Errorf("%w: %w", errSource, err)
 	}
 	defer src.Close()
 	h := sha256.New()
@@ -246,7 +246,7 @@ func (q *queue) copyToS3(name, digest string) error {
 	defer cancel()
 	err = q.remote(t).put(ctx, digest, io.TeeReader(q.limitRepair(src), h), size)
 	if err == nil && hex.EncodeToString(h.Sum(nil)) != digest {
-		err = errors.New("данные куска не совпали с контрольной суммой")
+		err = fmt.Errorf("%w: данные куска не совпали с контрольной суммой", errSource)
 		q.remote(t).del(ctx, digest)
 	}
 	q.noteS3(t.ID, err)

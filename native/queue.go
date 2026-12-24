@@ -20,7 +20,7 @@ import (
 	"time"
 )
 
-const version = "1.9"
+const version = "1.9.1"
 
 // agentLevel grows with what agents can do (storage, encryption per chunk,
 // disk encryption reports…); the panel asks to update agents below it.
@@ -271,10 +271,14 @@ type Node struct {
 	PeerForwarded uint64   `json:",omitempty"`
 	Peer          bool     `json:",omitempty"`
 	PeerRelay     bool     `json:",omitempty"`
-	InputStream   bool
+	// NoPeer says why the exchange or its port is off, empty when in order.
+	NoPeer      string `json:",omitempty"`
+	InputStream bool
 	// Storage: the agent keeps chunks of files; ReadsBlobs: its tasks can
 	// read chunks as input.
 	Storage bool `json:",omitempty"`
+	// StoreID is the number of the folder with chunks (storeid.go).
+	StoreID string `json:",omitempty"`
 	// DiskCrypt: whether the disk of the work folder is encrypted by the
 	// operating system (BitLocker, FileVault, dm-crypt): "on", "off" or "".
 	DiskCrypt  string `json:",omitempty"`
@@ -414,9 +418,11 @@ type database struct {
 	Uploads []UploadSession `json:",omitempty"`
 	// TrialFiles are results of trial runs: rules do not start for them.
 	TrialFiles []string `json:",omitempty"`
-	Grants     []Grant  `json:",omitempty"`
-	Shares     []Share  `json:",omitempty"`
-	StorageKey string   `json:",omitempty"`
+	// StoreIDs are the numbers of folders with chunks by device name.
+	StoreIDs   map[string]string `json:",omitempty"`
+	Grants     []Grant           `json:",omitempty"`
+	Shares     []Share           `json:",omitempty"`
+	StorageKey string            `json:",omitempty"`
 	// S3 API: access keys and multipart uploads in progress.
 	S3Keys    []S3Key    `json:",omitempty"`
 	S3Uploads []S3Upload `json:",omitempty"`
@@ -482,6 +488,7 @@ type queue struct {
 	certLeases   map[string]certificateLease
 	gateSecret   []byte // with edgeOnly: signs the password cookies of projects
 	peerLinks    map[string]peerLink
+	storeClash   map[string]time.Time // devices with a folder number in use, since
 	netWatch     netWatch
 	flow         []flowHour
 	mainBytes    atomic.Uint64
@@ -894,6 +901,9 @@ func (q *queue) poll(p Poll, now time.Time, key string) ([]Job, error) {
 		defer q.notify()
 	}
 	q.nodes[p.Session] = presence{p.Node, now, key, old.IP}
+	if known && (old.Peer != p.Peer || old.PeerPin != p.PeerPin) {
+		delete(q.peerLinks, p.Name) // found out about a listener that is gone
+	}
 	if known && p.PeerReceived >= old.PeerReceived && p.RelayReceived >= old.RelayReceived && p.MeshBytes >= old.MeshBytes {
 		q.addFlow(now, flowHour{Direct: p.PeerReceived - old.PeerReceived, Relay: p.RelayReceived - old.RelayReceived, Mesh: p.MeshBytes - old.MeshBytes})
 	}
@@ -903,6 +913,7 @@ func (q *queue) poll(p Poll, now time.Time, key string) ([]Job, error) {
 		}
 		q.syncTopologyLocked(now)
 	}
+	q.adoptStore(p.Session, now)
 	q.stats.Polls++
 	if q.lastNames == nil || len(q.lastNames) > 10000 {
 		q.lastNames = map[string]string{}
@@ -1289,6 +1300,7 @@ type nodeStatus struct {
 	RelayReceived                uint64 `json:",omitempty"`
 	PeerForwarded                uint64 `json:",omitempty"`
 	PeerPort                     int    `json:",omitempty"`
+	NoPeer                       string `json:",omitempty"`
 	Tasks                        []nodeTask
 	Name, OS, GPU, Version       string
 	Level                        int
@@ -1392,6 +1404,7 @@ func (q *queue) status() any {
 		n.GPULimitMiB, n.StorageLimitMiB, n.MaxTasks = set.GPUMiB, set.StorageMiB, set.MaxTasks
 		n.Peer = p.Peer && q.peerOn()
 		n.PeerPort = p.PeerPort
+		n.NoPeer = q.peerOff(p.Node)
 		n.MeshHost = q.leadsMesh(p) != nil
 		n.PeerRelay = n.Peer && p.PeerRelay && len(q.peerAddrs(p)) > 0
 		n.PeerReceived, n.RelayReceived, n.PeerForwarded = p.PeerReceived, p.RelayReceived, p.PeerForwarded

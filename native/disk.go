@@ -1,6 +1,7 @@
 package main
 
 import (
+	"io/fs"
 	"log"
 	"os"
 	"path/filepath"
@@ -38,6 +39,30 @@ func workDir(sub string) string {
 
 // diskReserve keeps room for the system: 10% of the volume, at most 20 GiB.
 func diskReserve(totalMiB int) int { return min(totalMiB/10, 20<<10) }
+
+// heldMiB is the space chunks and disks of projects already take in the work
+// folder. Main counts them against the offer, so what is free now plus this is
+// what the device offers: otherwise every restart would count them twice.
+func heldMiB() int {
+	var n int64
+	for _, sub := range []string{"blobs", "volumes"} {
+		filepath.WalkDir(filepath.Join(workRoot, sub), func(_ string, e fs.DirEntry, err error) error {
+			if err == nil && e.Type().IsRegular() {
+				if i, err := e.Info(); err == nil {
+					n += i.Size()
+				}
+			}
+			return nil
+		})
+	}
+	return int(n >> 20)
+}
+
+// diskOffer is the disk to offer at launch.
+func diskOffer(want *amount, free, held, total int) int {
+	reserve := diskReserve(total)
+	return min(want.resolve(max(0, free+held-reserve)), max(0, total-reserve))
+}
 
 // freeDiskMiB measures the volume that holds path.
 func freeDiskMiB(path string) (free, total int) {

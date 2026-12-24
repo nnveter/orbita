@@ -193,7 +193,7 @@ func actionPerm(a request) string {
 		return permDevicesConfigure
 	case "issue", "join-issue", "connect-qr":
 		return permDevicesConnect
-	case "revoke", "join-revoke":
+	case "revoke", "join-revoke", "revoke-check":
 		return permDevicesRevoke
 	case "audit":
 		return permAuditView

@@ -18,7 +18,12 @@ const joinPath = (...parts) => parts.filter(Boolean).join('/');
 const fsApi = (body) => api('storage/fs', body);
 // size shows bytes in readable units; small files are not rounded to zero.
 const size = (b) => (b < 1024 ? `${b} Б` : b < 1048576 ? `${nf(b / 1024, b < 10240 ? 1 : 0)} КиБ` : gib(b / 1048576));
-const download = async (body) => (location.href = (await api('storage/link', body)).URL);
+const download = async (body) => {
+  // The browser would show an error page in place of the panel.
+  const f = body.IDs?.length === 1 && !body.Folders?.length && (data.Storage?.Files || []).find((x) => x.ID === body.IDs[0]);
+  if (f && f.Available < 1) throw new Error(`Файл сейчас недоступен: устройства с его данными не в сети${f.Away?.length ? ' (' + f.Away.join(', ') + ')' : ''}`);
+  location.href = (await api('storage/link', body)).URL;
+};
 
 /* Lede: usage against the user's limit */
 function storageLede() {
@@ -49,7 +54,7 @@ function usageBar() {
 }
 
 function copiesText(f) {
-  if (f.Available < 1) return [`<span class="badText">доступно ${Math.floor(f.Available * 100)}%</span>`, 'Часть данных недоступна: устройства с их копиями не в сети.'];
+  if (f.Available < 1) return [`<span class="badText">${f.Available ? `доступно ${Math.floor(f.Available * 100)}%` : 'недоступен'}</span>`, `${f.Available ? 'Часть данных недоступна' : 'Данные недоступны'}: устройства с их копиями не в сети${f.Away?.length ? ' (' + esc(f.Away.join(', ')) + ')' : ''}.`];
   if (f.OnMain) return ['<span class="warnText">ожидает переноса</span>', 'Часть данных временно хранит Main.'];
   const computers = new Set((data.Storage?.Devices || []).map((d) => d.Machine)).size;
   if (f.Copies < f.Replicas && computers && computers <= f.Copies)
@@ -171,17 +176,17 @@ ${trash ? `<button class="ghost danger" data-fempty ${sectionFiles().length ? ''
   const folderRow = (d) => {
     const meta = `${count(d.count, 'файл', 'файла', 'файлов')}, ${size(d.size)}`;
     return grid
-      ? `<div class="tile folder" data-fcd="${esc(d.path)}" data-fdrop="${esc(d.path)}" draggable="true" data-fdrag="D:${esc(d.path)}">${check('D:' + d.path)}${icon('folder', 28)}<b>${esc(baseName(d.path))}</b><small>${meta}</small></div>`
-      : `<tr class="folder" data-fcd="${esc(d.path)}" data-fdrop="${esc(d.path)}" draggable="true" data-fdrag="D:${esc(d.path)}"><td>${check('D:' + d.path)}</td><td><span class="fname">${icon('folder', 18)}<b>${esc(baseName(d.path))}</b>${d.explicit?.Replicas ? `<small class="muted">копий ${d.explicit.Replicas}</small>` : ''}</span></td><td>${size(d.size)}</td><td class="muted">${count(d.count, 'файл', 'файла', 'файлов')}</td><td></td><td><div class="ops"><button class="ghost icon hov" data-fzip="${esc(d.path)}" title="Скачать архивом" aria-label="Скачать архивом">${icon('download', 16)}</button><button class="ghost icon" data-fmenu="D:${esc(d.path)}" title="Действия" aria-label="Действия с папкой">⋯</button></div></td></tr>`;
+      ? `<div class="tile folder" data-fcd="${esc(d.path)}" data-fdrop="${esc(d.path)}" draggable="true" data-fdrag="D:${esc(d.path)}">${check('D:' + d.path)}${icon('folder', 28)}<b>${esc(baseName(d.path))}</b><small>${meta}</small><button class="ghost icon tileMenu" data-fmenu="D:${esc(d.path)}" title="Действия" aria-label="Действия: ${esc(baseName(d.path))}" aria-haspopup="menu" aria-expanded="false">${icon('more', 18)}</button></div>`
+      : `<tr class="folder" data-fcd="${esc(d.path)}" data-fdrop="${esc(d.path)}" draggable="true" data-fdrag="D:${esc(d.path)}"><td>${check('D:' + d.path)}</td><td><span class="fname">${icon('folder', 18)}<b>${esc(baseName(d.path))}</b>${d.explicit?.Replicas ? `<small class="muted">копий ${d.explicit.Replicas}</small>` : ''}</span></td><td>${size(d.size)}</td><td class="muted">${count(d.count, 'файл', 'файла', 'файлов')}</td><td></td><td><div class="ops"><button class="ghost icon hov" data-fzip="${esc(d.path)}" title="Скачать архивом" aria-label="Скачать архивом">${icon('download', 16)}</button><button class="ghost icon" data-fmenu="D:${esc(d.path)}" title="Действия" aria-label="Действия: ${esc(baseName(d.path))}" aria-haspopup="menu" aria-expanded="false">${icon('more', 18)}</button></div></td></tr>`;
   };
   const fileRow = (f) => {
     const [state, title] = copiesText(f);
     const name = searching || trash ? f.Name : baseName(f.Name);
     const tags = `${f.Encrypted ? '' : '<small class="chipTag" title="Файл загружен до включения постоянного шифрования; Main перешифрует его в фоне">шифруется</small>'}${f.Version ? `<small class="muted">версий ${f.Version + 1}</small>` : ''}${role === 'admin' && f.OwnerName ? `<span class="ownerTag">${esc(f.OwnerName)}</span>` : ''}`;
     return grid
-      ? `<div class="tile" data-fopen="${f.ID}" draggable="${!trash}" data-fdrag="${f.ID}">${check(f.ID)}${icon(fileIcon(f.Name), 28)}<b title="${esc(f.Name)}">${esc(name)}</b><small>${size(f.Size)}</small></div>`
+      ? `<div class="tile" data-fopen="${f.ID}" draggable="${!trash}" data-fdrag="${f.ID}">${check(f.ID)}${icon(fileIcon(f.Name), 28)}<b title="${esc(f.Name)}">${esc(name)}</b><small>${size(f.Size)}</small>${trash ? '' : `<button class="ghost icon tileMenu" data-fmenu="${f.ID}" title="Действия" aria-label="Действия: ${esc(baseName(f.Name))}" aria-haspopup="menu" aria-expanded="false">${icon('more', 18)}</button>`}</div>`
       : `<tr data-fopen="${f.ID}" draggable="${!trash}" data-fdrag="${f.ID}"><td>${check(f.ID)}</td><td><span class="fname">${icon(fileIcon(f.Name), 18)}<b title="${esc(f.Name)}">${esc(name)}</b>${tags}</span></td><td>${size(f.Size)}</td><td class="muted">${trash ? 'удалён ' + ago(f.Deleted) : ago(f.Created)}</td><td title="${title}">${trash ? '' : state}</td><td><div class="ops">${
-          trash ? `<button class="ghost" data-fone="restore" data-id="${f.ID}" title="Восстановить" aria-label="Восстановить">${icon('undo', 16)}</button>` : `<button class="ghost icon hov" data-fget="${f.ID}" title="Скачать" aria-label="Скачать">${icon('download', 16)}</button><button class="ghost icon hov" data-fsharefile="${f.ID}" title="Публичная ссылка" aria-label="Публичная ссылка">${icon('link', 16)}</button><button class="ghost icon" data-fmenu="${f.ID}" title="Действия" aria-label="Действия с файлом">⋯</button>`
+          trash ? `<button class="ghost" data-fone="restore" data-id="${f.ID}" title="Восстановить" aria-label="Восстановить">${icon('undo', 16)}</button>` : `<button class="ghost icon hov" data-fget="${f.ID}" title="Скачать" aria-label="Скачать">${icon('download', 16)}</button><button class="ghost icon hov" data-fsharefile="${f.ID}" title="Публичная ссылка" aria-label="Публичная ссылка">${icon('link', 16)}</button><button class="ghost icon" data-fmenu="${f.ID}" title="Действия" aria-label="Действия: ${esc(baseName(f.Name))}" aria-haspopup="menu" aria-expanded="false">${icon('more', 18)}</button>`
         }</div></td></tr>`;
   };
   const all = folders.length + files.length;
@@ -261,6 +266,20 @@ async function loadUsage(force) {
   usageState.busy = false;
   if (view === 'storage' && fsState.section === 'place') renderStorage();
 }
+// Every program names what it is kept for, with the way there.
+const codeKinds = { source: 'исходники проекта', build: 'сборка проекта', task: 'программа задачи', template: 'шаблон', chain: 'цепочка', rule: 'правило', schedule: 'расписание', site: 'сайт', held: 'загружена, но не запущена' };
+function codeUse(x) {
+  const name = esc(x.Name || codeKinds[x.Kind]);
+  const to = { source: `#hosting/${x.ID}/deployments`, build: `#hosting/${x.ID}/deployments`, template: `#new/templates/${x.ID}`, chain: `#jobs/chains/${x.ID}` }[x.Kind];
+  return x.Kind === 'task' ? `<button class="link" data-open="${esc(x.ID)}">${name}</button>` : to ? `<a class="link" href="${esc(to)}">${name}</a>` : name;
+}
+function codeRow(x) {
+  const uses = x.Uses || [];
+  const kinds = [...new Set(uses.map((u) => codeKinds[u.Kind]))].join(', ');
+  const links = uses.slice(0, 5).map(codeUse).join(', ') + (uses.length > 5 ? ` и ещё ${uses.length - 5}` : '');
+  const who = x.Owner && may('storage.files') ? `<span class="ownerTag">${esc(x.Owner)}</span> ` : '';
+  return `<tr><td><b>${esc(x.Name || 'Без названия')}</b><small>${who}${kinds}: ${links}</small></td><td>${size(x.Size)}</td><td class="muted">${x.Time ? ago(x.Time) : ''}</td><td><div class="ops">${x.Keep ? `<small>${esc(x.Keep)}</small>` : `<button class="ghost danger" data-fcodedel="${x.Digest}">Удалить</button>`}</div></td></tr>`;
+}
 function usageSection() {
   loadUsage();
   const u = usageState.data;
@@ -271,19 +290,20 @@ function usageSection() {
     ['Versions', 'Прежние версии', 268, 'Сохраняются при перезаписи файла.'],
     ['Trash', 'Корзина', 325, `Стирается через ${data.Storage?.TrashDays || 7} дней.`],
     ['Uploads', 'Незавершённые загрузки', 45, 'Удаляются через сутки.'],
-    ['Code', 'Код и сборки', 182, 'Программы задач и версии проектов.'],
-    ['Loose', 'Ожидает удаления', 20, 'Удаление выполняется в фоновом режиме.'],
+    ['Code', 'Код и сборки', 182, 'Программы задач и шаблонов, исходники и сборки проектов.'],
+    ['Loose', 'Ожидает удаления', 20, 'Стирается автоматически, обычно в течение 10–15 минут.'],
   ].filter(([k]) => u[k].Count);
   const total = groups.reduce((s, [k]) => s + u[k].Stored, 0) + lost;
   const all = [...groups.map(([k, t, h, d]) => ({ t, h, d, k, n: u[k].Count, size: u[k].Size, stored: u[k].Stored })), ...(lost ? [{ t: 'Неучтённые данные', h: 0, d: 'Части, отсутствующие в каталоге Main.', k: 'Unknown', n: u.Unknown.reduce((s, x) => s + x.Count, 0), size: lost, stored: lost }] : [])];
-  const items = (k, title, head, row, action = '') => (u[k].Items?.length ? `<details class="more fgroup usageGroup" ${usageState.open?.[k] ? 'open' : ''} data-ugroup="${k}"><summary>${title}<small>${count(u[k].Count, 'запись', 'записи', 'записей')}, ${size(u[k].Size)}</small></summary>${head}${action ? `<div class="row">${action}</div>` : ''}<div class="tableWrap"><table class="files"><tbody>${u[k].Items.map(row).join('')}</tbody></table></div>${u[k].Count > u[k].Items.length ? `<p class="hint">Показаны наибольшие: ${u[k].Items.length} из ${u[k].Count}.</p>` : ''}</details>` : '');
+  const items = (k, title, head, row, action = '') => (u[k].Items?.length ? `<details class="more fgroup usageGroup" ${usageState.open?.[k] ? 'open' : ''} data-ugroup="${k}"><summary>${title}<small>${count(u[k].Count, 'запись', 'записи', 'записей')}, ${size(u[k].Size)}</small></summary>${head}${action ? `<div class="usageAct">${action}</div>` : ''}<div class="tableWrap"><table class="files usageTable"><tbody>${u[k].Items.map(row).join('')}</tbody></table></div>${u[k].Count > u[k].Items.length ? `<p class="hint">Показаны наибольшие: ${u[k].Items.length} из ${u[k].Count}.</p>` : ''}</details>` : '');
   const who = (x) => (x.Owner && may('storage.files') ? ` <span class="ownerTag">${esc(x.Owner)}</span>` : '');
   return `<div class="block"><div class="head"><h2>${may('storage.files') ? 'Использование' : 'Занято'}: ${size(total)}</h2><button class="ghost" data-fusage>${icon('repeat', 16)}Пересчитать</button></div>
 <div class="usageBar" role="img" aria-label="Состав хранилища">${all.map((x) => `<i style="flex:${Math.max(x.stored, total / 200)};--h:${x.h}" title="${x.t}: ${size(x.stored)}"></i>`).join('')}</div>
 <ul class="usageList">${all.map((x) => `<li><i style="--h:${x.h}"></i><span><b>${x.t}</b><small>${x.d}</small></span><span class="num"><b>${size(x.size)}</b><small>${x.stored !== x.size ? `с копиями ${size(x.stored)}` : count(x.n, 'запись', 'записи', 'записей')}</small></span></li>`).join('') || '<li><span style="grid-column: 1 / -1">Хранилище пусто.</span></li>'}</ul></div>
-${items('Versions', 'Прежние версии', '<p class="hint">Отметка «без файла» указывает на удалённый файл с сохранённой версией.</p>', (x) => `<tr><td><b>${esc(x.Name)}</b>${x.Lost ? ' <span class="warnTag">без файла</span>' : ''}${who(x)}</td><td>${size(x.Size)}</td><td class="muted">заменена ${ago(x.Time)}</td><td><div class="ops"><button class="ghost" data-fver="${x.ID}">Вернуть</button><button class="ghost danger" data-fverdel="${x.ID}">Удалить</button></div></td></tr>`, '<button class="ghost danger" data-fverdel="">Удалить все версии</button>')}
+${items('Versions', 'Прежние версии', '<p class="hint">Отметка «без файла» указывает на удалённый файл с сохранённой версией.</p>', (x) => `<tr><td><b>${esc(x.Name)}</b>${x.Lost ? ' <span class="warnTag">без файла</span>' : ''}${who(x)}</td><td>${size(x.Size)}</td><td class="muted">заменена ${ago(x.Time)}</td><td><div class="ops"><button class="ghost" data-fver="${x.ID}">Вернуть</button><button class="ghost danger" data-fverdel="${x.ID}">Удалить</button></div></td></tr>`, '<button class="danger" data-fverdel="">Удалить все версии</button>')}
 ${items('Uploads', 'Незавершённые загрузки', '', (x) => `<tr><td><b>${esc(x.Name)}</b>${who(x)}</td><td>${size(x.Size)}</td><td class="muted">начата ${ago(x.Time)}</td><td><div class="ops"><button class="ghost danger" data-fupdel="${x.ID}">Удалить</button></div></td></tr>`)}
-${items('Code', 'Код и сборки', '', (x) => `<tr><td><b>${esc(x.Name || 'Без названия')}</b>${who(x)}</td><td>${size(x.Size)}</td><td class="muted">${{ source: 'исходники проекта', build: 'сборка проекта', task: 'программа задачи' }[x.Kind]}, ${ago(x.Time)}</td><td><div class="ops">${x.Kind === 'task' ? `<button class="ghost" data-open="${x.ID}">Открыть задачу</button>` : `<a class="button ghost" href="#hosting/${x.ID}/deployments">Открыть проект</a>`}</div></td></tr>`)}
+${items('Code', 'Код и сборки', '<p class="hint">Программа хранится, пока на неё ссылается хотя бы одна запись. При удалении стираются также связанные завершённые задачи, цепочки и прежние версии проектов.</p>', codeRow, u.Code.Free ? `<button class="danger" data-fcodedel="" data-n="${u.Code.Free}">Удалить неиспользуемое, ${size(u.Code.FreeSize)}</button>` : '')}
+${u.Away?.length ? `<div class="block"><div class="head"><h2>Удалённые данные на отключённых устройствах</h2></div><p class="hint">Копии стираются при подключении устройства. Если оно больше не вернётся, записи можно убрать.</p><div class="hostlist">${u.Away.map((x) => `<div class="hostrow"><div class="who"><b><span>${esc(x.Device)}</span></b><small>${count(x.Count, 'часть', 'части', 'частей')}, ${size(x.Size)}</small></div><div></div><div class="ops">${may('storage.manage') ? `<button class="ghost danger" data-faway="${esc(x.Device)}">Не ждать устройство</button>` : ''}</div></div>`).join('')}</div></div>` : ''}
 ${lost ? `<div class="block"><div class="head"><h2>Неучтённые данные</h2></div><p class="hint">Данные не удаляются автоматически. После восстановления Main из резервной копии перед удалением проверьте наличие всех файлов.</p><div class="hostlist">${u.Unknown.map((x) => `<div class="hostrow"><div class="who"><b><span>${esc(x.Device)}</span></b><small>${count(x.Count, 'часть', 'части', 'частей')}, ${size(x.Size)}</small></div><div></div><div class="ops"><button class="ghost danger" data-funknown="${esc(x.Device)}" ${x.Online ? '' : 'disabled title="Устройство не в сети"'}>Удалить с устройства</button></div></div>`).join('')}</div></div>` : ''}`;
 }
 
@@ -317,7 +337,8 @@ function devicesSection() {
     .join('');
   return `<div class="block"><div class="head"><h2>Устройства хранения</h2><button class="ghost" data-fscrub ${sc.Running ? 'disabled' : ''}>${icon('check', 16)}${sc.Running ? 'Идёт проверка' : 'Проверить целостность'}</button></div>
 ${scrubState(sc)}
-${repair.Unavailable ? `<p class="fit wait">${count(repair.Unavailable, 'часть', 'части', 'частей')} данных недоступны. Требуется включить устройства, на которых они размещены.</p>` : ''}
+${lostFiles()}
+${repair.Unavailable && !lostNow().length ? `<p class="fit wait">${count(repair.Unavailable, 'часть', 'части', 'частей')} данных недоступны. Требуется включить устройства, на которых они размещены.</p>` : ''}
 ${repair.WaitingForDevice ? `<p class="fit wait">${count(repair.WaitingForDevice, 'часть', 'части', 'частей')} данных ${plural(repair.WaitingForDevice, 'хранится', 'хранятся', 'хранятся')} в меньшем числе копий, чем задано. Подключите дополнительный компьютер или бакет S3.</p>` : ''}
 ${repair.Grace ? `<p class="quiet">Недавно отключилось устройств: ${repair.Grace}. Восстановление копий начнётся через 5 минут.</p>` : ''}
 ${repair.Checking || repair.Queued ? `<p class="quiet">Сверяется устройств: ${repair.Checking}, в очереди на перенос и очистку: ${count(repair.Queued, 'часть', 'части', 'частей')}.</p>` : ''}
@@ -328,6 +349,17 @@ ${buckets ? `<div class="hostlist">${buckets}</div>` : '<p class="quiet">Хра�
 </div>`;
 }
 
+// lostFiles names the files nobody can read now, and what would help.
+const lostNow = () => (data.Storage?.Files || []).filter((f) => !f.Deleted && f.Available < 1);
+function lostFiles() {
+  const files = lostNow();
+  if (!files.length) return '';
+  const away = [...new Set(files.flatMap((f) => f.Away || []))];
+  return `<div class="lostBox"><b>${count(files.length, 'файл недоступен', 'файла недоступны', 'файлов недоступны')}, ${size(files.reduce((s, f) => s + f.Size, 0))}</b>
+<p>${away.length ? `Все копии находятся на отключённых устройствах: ${esc(away.join(', '))}. Включите любое из них или подключите заново, в том числе под другим именем: данные найдутся, если его рабочая папка сохранилась.` : 'Копий не осталось ни на одном устройстве.'} Восстановить файлы без этих устройств нельзя.</p>
+<ul>${files.slice(0, 5).map((f) => `<li><button class="link" data-fopen="${f.ID}">${esc(f.Name)}</button> <small>${size(f.Size)}</small></li>`).join('')}${files.length > 5 ? `<li><small>и ещё ${files.length - 5}</small></li>` : ''}</ul>
+${may('storage.files') ? '<button class="danger" data-flost>Убрать недоступные файлы</button>' : ''}</div>`;
+}
 // holderState describes a device or bucket taken out of service.
 function holderState(drain, maint, until, stored, bucket = false, extra = 0) {
   if (maint) return `; <b class="warnText">обслуживание${until ? ' до ' + new Date(until * 1000).toLocaleString('ru-RU', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : ', без срока, данные остаются на месте'}</b>`;
@@ -654,67 +686,151 @@ function folderPicker(action, ids, folders) {
   };
 }
 
+// menuFor lists what can be done with a file or folder: getting it, putting it
+// in order, using it, and apart from them deleting it. A row of a selection
+// opens the menu of the whole selection.
 function menuFor(target, at) {
   const folder = target.startsWith('D:');
   const id = folder ? target.slice(2) : target;
   const f = folder ? null : data.Storage.Files.find((x) => x.ID === id);
-  const items = folder
-    ? [
-        ['open', 'Открыть'],
-        ['rename', 'Переименовать'],
-        ['move', 'Переместить'],
-        ['copy', 'Копировать'],
-        ['zip', 'Скачать архивом'],
-        ['settings', 'Число копий для папки'],
-        ['share', 'Публичная ссылка'],
-        ...(fsState.section === 'mine' ? [['grant', 'Дать доступ пользователю']] : []),
-        ...(can('compute') || role !== 'tenant' ? [['process', 'Обработать все файлы'], ['template', 'Запустить шаблон'], ['rule', 'Создать правило обработки']] : []),
-        ...(fsState.section === 'mine' ? [['life', 'Правило хранения']] : []),
-        ['delete', 'Удалить'],
-      ]
-    : [
-        ['open', 'Подробнее'],
-        ['download', 'Скачать'],
-        ['rename', 'Переименовать'],
-        ['move', 'Переместить'],
-        ['copy', 'Копировать'],
-        ['share', 'Публичная ссылка'],
-        ...(can('compute') || role !== 'tenant' ? [['process', 'Обработать'], ['template', 'Запустить шаблон'], ['rule', 'Создать правило обработки']] : []),
-        ['delete', 'Удалить'],
-      ];
-  popMenu(items, at, (k) => fileAction(k, folder, id, f));
+  const n = fsState.selected.size;
+  if (n > 1 && fsState.selected.has(target))
+    return popMenu(
+      [
+        ['zip', 'Скачать архивом', 'download'],
+        null,
+        ['move', 'Переместить', 'move'],
+        ['copy', 'Копировать', 'copy'],
+        ['copies', 'Число копий', 'storage'],
+        null,
+        ['delete', 'Удалить', 'trash', 'в корзину'],
+      ],
+      at,
+      (k) => fsClick.fbulk({ fbulk: k }),
+      { icon: 'check', title: `Выбрано: ${n}`, note: 'Действие применяется ко всем' },
+    );
+  if (!folder && !f) return;
+  const mine = fsState.section === 'mine';
+  const compute = can('compute') || role !== 'tenant';
+  const copies = folder ? data.Storage.Folders?.find((x) => x.Path === id && !x.Shared)?.Replicas : 0;
+  const groups = [
+    [
+      folder ? ['open', 'Открыть', 'folder'] : ['open', 'Подробнее', 'eye'],
+      folder ? ['zip', 'Скачать архивом', 'download'] : ['download', 'Скачать', 'download'],
+      ['share', 'Публичная ссылка', 'link'],
+      folder && mine && ['grant', 'Дать доступ', 'users'],
+    ],
+    [
+      ['rename', 'Переименовать', 'edit'],
+      ['move', 'Переместить', 'move'],
+      ['copy', 'Копировать', 'copy'],
+    ],
+    [
+      compute && ['process', folder ? 'Обработать все файлы' : 'Обработать', 'tasks'],
+      compute && ['template', 'Запустить шаблон', 'play'],
+      compute && ['rule', 'Обрабатывать новые', 'repeat', 'правило'],
+    ],
+    [folder && ['settings', 'Число копий', 'storage', copies ? String(copies) : ''], folder && mine && ['life', 'Срок хранения', 'clock', 'правило']],
+    [['delete', 'Удалить', 'trash', 'в корзину']],
+  ];
+  const items = groups
+    .map((g) => g.filter(Boolean))
+    .filter((g) => g.length)
+    .flatMap((g, i) => (i ? [null, ...g] : g));
+  const inside = folder ? data.Storage.Files.filter((x) => !x.Deleted && x.Name.startsWith(id + '/')) : [];
+  popMenu(items, at, (k) => fileAction(k, folder, id, f), {
+    icon: folder ? 'folder' : fileIcon(f.Name),
+    title: baseName(folder ? id : f.Name),
+    note: folder ? `${count(inside.length, 'файл', 'файла', 'файлов')}, ${size(inside.reduce((s, x) => s + x.Size, 0))}` : `${size(f.Size)}, ${ago(f.Created)}`,
+  });
 }
-// popMenu shows actions next to a button or under the pointer.
-function popMenu(items, at, run) {
-  document.querySelector('.fsmenu')?.remove();
+// popMenu shows actions next to a button or under the pointer; on a phone
+// they come up from the bottom edge. An item is [key, text, icon, note], null
+// a line between groups; head names what they apply to.
+let shutMenu = null;
+function popMenu(items, at, run, head) {
+  const button = at.getBoundingClientRect ? at : null;
+  const own = button && (button.dataset.fmenu || button);
+  const again = own && shutMenu?.own === own;
+  shutMenu?.();
+  if (again) return; // the same button closes its menu
   const m = document.createElement('div');
   m.className = 'fsmenu';
-  m.setAttribute('role', 'menu');
-  m.innerHTML = items.map(([k, t]) => `<button role="menuitem" data-fact="${k}" class="${k === 'delete' ? 'danger' : ''}">${t}</button>`).join('');
+  m.popover = 'manual'; // above everything; closing is handled below
+  m.innerHTML = `${head ? `<header>${icon(head.icon, 20)}<div><b title="${esc(head.title)}">${esc(head.title)}</b><small>${esc(head.note)}</small></div></header>` : ''}<div role="menu" aria-label="${esc(head ? 'Действия: ' + head.title : 'Действия')}">${items
+    .map((x) => (x ? `<button type="button" role="menuitem" tabindex="-1" data-fact="${x[0]}" class="${x[0] === 'delete' ? 'danger' : ''}">${x[2] ? icon(x[2], 17) : ''}<span>${x[1]}</span>${x[3] ? `<small>${esc(x[3])}</small>` : ''}</button>` : '<hr>'))
+    .join('')}</div>`;
   document.body.append(m);
-  const r = at.x !== undefined && !at.getBoundingClientRect ? { bottom: at.y - 4, right: at.x + m.offsetWidth } : at.getBoundingClientRect();
-  m.style.top = Math.max(8, Math.min(innerHeight - m.offsetHeight - 8, r.bottom + 4)) + 'px';
-  m.style.left = Math.max(8, Math.min(innerWidth - m.offsetWidth - 8, r.right - m.offsetWidth)) + 'px';
-  m.querySelector('button').focus();
+  m.showPopover();
+  if (!matchMedia('(width < 620px)').matches) {
+    const r = button ? button.getBoundingClientRect() : { top: at.y, bottom: at.y, left: at.x, right: at.x };
+    const w = m.offsetWidth,
+      h = m.offsetHeight,
+      gap = button ? 6 : 2;
+    const below = r.bottom + gap + h <= innerHeight - 8,
+      above = r.top - gap - h >= 8;
+    const x = button ? r.right - w : r.left + w > innerWidth - 8 ? r.left - w : r.left;
+    m.style.left = Math.max(8, Math.min(innerWidth - w - 8, x)) + 'px';
+    m.style.top = Math.max(8, below ? r.bottom + gap : above ? r.top - gap - h : innerHeight - h - 8) + 'px';
+    m.classList.toggle('above', !below && above);
+  }
+  button?.setAttribute('aria-expanded', 'true');
+  const outside = (e) => {
+    const r = m.getBoundingClientRect();
+    if (m.contains(e.target) && (e.target !== m || (e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom))) return;
+    if (button && e.target.closest?.('[data-fmenu],[data-fadd]') && own === (e.target.closest('[data-fmenu]')?.dataset.fmenu || e.target.closest('[data-fadd]'))) return;
+    close();
+    // The press that closes the menu does not open the row under it.
+    if (e.button === 0 && !e.target.closest?.('button,a,input,select,textarea,label')) {
+      const eat = (c) => (c.stopPropagation(), c.preventDefault());
+      addEventListener('click', eat, { capture: true, once: true });
+      addEventListener('pointerup', () => setTimeout(() => removeEventListener('click', eat, true), 0), { once: true });
+    }
+  };
+  const moved = (e) => (e.type === 'scroll' && m.contains(e.target)) || close();
+  const close = (back) => {
+    if (shutMenu !== close) return;
+    shutMenu = null;
+    removeEventListener('pointerdown', outside, true);
+    removeEventListener('scroll', moved, true);
+    removeEventListener('resize', moved);
+    m.remove();
+    // The list may have been drawn anew: its button is another one now.
+    const b = button?.isConnected ? button : button?.dataset.fmenu ? [...document.querySelectorAll('[data-fmenu]')].find((x) => x.dataset.fmenu === button.dataset.fmenu) : null;
+    b?.setAttribute('aria-expanded', 'false');
+    if (back) b?.focus();
+  };
+  close.own = own;
+  shutMenu = close;
+  addEventListener('pointerdown', outside, true);
+  addEventListener('scroll', moved, true);
+  addEventListener('resize', moved);
+  const all = [...m.querySelectorAll('[role=menuitem]')];
+  all[0].focus({ preventScroll: true });
   m.onclick = async (e) => {
     const b = e.target.closest('[data-fact]');
     if (!b) return;
-    m.remove();
+    close(true);
     try {
       await run(b.dataset.fact);
     } catch (err) {
       fail(err);
     }
   };
+  m.onpointermove = (e) => e.pointerType === 'mouse' && e.target.closest('[role=menuitem]')?.focus({ preventScroll: true });
   m.onkeydown = (e) => {
-    if (e.key === 'Escape') m.remove(), at.focus?.();
-    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-      e.preventDefault();
-      const bs = [...m.querySelectorAll('button')];
-      bs[(bs.indexOf(document.activeElement) + (e.key === 'ArrowDown' ? 1 : bs.length - 1)) % bs.length].focus();
-    }
+    const i = all.indexOf(document.activeElement);
+    const to = { ArrowDown: i + 1, ArrowUp: i < 0 ? all.length - 1 : i - 1, Home: 0, End: all.length - 1 }[e.key];
+    if (to !== undefined) all[(to + all.length) % all.length].focus();
+    else if (e.key === 'Escape' || e.key === 'Tab') close(true);
+    else if (e.key.length === 1 && e.key !== ' ' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      // A letter goes to the next action that begins with it.
+      const next = [...all.slice(i + 1), ...all.slice(0, i + 1)].find((b) => b.querySelector('span').textContent.toLowerCase().startsWith(e.key.toLowerCase()));
+      next?.focus();
+    } else return;
+    e.preventDefault();
+    e.stopPropagation();
   };
-  setTimeout(() => document.addEventListener('click', () => m.remove(), { once: true }), 0);
 }
 
 function formModal(title, html, submit) {
@@ -927,7 +1043,7 @@ const fsClick = {
     renderStorage();
   },
   fzip: (d) => download({ Folder: d.fzip }),
-  fadd: (d, e, b) => (e.stopPropagation(), popMenu([['files', 'Файлы'], ['dir', 'Папку целиком'], ['url', 'По ссылке из интернета']], b, (k) => ({ files: () => pickFiles(false), dir: () => pickFiles(true), url: fsClick.fimport })[k]())),
+  fadd: (d, e, b) => (e.stopPropagation(), popMenu([['files', 'Файлы', 'file'], ['dir', 'Папку целиком', 'folder'], ['url', 'По ссылке из интернета', 'link']], b, (k) => ({ files: () => pickFiles(false), dir: () => pickFiles(true), url: fsClick.fimport })[k]())),
   fcd: (d) => cd(d.fcd),
   fopen: (d) => openFile(d.fopen),
   fview(d) {
@@ -1002,6 +1118,25 @@ const fsClick = {
   async fupdel(d) {
     await api('storage/uploads-delete', { IDs: [d.fupdel] });
     toast('Загрузка удалена');
+    loadUsage(true);
+  },
+  async fcodedel(d) {
+    const all = !d.fcodedel;
+    if (!(await ask(all ? 'Удалить неиспользуемый код и сборки?' : 'Удалить программу?', `${all ? `Записей: ${d.n}. ` : ''}Удаляются также связанные завершённые задачи с журналами, цепочки и прежние версии проектов. Файлы результатов и работающие версии останутся. Операция необратима.`, 'Удалить'))) return;
+    const r = await api('storage/code-delete', all ? { Action: 'all' } : { IDs: [d.fcodedel] });
+    toast(r.Deleted ? `Удалено записей: ${r.Deleted}, ${size(r.Size)}` : 'Нет данных для удаления');
+    loadUsage(true);
+  },
+  async flost() {
+    const files = lostNow();
+    if (!(await ask(`Убрать недоступные файлы: ${files.length}?`, `Файлы попадут в корзину и будут стёрты через ${data.Storage?.TrashDays || 7} дней. Если устройства вернутся раньше, файлы можно восстановить.`, 'Убрать'))) return;
+    await fsApi({ Action: 'delete', IDs: files.map((f) => f.ID) });
+    toast('Перемещено в корзину');
+  },
+  async faway(d) {
+    if (!(await ask('Не ждать устройство ' + d.faway + '?', 'Main забудет об удалённых данных на нём. Если устройство вернётся, они появятся в неучтённых.', 'Не ждать'))) return;
+    await api('storage/away-forget', { Name: d.faway });
+    toast('Записи удалены');
     loadUsage(true);
   },
   async funknown(d) {

@@ -2,7 +2,7 @@
 $ErrorActionPreference = 'Stop'
 Set-Location -LiteralPath $PSScriptRoot
 $exe = Join-Path $PSScriptRoot 'bin\cluster.exe'
-$image = 'local/cluster-node:1.9'
+$image = 'local/cluster-node:1.9.1'
 $tag = [Guid]::NewGuid().ToString('N').Substring(0,10)
 $main = "cluster-demo-$tag"
 $worker = "worker-demo-$tag"

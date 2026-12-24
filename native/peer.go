@@ -76,6 +76,7 @@ type peerListener struct {
 	net.Listener
 	pin, dir string
 	relay    bool
+	dead     atomic.Bool // stopped accepting on its own
 	mesh     atomic.Pointer[meshWorker]
 	meshQ    *connQueue
 	mu       sync.Mutex
@@ -119,11 +120,26 @@ func (p *peerListener) Close() error {
 }
 
 func (p *peerListener) accept() {
+	failed := 0
 	for {
 		c, err := p.Accept()
-		if err != nil {
+		if errors.Is(err, net.ErrClosed) {
+			p.dead.Store(true)
 			return
 		}
+		if err != nil {
+			// Out of descriptors for a moment, or the network went away. A
+			// listener that does not recover is opened anew (applyPeer).
+			if failed++; failed >= 10 {
+				log.Printf("peer: listener stopped: %v", err)
+				p.dead.Store(true)
+				p.Close()
+				return
+			}
+			time.Sleep(time.Duration(failed) * 50 * time.Millisecond)
+			continue
+		}
+		failed = 0
 		select {
 		case p.slots <- struct{}{}:
 			go func() { defer func() { <-p.slots }(); p.handle(c) }()

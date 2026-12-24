@@ -7,7 +7,6 @@ package main
 // a break from the last stored chunk.
 
 import (
-	"archive/zip"
 	"crypto/rand"
 	"errors"
 	"fmt"
@@ -686,6 +685,15 @@ func (q *queue) openChunk(f StoredFile, i int, offset, length int64) (io.ReadClo
 // serveStored answers a download with ranges; inline shows the file in the
 // browser (images, video, text).
 func (q *queue) serveStored(w http.ResponseWriter, r *http.Request, f StoredFile, inline bool) {
+	q.Lock()
+	_, missing := q.awayOf(f, q.reachable)
+	q.Unlock()
+	// A range may lie in the parts at hand; a whole file would break off.
+	if missing && r.Header.Get("Range") == "" {
+		w.Header().Set("Retry-After", "60")
+		http.Error(w, fileAway, http.StatusServiceUnavailable)
+		return
+	}
 	serveStoredReader(w, r, f, inline, q.openFile(f))
 }
 
@@ -720,46 +728,25 @@ func (q *queue) serveFolderZip(w http.ResponseWriter, folder string, owner *stri
 		}
 	}
 	q.Unlock()
-	name := path.Base(folder)
-	if folder == "" {
-		name = "storage"
-	}
 	http.NewResponseController(w).SetWriteDeadline(time.Time{})
-	w.Header().Set("Content-Type", "application/zip")
-	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename*=UTF-8''%s.zip", urlPathEscape(name)))
-	zw := zip.NewWriter(w)
-	defer zw.Close()
-	for _, f := range files {
-		rel := strings.TrimPrefix(strings.TrimPrefix(f.Name, folder), "/")
-		h := &zip.FileHeader{Name: rel, Method: zip.Store, Modified: f.modTime()}
-		h.UncompressedSize64 = uint64(f.Size)
-		out, err := zw.CreateHeader(h)
-		if err != nil {
-			return
-		}
-		rd := q.openFile(f)
-		_, err = io.Copy(out, rd)
-		rd.Close()
-		if err != nil {
-			return
-		}
+	zipHeaders(w, folder)
+	entries := make([]zipEntry, len(files))
+	for i, f := range files {
+		entries[i] = zipEntry{strings.TrimPrefix(strings.TrimPrefix(f.Name, folder), "/"), f}
 	}
+	q.writeZip(w, entries)
 }
 
 // serveSelectionZip sends chosen files and folders as one archive; a folder
 // keeps its name inside the archive.
 func (q *queue) serveSelectionZip(w http.ResponseWriter, ids, folders []string, owner *string) {
-	type entry struct {
-		name string
-		f    StoredFile
-	}
-	var files []entry
+	var files []zipEntry
 	seen := map[string]bool{}
 	q.Lock()
 	for _, id := range ids {
 		if f := q.storedFile(id); f != nil && f.live() && q.visible(*f, owner) && !seen[f.ID] {
 			seen[f.ID] = true
-			files = append(files, entry{path.Base(f.Name), *f})
+			files = append(files, zipEntry{path.Base(f.Name), *f})
 		}
 	}
 	for _, dir := range folders {
@@ -767,7 +754,7 @@ func (q *queue) serveSelectionZip(w http.ResponseWriter, ids, folders []string, 
 		for _, f := range q.Files {
 			if f.live() && under(f.Name, dir) && q.visible(f, owner) && !seen[f.ID] {
 				seen[f.ID] = true
-				files = append(files, entry{strings.TrimPrefix(strings.TrimPrefix(f.Name, parentOf(dir)), "/"), f})
+				files = append(files, zipEntry{strings.TrimPrefix(strings.TrimPrefix(f.Name, parentOf(dir)), "/"), f})
 			}
 		}
 	}
@@ -775,22 +762,7 @@ func (q *queue) serveSelectionZip(w http.ResponseWriter, ids, folders []string, 
 	http.NewResponseController(w).SetWriteDeadline(time.Time{})
 	w.Header().Set("Content-Type", "application/zip")
 	w.Header().Set("Content-Disposition", "attachment; filename=orbita.zip")
-	zw := zip.NewWriter(w)
-	defer zw.Close()
-	for _, e := range files {
-		h := &zip.FileHeader{Name: e.name, Method: zip.Store, Modified: e.f.modTime()}
-		h.UncompressedSize64 = uint64(e.f.Size)
-		out, err := zw.CreateHeader(h)
-		if err != nil {
-			return
-		}
-		rd := q.openFile(e.f)
-		_, err = io.Copy(out, rd)
-		rd.Close()
-		if err != nil {
-			return
-		}
-	}
+	q.writeZip(w, files)
 }
 
 // previewText returns up to 64 KiB of a file from offset.

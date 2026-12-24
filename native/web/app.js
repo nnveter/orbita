@@ -158,6 +158,8 @@ const audits = {
   'project-hook-delete': 'Отключение адреса развёртывания',
   'project-notify-test': 'Проверка уведомлений',
   'storage-version-delete': 'Удаление старых версий',
+  'storage-code-delete': 'Удаление кода и сборок',
+  'storage-away-forget': 'Отказ от ожидания устройства',
   'storage-unknown-delete': 'Удаление неучтённых данных устройства',
   'storage-upload': 'Загрузка файла',
   'storage-mkdir': 'Создание папки',
@@ -917,7 +919,7 @@ function attentionItems() {
   };
   const outGroups = whole(out);
   for (const g of outGroups)
-    for (const s of groupStatuses(g).filter((s) => s.kind && s.kind !== 'empty')) add(s.tone === 'bad' ? 'bad' : s.kind === 'rest' ? 'warn' : 'info', `${g.name}: ${lowerFirst(s.text)}`, s.title + '.', `data-gop="return" data-gkey="${esc(g.key)}"`, 'Вернуть');
+    for (const s of groupStatuses(g).filter((s) => s.kind && s.kind !== 'empty')) add(s.tone === 'bad' ? 'bad' : s.kind === 'rest' ? 'warn' : 'info', `${g.name}: ${lowerFirst(s.text)}`, s.title + '.', ...(s.kind === 'full' ? ['data-go="nodes"', 'Устройства'] : [`data-gop="return" data-gkey="${esc(g.key)}"`, 'Вернуть']));
   for (const n of rest(outGroups).filter(out)) {
     const s = out(n);
     add(s.tone === 'bad' ? 'bad' : s.kind === 'rest' ? 'warn' : 'info', `${n.Name}: ${lowerFirst(s.text)}`, s.title + '.', 'data-go="nodes"', 'Устройства');
@@ -1098,7 +1100,7 @@ function storeState(d) {
   if (!d) return null;
   if (d.Maintenance)
     return { kind: 'rest', tone: 'warn', text: 'Хранение приостановлено' + (d.MaintenanceUntil ? ' ' + untilText(d.MaintenanceUntil) : ''), title: 'Размещённые данные сохраняются, новые не записываются' };
-  if (!d.Draining) return null;
+  if (!d.Draining) return d.Full ? { kind: 'full', tone: 'warn', text: 'Нет места для хранения', title: 'Новые копии не записываются. Увеличьте объём диска для хранилища или освободите место' } : null;
   if (d.Blocked) return { kind: 'blocked', tone: 'bad', text: 'Перенос данных невозможен', title: 'Требуется другой компьютер или хранилище S3. Единственные копии не удаляются' };
   const left = d.StoredMiB + d.UnknownMiB;
   if (left || d.Files || d.Unknown) return { kind: 'drain', tone: 'busy', text: 'Данные переносятся' + (left ? ', осталось ' + gib(left) : ''), title: 'До завершения переноса устройство должно оставаться включённым' };
@@ -1120,7 +1122,7 @@ function groupStatuses(g) {
   for (const [kind, xs] of by) {
     const left = xs.reduce((s, x) => s + x.d.StoredMiB + x.d.UnknownMiB, 0);
     const same = xs.every((x) => x.s.text === xs[0].s.text);
-    const text = kind === 'drain' ? 'Данные переносятся' + (left ? ', осталось ' + gib(left) : '') : same ? xs[0].s.text : 'Хранение приостановлено';
+    const text = kind === 'drain' ? 'Данные переносятся' + (left ? ', осталось ' + gib(left) : '') : same || kind === 'full' ? xs[0].s.text : 'Хранение приостановлено';
     const part = xs.length < stores.length ? ` (${xs.length} из ${stores.length})` : '';
     list.push({ ...xs[0].s, text: text + part, title: xs[0].s.title + '. Агенты: ' + xs.map((x) => x.d.Name).join(', ') });
   }
@@ -2024,6 +2026,10 @@ document.addEventListener('click', async (e) => {
         'join-revoke': ['Отозвать общий токен ' + d.name + '?', 'Все устройства, подключённые по нему, немедленно утратят доступ.', 'Отозвать'],
         revoke: ['Отозвать ключ ' + d.name + '?', 'Устройство немедленно утратит доступ. Для повторного подключения потребуется новый ключ.', 'Отозвать'],
       }[d.do];
+      if (['revoke', 'join-revoke'].includes(d.do)) {
+        const s = await act('revoke-check', d.do === 'revoke' ? { Name: d.name } : { Input: d.name });
+        if (s.Files) confirmText[1] = `Только здесь хранятся данные ${count(s.Files, 'файла', 'файлов', 'файлов')} (${size(s.Size)}): они станут недоступны. Чтобы сохранить их, сначала выведите устройство в разделе «Хранилище → Размещение» и дождитесь переноса. ${confirmText[1]}`;
+      }
       if (confirmText && !(await ask(...confirmText))) return;
       b.disabled = true;
       try {

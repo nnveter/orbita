@@ -188,8 +188,7 @@ func execute(parent context.Context, j Job, programs map[string]Program, base, k
 			if err == nil && ctx.Err() == nil {
 				var sent []string
 				if run != nil {
-					run.readEvents() // files the program has just announced
-					sent = run.sent
+					sent = run.sentFiles() // with those the program has just announced
 				}
 				if e := uploadOutputs(ctx, base, key, node, j, outDir, sent); e != nil {
 					err = networkError{e}

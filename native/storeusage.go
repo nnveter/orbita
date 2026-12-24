@@ -28,6 +28,10 @@ type usageItem struct {
 	Time                  int64 `json:",omitempty"`
 	// Lost: a version whose file is gone, so the file list has no way to it.
 	Lost bool `json:",omitempty"`
+	// Code: the chunk, everything that refers to it, and why it may not go.
+	Digest string    `json:",omitempty"`
+	Uses   []codeUse `json:",omitempty"`
+	Keep   string    `json:",omitempty"`
 }
 
 // usageGroup is one reason data is kept: Size counts contents once, Stored
@@ -36,6 +40,9 @@ type usageGroup struct {
 	Count        int
 	Size, Stored int64
 	Items        []usageItem `json:",omitempty"`
+	// Free of them nothing needs any more.
+	Free     int   `json:",omitempty"`
+	FreeSize int64 `json:",omitempty"`
 }
 
 type unknownView struct {
@@ -48,6 +55,8 @@ type unknownView struct {
 type storageUsageView struct {
 	Files, Versions, Trash, Uploads, Code, Loose usageGroup
 	Unknown                                      []unknownView
+	// Away are devices out of reach with copies of deleted data.
+	Away []unknownView
 }
 
 const usageItems = 200
@@ -62,6 +71,9 @@ func (q *queue) noteUnknown(name string, found map[string]int64, now time.Time) 
 	for d, size := range found {
 		if _, known := q.Blobs[d]; known || q.uploading[d] > 0 {
 			continue
+		}
+		if _, just := q.repair.forgotten[d]; just {
+			continue // deleted while the device was listing its files
 		}
 		c := unknownChunk{size, now}
 		if o, ok := old[d]; ok {
@@ -275,48 +287,52 @@ func (q *queue) usageView(viewer *string) storageUsageView {
 		v.Uploads.Size += size
 		v.Uploads.Items = append(v.Uploads.Items, usageItem{ID: u.ID, Name: u.Name, Owner: q.ownerLabel(u.Owner), Kind: "s3", Size: size, Time: u.Created})
 	}
-	// Code and results of tasks and projects.
-	code := map[string]bool{}
-	module := func(d, owner, kind, name, id string, t int64) {
-		if d == "" || !mine(owner) {
-			return
-		}
-		if c := q.Sealed[d]; c != "" {
-			d = c
-		}
+	// Programs, sources and builds (storecode.go).
+	for d, uses := range q.codeUses() {
 		b, ok := q.Blobs[d]
-		if !ok || code[d] || seen[d] {
-			return
+		first := slices.IndexFunc(uses, func(u codeUse) bool { return mine(u.owner) })
+		if !ok || seen[d] || first < 0 {
+			continue
 		}
-		code[d] = true
+		x := usageItem{Name: uses[first].Name, Owner: q.ownerLabel(uses[first].owner), Kind: uses[first].Kind, ID: uses[first].ID, Digest: d, Size: b.Size, Keep: keptBy(uses)}
+		for _, u := range uses {
+			if !mine(u.owner) {
+				x.Keep = "используется другим пользователем"
+				continue
+			}
+			x.Time = max(x.Time, u.time)
+			if len(x.Uses) < 20 && !slices.ContainsFunc(x.Uses, func(o codeUse) bool { return o.Kind == u.Kind && o.ID == u.ID }) {
+				x.Uses = append(x.Uses, u)
+			}
+		}
+		if x.Keep == "" {
+			v.Code.Free++
+			v.Code.FreeSize += b.Size
+		}
 		v.Code.Count++
 		v.Code.Size += b.Size
 		add(&v.Code, d)
-		v.Code.Items = append(v.Code.Items, usageItem{ID: id, Name: name, Owner: q.ownerLabel(owner), Kind: kind, Size: b.Size, Time: t})
-	}
-	for _, d := range q.Deployments {
-		name := d.Alias
-		if p := q.project(d.Project); p != nil {
-			name = p.Name
-		}
-		module(d.Code, d.Owner, "source", name, d.Project, d.Created)
-		module(d.Artifact, d.Owner, "build", name, d.Project, d.Created)
-	}
-	for _, j := range q.Jobs {
-		name, id := j.Name, j.ID
-		if j.Parent != "" {
-			id = j.Parent
-		}
-		module(j.Module, j.Owner, "task", name, id, j.Created)
+		v.Code.Items = append(v.Code.Items, x)
 	}
 	if viewer == nil {
+		away := map[string]unknownView{}
 		for d, b := range q.Blobs {
 			if !seen[d] {
 				v.Loose.Count++
 				v.Loose.Size += b.Size
 				add(&v.Loose, d)
+				for _, h := range b.Holders {
+					if h != mainHolder && !q.repair.devices[h].online {
+						w := away[h]
+						away[h] = unknownView{Device: h, Count: w.Count + 1, Size: w.Size + b.Size}
+					}
+				}
 			}
 		}
+		for _, w := range away {
+			v.Away = append(v.Away, w)
+		}
+		sort.Slice(v.Away, func(i, j int) bool { return v.Away[i].Device < v.Away[j].Device })
 		for name := range q.unknown {
 			n, size := q.unknownSize(name)
 			v.Unknown = append(v.Unknown, unknownView{Device: name, Count: n, Size: size, Online: q.repair.devices[name].online})

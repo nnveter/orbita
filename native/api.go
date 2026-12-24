@@ -306,6 +306,9 @@ func (q *queue) action(a request, now time.Time) (any, error) {
 			return nil, bad(err.Error())
 		}
 		return map[string]string{"QR": svg}, nil
+	case "revoke-check":
+		// Files only these devices keep, to warn before they are let go.
+		return q.revokeStake(a.Name, a.Input), nil
 	case "join-issue", "join-revoke":
 		return q.joinAction(a, now)
 	case "pause", "resume", "issue", "revoke":

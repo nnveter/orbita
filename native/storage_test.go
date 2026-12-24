@@ -118,8 +118,9 @@ func TestDistributedStorage(t *testing.T) {
 	}
 
 	// Count lines with /me, one part per chunk, on the devices.
+	// Only a runs tasks here: b just reports in and would keep a part for good.
 	var root Job
-	if err := call(s.URL, "submit", "admin", request{Task: Task{Kind: "grep", Pattern: "/me", Dataset: f.ID, Resources: Resources{2, 512}, Timeout: 60}}, &root); err != nil {
+	if err := call(s.URL, "submit", "admin", request{Task: Task{Kind: "grep", Pattern: "/me", Dataset: f.ID, Target: "a", Resources: Resources{2, 512}, Timeout: 60}}, &root); err != nil {
 		t.Fatal(err)
 	}
 	for range 10 {

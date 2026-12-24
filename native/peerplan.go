@@ -176,6 +176,18 @@ func (q *queue) peerCopy(d string, dest holder) (bool, error) {
 			q.Unlock()
 			return true, nil
 		}
+		if !relay {
+			// The way found open does not work now: test the ports of the
+			// holders again soon instead of showing the old result.
+			q.Lock()
+			for _, h := range q.Blobs[d].Holders {
+				if l, ok := q.peerLinks[h]; ok && l.OK > 0 && time.Now().Unix()-l.At > 30 {
+					l.At = 0
+					q.peerLinks[h] = l
+				}
+			}
+			q.Unlock()
+		}
 	}
 	return false, nil
 }

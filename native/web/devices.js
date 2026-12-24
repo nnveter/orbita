@@ -9,7 +9,7 @@ const abilities = (n) =>
     [n.GPU, 'видеокарта'],
     [n.Hosting, 'хостинг'],
     [n.DiskMiB && !storeState(storeOf(n.Name)), 'хранение'],
-    [n.Peer && !peerState(n).closed, 'обмен'],
+    [n.Peer && linkOf(n)?.OK > 0, 'обмен'],
     [n.Profiles?.length, 'профили'],
   ]
     .filter(([on]) => on)
@@ -181,7 +181,7 @@ function deviceForm(n) {
     ability('aCode', 'Собственный код', n.CanCode, s.Code, 'Программы, скрипты, сборка проектов.', allowBy('-allow-code')),
     ability('aHosting', 'Хостинг', n.CanHosting, s.Hosting, 'При отключении копии проектов переносятся на другие устройства.', allowBy('-allow-hosting')),
     ability('aGPU', 'Видеокарта', !!n.GPUName, s.GPU, esc(n.GPUName || '') + (n.GPUMiB ? ', ' + mib(n.GPUMiB) : ''), n.GPUFound ? `${esc(n.GPUFound)}. ${allowBy('-gpu')}` : browser ? allowBy() : n.OS === 'android' ? 'Видеокарта телефона не используется.' : 'Видеокарта не обнаружена.'),
-    ability('aPeer', 'Прямой обмен', canExchange(n), s.Peer, `Приём данных других устройств через TCP-порт ${n.PeerPort || 8791}.`, browser ? allowBy() : 'Требуется агент 1.8 с доступом к диску.', 'Как в кластере'),
+    ability('aPeer', 'Прямой обмен', canExchange(n), s.Peer, `Приём данных других устройств через TCP-порт ${n.PeerPort || 8791}.${n.NoPeer ? ` <span class="warnText">${n.Peer ? 'Порт не работает' : 'Сейчас отключён'}: ${whyOff(n)}.</span>` : ''}`, browser ? allowBy() : 'Требуется агент 1.8 с доступом к диску.', 'Как в кластере'),
     browser ? '' : setRow('Контейнеры Docker', n.Builders?.length ? 'Образы задач и сборка проектов. Управляется параметром «Собственный код».' : n.OS === 'android' ? 'На Android контейнеры не запускаются.' : /контейнере/.test(n.NoUpdate || '') ? 'Агент в контейнере не запускает другие контейнеры.' : allowBy('-allow-docker'), `<span class="${n.Builders?.length ? 'okText' : 'muted'}">${n.Builders?.length ? 'Доступны' : 'Недоступно'}</span>`),
   ].join('');
   const vram = Math.ceil((n.GPUMiB || 0) / 1024);

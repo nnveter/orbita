@@ -31,11 +31,11 @@ if (!$secret) {throw 'Check main.env'}
 if (Select-String -Quiet -LiteralPath main.env -Pattern '^ORBITA_DATABASE_URL=.+') {
     throw 'main.env already points to a database. Start Main directly to use that PostgreSQL connection. Local Compose manages its own database.'
 }
-$image=docker image ls --quiet local/cluster-node:1.9
+$image=docker image ls --quiet local/cluster-node:1.9.1
 if (!$image) {
     docker load -i bin/cluster-amd64.tar
     if ($LASTEXITCODE) {throw 'Image import failed'}
-    if (!(docker image ls --quiet local/cluster-node:1.9)) {throw 'Expected the Orbita 1.9 image. Check bin/cluster-amd64.tar.'}
+    if (!(docker image ls --quiet local/cluster-node:1.9.1)) {throw 'Expected the Orbita 1.9.1 image. Check bin/cluster-amd64.tar.'}
 }
 if (!$hasPostgres) {
     if ($volumes -contains 'orbita_pgdata' -or (Test-Path -LiteralPath 'database.env')) {
@@ -73,7 +73,7 @@ do {
         break
     } catch {
         if ($_.Exception.Response -and [int]$_.Exception.Response.StatusCode -eq 404) {
-            throw 'The server on port 18080 has no Orbita 1.9 health endpoint. Check the running Main version.'
+            throw 'The server on port 18080 has no Orbita 1.9.1 health endpoint. Check the running Main version.'
         }
         if ([DateTime]::UtcNow -ge $deadline) {
             throw 'Main unavailable. Check docker logs orbita-main for migration status and verify main.env and the local port.'
@@ -81,8 +81,8 @@ do {
         Start-Sleep -Seconds 1
     }
 } while ($true)
-if ($health.Version -cne '1.9' -or $health.Database -cne 'PostgreSQL') {
-    throw 'Expected Orbita 1.9 with PostgreSQL on port 18080. Verify the running image and database configuration.'
+if ($health.Version -cne '1.9.1' -or $health.Database -cne 'PostgreSQL') {
+    throw 'Expected Orbita 1.9.1 with PostgreSQL on port 18080. Verify the running image and database configuration.'
 }
 if (!$hasWorker) {
     # Only provisioning a new worker needs an authenticated request.
@@ -111,5 +111,5 @@ if (!$hasWorker) {
 }
 $worker=docker @compose ps --status running --quiet agent
 if ($LASTEXITCODE -or !$worker) {throw 'Docker-PC is not running. Check the agent logs and local.env.'}
-Write-Output "Orbita 1.9 (PostgreSQL): $url"
+Write-Output "Orbita 1.9.1 (PostgreSQL): $url"
 Write-Output 'Docker-PC container is running. Check Devices in the panel to verify the connection.'

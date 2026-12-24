@@ -3,9 +3,12 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log"
+	"maps"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 )
@@ -32,6 +35,8 @@ type repairState struct {
 	dirty          map[string]bool
 	pending        []string
 	unavailable    map[string]bool
+	refused        map[string]time.Time // devices that failed to take a copy, until
+	forgotten      map[string]time.Time // chunks removed from the catalogue lately
 	// Missing targets and transient failures must not cause a busy loop.
 	blocked chunkIndex
 	// Chunks without an independent destination wait for a topology event.
@@ -234,7 +239,17 @@ func (q *queue) planLocked(d string, now time.Time) repairPlan {
 		if !b.Freed && now.Unix()-b.Created <= 600 {
 			return repairPlan{retry: true}
 		}
-		return repairPlan{drop: b.Holders, forget: true, priority: 2}
+		// A copy on a device that is away stays in the catalogue: the device
+		// deletes it when it returns, which plans its chunks again.
+		p := repairPlan{priority: 2}
+		for _, h := range b.Holders {
+			v := r.devices[h]
+			if h == mainHolder || strings.HasPrefix(h, s3HolderPrefix) || v.online && q.stores[v.session] != nil {
+				p.drop = append(p.drop, h)
+			}
+		}
+		p.forget = len(p.drop) == len(b.Holders)
+		return p
 	}
 	// Count only independent computers. A reconnecting device cannot justify
 	// deleting a good copy before its inventory has finished.
@@ -268,6 +283,9 @@ func (q *queue) planLocked(d string, now time.Time) repairPlan {
 			continue
 		}
 		if machines[v.machine] {
+			if q.sameFolder(h, live) {
+				continue // one file under two names, not a spare copy
+			}
 			twins = append(twins, h)
 			continue
 		}
@@ -449,6 +467,67 @@ func (q *queue) drainedLocked(d string) []string {
 	return drain
 }
 
+// sameFolder tells whether two devices of one computer may serve one folder,
+// where deleting "the second copy" would delete the only one. Agents without
+// a number of their folder get the benefit of the doubt. Called with q locked.
+func (q *queue) sameFolder(h string, others []string) bool {
+	id := q.nodes[q.repair.devices[h].session].StoreID
+	return slices.ContainsFunc(others, func(o string) bool {
+		v := q.repair.devices[o]
+		if v.machine != q.repair.devices[h].machine {
+			return false
+		}
+		other := q.nodes[v.session].StoreID
+		return id == "" || other == "" || id == other
+	})
+}
+
+// confirmKept asks the devices that keep a chunk whether they really have it,
+// before other copies are deleted. A device that has just died, or an agent
+// started again under another name, looks connected for half a minute.
+func (q *queue) confirmKept(d string, drop []string) error {
+	q.Lock()
+	kept := 0
+	var sessions []string
+	for _, h := range q.Blobs[d].Holders {
+		v := q.repair.devices[h]
+		switch {
+		case h == mainHolder || slices.Contains(drop, h) || !v.online || v.drain:
+		case v.session == "":
+			kept++ // a bucket
+		default:
+			sessions = append(sessions, v.session)
+		}
+	}
+	q.Unlock()
+	for _, s := range sessions {
+		if err := q.hasCopy(s, d); err != nil {
+			return fmt.Errorf("лишняя копия не удалена, другая не подтверждена: %w", err)
+		}
+		kept++
+	}
+	if kept == 0 {
+		return errors.New("лишняя копия не удалена: других нет в сети")
+	}
+	return nil
+}
+
+// hasCopy reads one byte of a chunk from a device.
+func (q *queue) hasCopy(session, d string) error {
+	c, err := q.storeConn(session, 5*time.Second)
+	if err != nil {
+		return err
+	}
+	defer c.Close()
+	c.SetDeadline(time.Now().Add(10 * time.Second))
+	fmt.Fprintf(c, "GET %s 0 1\n", d)
+	line, err := readLine(c)
+	if err == nil && line != "OK 1" {
+		err = errors.New(line)
+	}
+	return err
+}
+
 func (q *queue) executeRepair(d string, now time.Time) error {
 	q.Lock()
 	p := q.planLocked(d, now)
@@ -468,6 +547,16 @@ func (q *queue) executeRepair(d string, now time.Time) error {
 		q.Unlock()
 		if full = len(p.drop) > 0; !full {
 			return err
+		}
+	}
+	if !p.forget && len(p.drop) > 0 {
+		q.Lock()
+		_, used := q.catalog.need(d)
+		q.Unlock()
+		if used {
+			if err := q.confirmKept(d, p.drop); err != nil {
+				return err
+			}
 		}
 	}
 	var failure error
@@ -499,6 +588,12 @@ func (q *queue) executeRepair(d string, now time.Time) error {
 			db := q.database
 			db.stageBlob(d, nil)
 			forgetSealed(&db, d)
+			// An inventory listed before the deletion may still name it.
+			r := &q.repair
+			if r.forgotten == nil {
+				r.forgotten = map[string]time.Time{}
+			}
+			r.forgotten[d] = now
 			return q.save(db)
 		}
 	}
@@ -546,6 +641,7 @@ func (q *queue) repairStorage(now time.Time) {
 	q.adoptBuffered()
 	q.expireStorage(now)
 	q.syncTopologyLocked(now)
+	q.pruneArtifacts()
 	q.refreshReferencesLocked()
 	q.Unlock()
 	q.repairBatch(now)
@@ -573,8 +669,10 @@ func (q *queue) runStorage(ctx context.Context) {
 		case now := <-minute.C:
 			q.Lock()
 			q.expireStorage(now)
+			q.pruneArtifacts()
 			q.refreshReferencesLocked()
 			r := &q.repair
+			maps.DeleteFunc(r.forgotten, func(_ string, at time.Time) bool { return now.Sub(at) > unknownAge })
 			if r.retry.through == 0 {
 				r.retry = repairScan{through: r.blocked.last}
 			}
@@ -647,7 +745,7 @@ func (q *queue) balanceOnce() {
 		}
 		safe := ok && len(machines) >= max(1, need.replicas)
 		q.Unlock()
-		if safe && q.deleteOn(from, d) == nil {
+		if safe && q.confirmKept(d, []string{from}) == nil && q.deleteOn(from, d) == nil {
 			q.dropHolder(d, from)
 		}
 	}

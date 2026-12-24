@@ -85,8 +85,10 @@ type runner struct {
 
 	stop chan struct{}
 	wg   sync.WaitGroup
-	pos  int64 // read of the events file
-	part []byte
+	// events guards pos and part: the loop and the end of a task both read.
+	events sync.Mutex
+	pos    int64 // read of the events file
+	part   []byte
 }
 
 func startRunner(base, key string, node Node, j Job, outDir string) (*runner, error) {
@@ -251,8 +253,18 @@ func (r *runner) close() {
 
 var metricName = regexp.MustCompile(`^[\p{L}0-9_./ -]{1,60}$`)
 
+// sentFiles reads the last events and lists the output files sent for them.
+func (r *runner) sentFiles() []string {
+	r.readEvents()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.sent)
+}
+
 // readEvents takes new lines of the events file.
 func (r *runner) readEvents() {
+	r.events.Lock()
+	defer r.events.Unlock()
 	f, err := os.Open(filepath.Join(r.dir, "progress"))
 	if err != nil {
 		return

@@ -317,6 +317,9 @@ func (s *sink) finish(digest string, size int64) {
 		}
 		if line != fmt.Sprintf("OK %s %d", digest, size) {
 			s.err = errors.New(line)
+			if strings.HasPrefix(line, "OK ") {
+				s.err = fmt.Errorf("%w: %s", errSource, line) // written well, read wrong
+			}
 		}
 		return
 	}
@@ -670,13 +673,31 @@ func (q *queue) findBlob(digest, avoid string, offset, length int64) (io.ReadClo
 // errNoAnswer: the device is listed as connected, but does not react.
 var errNoAnswer = errors.New("устройство хранения не отвечает")
 
+// errSource: the chunk itself cannot be read, another device would not help.
+var errSource = errors.New("копия не прочитана")
+
+const refusedFor = time.Minute
+
 var errNoPlace = errors.New("нет устройства для новой копии")
 
 // copyBlob makes one more copy of a chunk on another device.
 func (q *queue) copyBlob(digest string, owner string) error {
 	q.Lock()
 	b := q.Blobs[digest]
-	hs := q.storageHolders(owner, int(b.Size>>20)+1, b.Holders)
+	hs := q.storageHolders(owner, int(b.Size>>20)+1, q.occupying(b.Holders))
+	// Devices that failed a moment ago go last: one of them, often the
+	// emptiest, must not keep every chunk from the others.
+	now := time.Now()
+	slices.SortStableFunc(hs, func(a, b holder) int {
+		x, y := now.Before(q.repair.refused[a.name]), now.Before(q.repair.refused[b.name])
+		switch {
+		case x == y:
+			return 0
+		case x:
+			return 1
+		}
+		return -1
+	})
 	q.Unlock()
 	if len(hs) == 0 {
 		return errNoPlace
@@ -686,13 +707,34 @@ func (q *queue) copyBlob(digest string, owner string) error {
 	var err error
 	for _, h := range hs[:min(3, len(hs))] {
 		if h.session == "" {
-			return q.copyToS3(h.name, digest)
+			err = q.copyToS3(h.name, digest)
+		} else {
+			err = q.copyTo(digest, h)
 		}
-		if err = q.copyTo(digest, h); err != errNoAnswer {
+		if err == nil || errors.Is(err, errSource) {
 			return err
 		}
+		q.Lock()
+		if q.repair.refused == nil {
+			q.repair.refused = map[string]time.Time{}
+		}
+		q.repair.refused[h.name] = time.Now().Add(refusedFor)
+		q.Unlock()
+		err = fmt.Errorf("%s: %w", h.name, err)
 	}
 	return err
+}
+
+// occupying leaves the holders whose computers a new copy must avoid. One that
+// is gone for good must not close its computer to an agent connected there
+// anew. Called with q locked.
+func (q *queue) occupying(holders []string) []string {
+	r := &q.repair
+	now := time.Now()
+	return slices.DeleteFunc(slices.Clone(holders), func(h string) bool {
+		v := r.devices[h]
+		return h != mainHolder && !v.online && (v.drain || !v.rest && !now.Before(r.grace[h]))
+	})
 }
 
 func (q *queue) copyTo(digest string, dest holder) error {
@@ -703,7 +745,7 @@ func (q *queue) copyTo(digest string, dest holder) error {
 	}
 	src, size, err := q.openBlob(digest, "", 0, 0)
 	if err != nil {
-		return err
+		return fmt.Errorf("%w: %w", errSource, err)
 	}
 	defer src.Close()
 	c, err := q.storeConn(dest.session, 5*time.Second)
@@ -726,7 +768,7 @@ func (q *queue) copyTo(digest string, dest holder) error {
 			break
 		}
 		if err != nil {
-			s.err = err
+			s.err = fmt.Errorf("%w: %w", errSource, err)
 			break
 		}
 	}
@@ -1053,7 +1095,11 @@ func (s *storer) serve(line string, r *bufio.Reader, w io.Writer) bool {
 		}
 	case "DEL":
 		if len(f) == 2 && blobName.MatchString(f[1]) {
-			os.Remove(filepath.Join(s.dir, f[1]))
+			// A file in use stays on Windows: Main must ask again.
+			if err := os.Remove(filepath.Join(s.dir, f[1])); err != nil && !errors.Is(err, os.ErrNotExist) {
+				fmt.Fprintf(w, "ERR %s\n", oneLine(err.Error()))
+				return false
+			}
 		}
 		io.WriteString(w, "OK\n")
 	case "HAS":
