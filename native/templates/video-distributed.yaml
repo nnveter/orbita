@@ -23,7 +23,7 @@ params:
   - {name: bitrate, title: "Битрейт, кбит/с", type: number, default: 0, min: 0, max: 1000000, integer: true, more: true, hint: "При ненулевом значении уровень качества не учитывается."}
   - {name: fps, title: Частота кадров, type: string, more: true, hint: "Например, 25, 23.976 или 30000/1001; пустое поле — без изменения."}
   - {name: depth, title: Глубина цвета, type: list, default: auto, options: [auto, "8", "10"], labels: [Как в исходном файле, 8 бит, 10 бит], more: true}
-  - {name: segment, title: "Длительность части, с", type: number, default: 45, min: 2, max: 3600, more: true, hint: Рекомендуется от 30 до 60 секунд.}
+  - {name: segment, title: "Длительность части, с", type: number, default: 0, min: 0, max: 3600, more: true, hint: "0 — автоматически, по длине видео и возможностям устройств. Своё значение — от 2 секунд."}
   - {name: parallel, title: Наибольшее число одновременных частей, type: number, default: 0, min: 0, integer: true, more: true, hint: 0 — без ограничения.}
   - {name: cpu, title: Процессорных ядер на часть, type: number, default: 4, min: 1, max: 256, integer: true, more: true}
   - {name: split, title: Чтение исходного файла, type: list, default: virtual, options: [virtual, physical, copy], labels: [По диапазонам, Предварительная нарезка, Полная копия на устройстве], more: true}
@@ -93,7 +93,9 @@ stages:
 
           codec, container, accel = P["codec"], P["container"], P["device"]
           quality, bitrate, height = int(number("quality", 0, 63)), int(number("bitrate", 0, 1_000_000)), int(number("height", 0, 8640))
-          target, cpu = number("segment", 2, 3600), int(number("cpu", 1, 256))
+          target, cpu = number("segment", 0, 3600), int(number("cpu", 1, 256))
+          if 0 < target < 2:
+              raise SystemExit("Параметр segment: 0 (автоматически) либо от 2 до 3600")
           labels = [x.strip() for x in re.split(r"[,;]", P.get("labels") or "") if x.strip()]
           rate = None
           if text := (P.get("fps") or "").strip().replace(",", "."):
@@ -226,6 +228,48 @@ stages:
           if accel != "gpu" and not alone:
               variants += [{"name": e, "tools": [needs(e)], "input": {"encoders": [e], "mixed": False}, "resources": {"cpu": cpu}} for e in software]
 
+          memory = 2048 if max(w * h, width * tall) <= 1920 * 1200 else 6144 if max(w * h, width * tall) <= 4096 * 2304 else 14336
+
+          def at_once():
+              """How many parts the devices online could encode together, and whether on
+              video cards. The cluster takes the first way that some device can go."""
+              room = json.loads(os.environ.get("DEVICE_ROOM") or "{}")
+              names = {x: i for i, x in enumerate(room.get("tools", []))}
+              limit = int(number("parallel", 0, 1_000_000)) or 1_000_000
+              for way in variants:
+                  need, gpu = way["resources"]["cpu"], way["resources"].get("gpu")
+                  wanted = [{names.get(t.split(">=")[0]) for t in tool.split("|")} - {None} for tool in way["tools"]]
+                  if room.get("cpu"):
+                      limit = min(limit, max(1, room["cpu"] // need))
+                  total = 0
+                  for d in room.get("devices", []):
+                      if not set(labels) <= set(d.get("labels", [])) or any(not x & set(d.get("tools", [])) for x in wanted):
+                          continue
+                      n = min(d["cpu"] // need, d["memory_mib"] // memory, d.get("tasks") or 1_000_000)
+                      if gpu:  # more parts than a few only share the encoder of a card
+                          cards = [c.split(":") for c in d.get("cards", [])]
+                          n = min(n, sum(min(4, int(mib) // gpu["memory_mib"]) for vendor, mib in cards if vendor in gpu["vendors"]))
+                      total += n * d["count"]
+                  if total:
+                      return min(total, limit), bool(gpu)
+              return 0, False
+
+          def best_length(seconds):
+              """Few parts leave devices idle, many waste time on starts. A short video
+              is shared out evenly; of a longer one every device takes several parts,
+              so that a slow one does not hold up the end."""
+              slots, gpu = at_once()
+              if not slots or not seconds:
+                  return 45.0, slots
+              low, high = (20, 120) if gpu else (10, 60)
+              share = seconds / slots
+              length = share if share <= 30 else share / 2 if share <= 120 else share / 3
+              return min(high, max(low, length)), slots
+
+          auto = not target
+          if auto:
+              target, slots = best_length(float(duration))
+
           master, light = side.get("Mastering display metadata"), side.get("Content light level metadata")
           def ticks(v, unit):
               return round(Fraction(v) * unit)
@@ -351,8 +395,6 @@ stages:
               scale *= 2
           total = float(duration) or 1.0
           bytes_all = int(info["format"].get("size") or 0)
-          pixels = w * h
-          memory = 2048 if max(pixels, width * tall) <= 1920 * 1200 else 6144 if max(pixels, width * tall) <= 4096 * 2304 else 14336
           parts = []
           for i, a in enumerate(marks):
               b = marks[i + 1] if i + 1 < len(marks) else None
@@ -412,7 +454,7 @@ stages:
                       notes.append(f"Субтитры {name} (дорожка {n}) не поддерживаются в MP4 и пропущены.")
           origin = grid(marks[0], True) * out_tb
           plan = {
-              "name": os.path.splitext(NAME)[0] + "." + container, "source": SOURCE, "container": container, "parts": len(parts), "codec": stem, "mode": mode,
+              "name": os.path.splitext(NAME)[0] + "." + container, "source": SOURCE, "container": container, "parts": len(parts), "segment": round(float(target), 3), "auto": auto, "codec": stem, "mode": mode,
               "bits": bits, "width": w, "height": h, "fps": str(rate) if rate else None, "vfr": vfr, "hdr": hdr, "dovi": 2 if alone else 1 if dovi else 0, "static": static, "color": color,
               "start": parts[0]["input"]["start"], "out_tb": str(out_tb), "timescale": scale, "offset": f"{float(origin - file_start):.6f}", "seconds": float(duration), "finish": END if END is not None and not rate else None, "origin": float(file_start), "video_start": float((S or 0) * tb),
               "video": INDEX, "audio": audio, "subtitles": titles, "fonts": container == "mkv", "chapters": len(info.get("chapters", [])),
@@ -420,12 +462,12 @@ stages:
               "from": {"codec": video["codec_name"], "profile": video.get("profile"), "pix_fmt": pix, "width": video["width"], "height": video["height"], "time_base": str(tb), "average_fps": float(average), "open_gop": opened > 0},
               "notes": notes,
           }
-          report(progress=1, step=f"частей: {len(parts)}", message=" ".join(notes))
+          report(progress=1, step=f"частей: {len(parts)}" + (f", длина выбрана автоматически: около {target:.0f} с" if auto and len(parts) > 1 else ""), message=" ".join(notes))
           print(json.dumps(plan, ensure_ascii=False))
       environment:
         tools: ["python>=3.9", "ffmpeg>=5.0", ffprobe]
         streams: ["${{ source }}"]
-        env: {DEVICE_TOOLS: "${{ cluster.tools }}"}
+        env: {DEVICE_TOOLS: "${{ cluster.tools }}", DEVICE_ROOM: "${{ cluster.room }}"}
       resources: {cpu: 2, memory_mib: 1024, timeout: 21600}
       result: {stdout: data}
       control: {retries: 2}

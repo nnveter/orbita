@@ -13,3 +13,4 @@ local-backups/
 __pycache__/
 *.pyc
 !extension/icon.png
+.logexport-*

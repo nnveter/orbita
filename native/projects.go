@@ -2034,7 +2034,49 @@ func canaryOf(p Project) string {
 	return p.Canary.Deployment
 }
 
-func (q *queue) projectView(p Project) projectView {
+// projectIndex sorts what belongs to projects in one walk: a view of
+// hundreds of them must not go through everything for each.
+type projectIndex struct {
+	deployments map[string][]*Deployment
+	services    map[string][]*Service
+	replicas    map[string]bool // services with a running copy
+	domains     map[string][]*Domain
+	redirects   map[string][]*Domain // by the domain they lead to
+}
+
+func (q *queue) projectIndex() *projectIndex {
+	x := &projectIndex{map[string][]*Deployment{}, map[string][]*Service{}, map[string]bool{}, map[string][]*Domain{}, map[string][]*Domain{}}
+	for i := range q.Deployments {
+		d := &q.Deployments[i]
+		x.deployments[d.Project] = append(x.deployments[d.Project], d)
+	}
+	for i := range q.Services {
+		if s := &q.Services[i]; s.Project != "" {
+			x.services[s.Project] = append(x.services[s.Project], s)
+		}
+	}
+	for _, r := range q.replicas {
+		if r.State == "running" {
+			x.replicas[r.Service] = true
+		}
+	}
+	for i := range q.Domains {
+		d := &q.Domains[i]
+		if d.Redirect != "" {
+			x.redirects[d.Redirect] = append(x.redirects[d.Redirect], d)
+		}
+		for _, r := range d.Routes {
+			if list := x.domains[r.Project]; len(list) == 0 || list[len(list)-1] != d {
+				x.domains[r.Project] = append(list, d)
+			}
+		}
+	}
+	return x
+}
+
+func (q *queue) projectView(p Project) projectView { return q.projectViewIn(p, q.projectIndex()) }
+
+func (q *queue) projectViewIn(p Project, idx *projectIndex) projectView {
 	v := projectView{Project: p, HasToken: p.Token != "", URL: q.labelURL(p.Name), State: "empty"}
 	v.Token, v.HookSecret = "", ""
 	if v.Edge.Password != "" {
@@ -2051,25 +2093,18 @@ func (q *queue) projectView(p Project) projectView {
 		v.OwnerName = t.Name
 	}
 	v.Versions = q.versionViews(p, time.Now())
-	if s := q.service("p-" + p.ID); s != nil {
-		sv := q.serviceView(*s)
-		v.Service = &sv
-	}
 	running := map[string]bool{}
-	for _, s := range q.Services {
-		if s.Project == p.ID {
-			for _, r := range q.replicas {
-				if r.Service == s.ID && r.State == "running" {
-					running[s.Deployment] = true
-				}
-			}
+	for _, s := range idx.services[p.ID] {
+		if s.ID == "p-"+p.ID {
+			sv := q.serviceView(*s)
+			v.Service = &sv
+		}
+		if idx.replicas[s.ID] {
+			running[s.Deployment] = true
 		}
 	}
-	for _, d := range q.Deployments {
-		if d.Project != p.ID {
-			continue
-		}
-		dv := deploymentView{Deployment: d, URL: q.labelURL(d.Alias), Production: d.ID == p.Production, Running: running[d.ID]}
+	for _, d := range idx.deployments[p.ID] {
+		dv := deploymentView{Deployment: *d, URL: q.labelURL(d.Alias), Production: d.ID == p.Production, Running: running[d.ID]}
 		if d.State == "building" && d.Job != "" {
 			if dv.Waiting = q.buildWaiting(d.Job); dv.Waiting != "" {
 				dv.State = "queued"
@@ -2096,13 +2131,13 @@ func (q *queue) projectView(p Project) projectView {
 		return domainView{Domain: d.Name, Prefix: prefix, Strip: strip, Verified: d.Verified, Error: d.Error, URL: "https://" + d.Name + prefix,
 			Redirect: d.Redirect, RecordType: kind, RecordHost: host, RecordValue: value, Records: q.siteRecords(d.Name, d.Seen), TLS: d.TLS, TLSError: d.TLSError, Checked: d.Checked}
 	}
-	for _, d := range q.Domains {
+	for _, d := range idx.domains[p.ID] {
 		for _, r := range d.Routes {
 			if r.Project == p.ID {
-				v.Domains = append(v.Domains, view(d, r.Prefix, r.Strip))
-				for _, o := range q.Domains {
-					if o.Redirect == d.Name && r.Prefix == "/" {
-						v.Domains = append(v.Domains, view(o, "/", false))
+				v.Domains = append(v.Domains, view(*d, r.Prefix, r.Strip))
+				if r.Prefix == "/" {
+					for _, o := range idx.redirects[d.Name] {
+						v.Domains = append(v.Domains, view(*o, "/", false))
 					}
 				}
 			}

@@ -85,7 +85,12 @@ func (c runClient) work(in workRequest, out any) error {
 	}
 	req.Header.Set("Authorization", "Bearer "+c.key)
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := slowClient.Do(req)
+	from := slowClient
+	text, whole := out.(io.Writer)
+	if whole { // a long text takes as long as it takes
+		from = &http.Client{CheckRedirect: client.CheckRedirect}
+	}
+	resp, err := from.Do(req)
 	if err != nil {
 		return err
 	}
@@ -93,13 +98,25 @@ func (c runClient) work(in workRequest, out any) error {
 	if resp.StatusCode == 401 {
 		return unauthorized
 	}
+	if resp.StatusCode == 200 && whole {
+		if strings.HasPrefix(resp.Header.Get("Content-Type"), "application/json") { // an older Main
+			var old struct{ Text string }
+			if err := json.NewDecoder(resp.Body).Decode(&old); err != nil {
+				return err
+			}
+			_, err = io.WriteString(text, old.Text)
+			return err
+		}
+		_, err = io.Copy(text, resp.Body)
+		return err
+	}
 	if resp.StatusCode == 200 {
 		return json.NewDecoder(resp.Body).Decode(out)
 	}
-	text, _ := io.ReadAll(io.LimitReader(resp.Body, 256<<10))
+	said, _ := io.ReadAll(io.LimitReader(resp.Body, 256<<10))
 	var bad struct{ Errors specErrors }
-	if resp.StatusCode != 422 || json.Unmarshal(text, &bad) != nil || len(bad.Errors) == 0 {
-		return errors.New(string(bytes.TrimSpace(text)))
+	if resp.StatusCode != 422 || json.Unmarshal(said, &bad) != nil || len(bad.Errors) == 0 {
+		return errors.New(string(bytes.TrimSpace(said)))
 	}
 	var lines []string
 	for _, e := range bad.Errors {
@@ -163,12 +180,9 @@ func runCLI(cmd string, args []string) {
 			}
 		}
 	case "logs":
-		var out struct{ Text string }
-		a := workRequest{Action: "log-file", ID: need()}
+		a := workRequest{Action: "log-file", ID: need(), Format: "text"}
 		a.Part = *part
-		if err = c.work(a, &out); err == nil {
-			fmt.Print(out.Text)
-		}
+		err = c.work(a, os.Stdout)
 	case "redo":
 		if len(pos) == 0 {
 			log.Fatal(runUsage)

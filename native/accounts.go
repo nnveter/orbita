@@ -210,7 +210,12 @@ func (q *queue) owns(t *Tenant, id string) bool {
 // Called with q locked.
 func (q *queue) tenantStatus(t *Tenant) map[string]any {
 	now := time.Now()
-	full := q.status().(map[string]any)
+	p := q.permsOf(t)
+	need := statusNeed{hosting: p.may(permHostingView) || p.may(permUsersView), storage: p.may(permStorageFiles) || p.may(permStorageManage), chains: p.may(permTasksView)}
+	if !p.may(permTasksView) {
+		need.owner = &t.ID
+	}
+	full := q.statusFor(need)
 	jobs := []summary{}
 	mine := map[string]bool{}
 	for _, s := range full["Jobs"].([]summary) {

@@ -8,10 +8,12 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"math"
 	"regexp"
 	"slices"
@@ -855,16 +857,19 @@ func validRedo(ids []string) bool {
 }
 
 // clusterFacts is what a stage may ask about the devices open to its owner:
-// ${{ cluster.devices }}, and ${{ cluster.tools }} as JSON with the number of
-// devices by program. Called with q locked.
+// ${{ cluster.devices }}, ${{ cluster.tools }} as JSON with the number of
+// devices by program, and ${{ cluster.room }}: how much these devices could run
+// at once. Called with q locked.
 func (q *queue) clusterFacts(owner string) map[string]any {
 	tools := map[string]int{}
 	n := 0
+	var open []Node
 	for _, p := range q.nodes {
 		if !p.Code || q.Paused[p.Name] || owner != "" && !q.Shared[p.Name] {
 			continue
 		}
 		n++
+		open = append(open, p.Node)
 		for name, versions := range p.Tools {
 			// What needs a card counts only where one is offered to tasks.
 			if len(versions) > 0 && (p.GPU != "" || !hardwareTool(name)) {
@@ -873,7 +878,72 @@ func (q *queue) clusterFacts(owner string) map[string]any {
 		}
 	}
 	b, _ := json.Marshal(tools)
-	return map[string]any{"devices": n, "tools": string(b)}
+	return map[string]any{"devices": n, "tools": string(b), "room": q.clusterRoom(open, owner)}
+}
+
+// roomDevice is a kind of device: those that differ in nothing here are counted.
+type roomDevice struct {
+	Count  int      `json:"count"`
+	CPU    int      `json:"cpu"`
+	MiB    int      `json:"memory_mib"`
+	Slots  int      `json:"tasks,omitempty"` // at once, when it is limited
+	Cards  []string `json:"cards,omitempty"` // maker:MiB
+	Labels []string `json:"labels,omitempty"`
+	Tools  []int    `json:"tools,omitempty"` // places in the list of names
+}
+
+// maxRoom keeps the text short enough for a variable of Windows.
+const maxRoom = 24 << 10
+
+// clusterRoom describes devices without their names, the largest first; what
+// is over maxRoom is left out. Called with q locked.
+func (q *queue) clusterRoom(open []Node, owner string) string {
+	var out struct {
+		CPU     int          `json:"cpu,omitempty"` // all the owner may take
+		Tools   []string     `json:"tools"`
+		Devices []roomDevice `json:"devices"`
+	}
+	if t := q.tenant(owner); t != nil && t.CPU != Unlimited {
+		out.CPU = max(1, t.CPU)
+	}
+	names := map[string]bool{}
+	for _, n := range open {
+		for name, versions := range n.Tools {
+			if len(versions) > 0 && (n.GPU != "" || !hardwareTool(name)) {
+				names[name] = true
+			}
+		}
+	}
+	out.Tools = slices.AppendSeq([]string{}, slices.Values(slices.Sorted(maps.Keys(names))))
+	kinds := map[string]*roomDevice{}
+	for _, n := range open {
+		d := roomDevice{CPU: n.CPU, MiB: n.MiB, Slots: q.Agents[n.Name].MaxTasks, Labels: q.labelsOf(n)}
+		slices.Sort(d.Labels)
+		for _, c := range newGPURoom(n, q.Agents[n.Name].GPUMiB).cards {
+			d.Cards = append(d.Cards, fmt.Sprintf("%s:%d", c.vendor(), c.total))
+		}
+		for i, name := range out.Tools {
+			if len(n.Tools[name]) > 0 && (n.GPU != "" || !hardwareTool(name)) {
+				d.Tools = append(d.Tools, i)
+			}
+		}
+		k := fmt.Sprintf("%+v", d)
+		if kinds[k] == nil {
+			kinds[k] = &d
+		}
+		kinds[k].Count++
+	}
+	for _, k := range slices.Sorted(maps.Keys(kinds)) {
+		out.Devices = append(out.Devices, *kinds[k])
+	}
+	slices.SortStableFunc(out.Devices, func(a, b roomDevice) int { return cmp.Compare(b.CPU*b.Count, a.CPU*a.Count) })
+	for {
+		b, _ := json.Marshal(out)
+		if len(b) <= maxRoom || len(out.Devices) == 0 {
+			return string(b)
+		}
+		out.Devices = out.Devices[:len(out.Devices)*3/4]
+	}
 }
 
 var errNoManifest = errors.New("the manifest was not fetched")
@@ -900,7 +970,7 @@ type workerParts struct{ Done, Running int }
 // only the parts that run, failed or repeat, and those asked for. Called with
 // q locked.
 func (q *queue) briefView(root Job, parts []*Job, from, to int) GroupView {
-	view := q.groupView(root, parts, false)
+	view := q.groupSummary(root, q.busyParts()[root.ID])
 	size := (len(parts) + partPieces - 1) / partPieces
 	view.ByWorker = map[string]workerParts{}
 	var chosen []*Job

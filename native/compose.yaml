@@ -16,7 +16,7 @@ services:
       timeout: 3s
       retries: 30
   main:
-    image: local/cluster-node:1.9.1
+    image: local/cluster-node:1.10.0
     container_name: orbita-main
     pull_policy: never
     restart: unless-stopped

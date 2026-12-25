@@ -214,28 +214,6 @@ func (s *server) serveAgentFile(w http.ResponseWriter, r *http.Request, platform
 	serveAgent(w, platform)
 }
 
-// servePanel sends the files of the panel.
-func servePanel(w http.ResponseWriter, r *http.Request) {
-	path := r.URL.Path
-	mime := mimes[path]
-	if mime == "" {
-		http.NotFound(w, r)
-		return
-	}
-	if path == "/" {
-		path = "/index.html"
-	}
-	if path == "/connect" {
-		path = "/connect.html"
-	}
-	b, _ := assets.ReadFile("web" + path)
-	if dir := os.Getenv("ORBITA_WEB_DIR"); dir != "" {
-		b, _ = os.ReadFile(dir + path) // development: edit the panel without rebuilding
-	}
-	w.Header().Set("Content-Type", mime)
-	w.Write(b)
-}
-
 // agentRequest serves the agents' task API: polls, settings, code and input.
 func (s *server) agentRequest(w http.ResponseWriter, r *http.Request) {
 	q, worker, path := s.queue, s.worker, r.URL.Path

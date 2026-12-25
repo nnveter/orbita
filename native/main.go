@@ -78,7 +78,7 @@ func send(ctx context.Context, c *http.Client, base, path, secret string, in, ou
 }
 func main() {
 	if len(os.Args) < 2 {
-		log.Fatal("cluster key | version | main | gateway | worker | run | check | export | templates | logs | submit | status | download | storage | settings (use -h after command)")
+		log.Fatal("cluster key | version | main | gateway | worker | run | check | export | templates | logs | redo | submit | status | download | storage | settings (use -h after command)")
 	}
 	cmd := os.Args[1]
 	f := flag.NewFlagSet(cmd, flag.ExitOnError)
@@ -200,7 +200,10 @@ func main() {
 				if now.Sub(q.lastLogs) > time.Hour {
 					q.lastLogs = now
 					days := q.Settings.LogDays
-					go q.pruneRunLogs(days, now)
+					go func() {
+						q.pruneRunLogs(days, now)
+						q.removeExports(now)
+					}()
 				}
 				q.pruneHistory(now)
 				q.Unlock()

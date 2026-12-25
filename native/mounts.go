@@ -58,21 +58,34 @@ func (q *queue) mountAgent(w http.ResponseWriter, r *http.Request, what string, 
 	}
 	switch what {
 	case "run-files":
-		q.Lock()
-		files := q.Files
-		seen := make([]bool, len(files))
-		for i := range files {
-			seen[i] = sees(&files[i]) && files[i].Name != m.Folder
-		}
-		q.Unlock()
-		limit, _ := strconv.Atoi(query.Get("limit"))
-		out := pageOf(query.Get("after"), pageLimit(limit), func(yield func(remoteFile) bool) {
+		all := func(yield func(remoteFile) bool) {
+			q.Lock()
+			files := q.Files
+			seen := make([]bool, len(files))
+			for i := range files {
+				seen[i] = sees(&files[i]) && files[i].Name != m.Folder
+			}
+			q.Unlock()
 			for i := range files {
 				if f := &files[i]; seen[i] && !yield(remoteFile{strings.TrimPrefix(f.Name, m.Folder+"/"), f.ID, f.Size, f.modTime().Unix()}) {
 					return
 				}
 			}
+		}
+		limit, _ := strconv.Atoi(query.Get("limit"))
+		after, who := query.Get("after"), "run\x00"+j.ID+"\x00"+r.Header.Get("X-Orbita-Session")+"\x00"+m.Folder
+		out := q.folderPage(who, after, limit, all)
+		// A folder no longer shared with the owner of the task is not listed on.
+		q.Lock()
+		revoked := slices.ContainsFunc(out, func(x remoteFile) bool {
+			f := q.storedFile(x.ID)
+			return f != nil && f.live() && under(f.Name, m.Folder) && !sees(f)
 		})
+		q.Unlock()
+		if revoked {
+			q.dropFolderList(who)
+			out = pageOf(after, pageLimit(limit), all)
+		}
 		writeReply(w, out, nil)
 	case "run-file":
 		q.Lock()

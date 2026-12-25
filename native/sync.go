@@ -147,7 +147,7 @@ func (q *queue) syncAgent(w http.ResponseWriter, r *http.Request, what, device, 
 		files := q.Files // replaced, never changed in place
 		q.Unlock()
 		limit, _ := strconv.Atoi(query.Get("limit"))
-		out := pageOf(query.Get("after"), pageLimit(limit), func(yield func(remoteFile) bool) {
+		out := q.folderPage("sync\x00"+session+"\x00"+rule.ID+"\x00"+rule.Owner+"\x00"+rule.Folder, query.Get("after"), limit, func(yield func(remoteFile) bool) {
 			for i := range files {
 				f := &files[i]
 				if f.live() && f.Owner == rule.Owner && under(f.Name, rule.Folder) && f.Name != rule.Folder &&

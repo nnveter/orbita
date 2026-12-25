@@ -6,7 +6,9 @@ package main
 // folders the same way.
 
 import (
+	"bytes"
 	"cmp"
+	"encoding/binary"
 	"fmt"
 	"hash/maphash"
 	"maps"
@@ -14,6 +16,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 )
 
 const (
@@ -112,6 +116,17 @@ func (q *queue) totals(owner *string, now time.Time) *storeTotals {
 	t := &storeTotals{LostFiles: []fileView{}}
 	var h maphash.Hash
 	h.SetSeed(revSeed)
+	var nums [6 * 8]byte
+	mark := func(id, name string, n ...int64) {
+		h.WriteString(id)
+		h.WriteByte(0)
+		h.WriteString(name)
+		h.WriteByte(0)
+		for i, x := range n {
+			binary.LittleEndian.PutUint64(nums[i*8:], uint64(x))
+		}
+		h.Write(nums[:len(n)*8])
+	}
 	away := map[string]bool{}
 	for i := range s.files {
 		f := &s.files[i]
@@ -119,7 +134,7 @@ func (q *queue) totals(owner *string, now time.Time) *storeTotals {
 			continue
 		}
 		have, copies, onMain := q.reach(f, s.online)
-		fmt.Fprintf(&h, "%s\x00%s\x00%d\x00%d\x00%d\x00%d\x00%d\x00%d\n", f.ID, f.Name, f.Size, f.Deleted, f.Replicas, have, copies, onMain)
+		mark(f.ID, f.Name, f.Size, f.Deleted, int64(f.Replicas), int64(have), int64(copies), int64(onMain))
 		if f.Deleted > 0 {
 			t.Trash++
 			continue
@@ -153,7 +168,7 @@ func (q *queue) totals(owner *string, now time.Time) *storeTotals {
 		t.Shared = true
 	}
 	for _, f := range q.Folders {
-		fmt.Fprintf(&h, "%s\x00%s\x00%d\n", f.Owner, f.Path, f.Replicas)
+		mark(f.Owner, f.Path, int64(f.Replicas))
 	}
 	t.Rev = fmt.Sprintf("%x", h.Sum64())
 	t.Away = slices.Sorted(maps.Keys(away))
@@ -295,6 +310,30 @@ type fileList struct {
 	PickedFile          *fileView   `json:",omitempty"`
 }
 
+// nameSearch tells whether a name contains lowered words in any case. A search
+// goes through every name there is, so it makes no copies of them.
+func nameSearch(query string) func(name string) bool {
+	want := []byte(query)
+	var low []byte
+	return func(name string) bool {
+		low = low[:0]
+		for i := 0; i < len(name); i++ {
+			c := name[i]
+			if c >= utf8.RuneSelf {
+				for _, r := range name[i:] {
+					low = utf8.AppendRune(low, unicode.ToLower(r))
+				}
+				break
+			}
+			if 'A' <= c && c <= 'Z' {
+				c += 'a' - 'A'
+			}
+			low = append(low, c)
+		}
+		return bytes.Contains(low, want)
+	}
+}
+
 func lowerName(s string) string { return strings.ReplaceAll(strings.ToLower(s), "ё", "е") }
 
 // listFiles answers a page. It takes the lock itself: sorting a long list
@@ -356,6 +395,42 @@ func (q *queue) listFiles(a listRequest, owner *string) (fileList, error) {
 	if pickFolder {
 		picked, _ = q.folderFiles(pick, owner) // what a task would get
 	}
+	// A search looks everywhere; the trash and the lost files are flat.
+	// A folder as it is shown in the panel comes from the index of folders.
+	flat := strings.TrimSpace(a.Query) != "" && !a.Deep || len(a.Exts) > 0 || a.Section == "trash" || a.Section == "lost"
+	ready := !flat && !a.Deep && !a.Data
+	folders := map[string]*folderStat{}
+	type row struct {
+		f   *StoredFile
+		key string
+	}
+	var rows []row
+	if ready {
+		files = nil
+		q.folderIndex().list(a.Folder, foldersSeen(a.Section, owner, grants), func(name string, n *folderNode) {
+			if a.Only == "files" {
+				return
+			}
+			p := joinStore(a.Folder, name)
+			d := folders[p]
+			if d == nil {
+				d = &folderStat{Path: p}
+				folders[p] = d
+			}
+			d.Size += n.size
+			d.Count += n.count
+			d.Chunks += n.chunks
+		}, func(id string) {
+			if a.Only != "folders" {
+				rows = append(rows, row{f: q.storedFile(id)})
+			}
+		}, func(owner, name string) *StoredFile {
+			if i, ok := q.catalog.live[filePath{owner, name}]; ok {
+				return &q.Files[i]
+			}
+			return nil
+		})
+	}
 	q.Unlock()
 
 	mine := func(o string) bool { return owner == nil || o == *owner }
@@ -377,18 +452,14 @@ func (q *queue) listFiles(a listRequest, owner *string) (fileList, error) {
 		return own || slices.ContainsFunc(grants, func(g Grant) bool { return g.Owner == f.Owner && under(f.Name, g.Path) })
 	}
 	query := strings.TrimSpace(strings.ToLower(a.Query))
-	fits := func(name string) bool {
-		return query == "" || strings.Contains(strings.ToLower(name), query)
-	}
+	found := nameSearch(query)
+	fits := func(name string) bool { return query == "" || found(name) }
 	typed := func(name string) bool {
 		if len(a.Exts) == 0 {
 			return true
 		}
 		return slices.Contains(a.Exts, strings.ToLower(strings.TrimPrefix(path.Ext(name), "."))) != a.Other
 	}
-	// A search looks everywhere; the trash and the lost files are flat.
-	flat := query != "" && !a.Deep || len(a.Exts) > 0 || a.Section == "trash" || a.Section == "lost"
-	folders := map[string]*folderStat{}
 	folder := func(p string) *folderStat {
 		d := folders[p]
 		if d == nil {
@@ -406,11 +477,6 @@ func (q *queue) listFiles(a listRequest, owner *string) (fileList, error) {
 		first, _, _ := strings.Cut(rest, "/")
 		return joinStore(a.Folder, first)
 	}
-	type row struct {
-		f   *StoredFile
-		key string
-	}
-	var rows []row
 	for i := range files {
 		f := &files[i]
 		if !inSection(f) || !flat && a.Folder != "" && !under(f.Name, a.Folder) {
@@ -554,6 +620,87 @@ func pageOf(after string, limit int, next func(yield func(remoteFile) bool)) []r
 	}
 	slices.SortFunc(out, byPath)
 	return out[:min(limit, len(out))]
+}
+
+// folderList is a long list one device reads page by page, kept as it was at
+// the first page: every page of a list found anew would go through all files.
+// The device compares the whole list with its folder only when it has it.
+type folderList struct {
+	files []remoteFile // by path
+	used  time.Time
+}
+
+const (
+	folderLists    = 16              // kept at once
+	folderListTime = 2 * time.Minute // between two pages
+)
+
+// folderPage is pageOf for a device; who names the device and its folder.
+// The caller has checked the rights to the folder.
+func (q *queue) folderPage(who, after string, limit int, next func(yield func(remoteFile) bool)) []remoteFile {
+	if limit <= 0 {
+		return pageOf(after, pageLimit(limit), next)
+	}
+	now := time.Now()
+	q.folderMu.Lock()
+	for k, l := range q.folderLists {
+		if now.Sub(l.used) > folderListTime {
+			delete(q.folderLists, k)
+		}
+	}
+	list := q.folderLists[who]
+	if after == "" {
+		list = nil
+		delete(q.folderLists, who)
+	}
+	if list != nil {
+		list.used = now
+	}
+	q.folderMu.Unlock()
+	if after != "" && list == nil {
+		return pageOf(after, limit, next) // Main was restarted meanwhile
+	}
+	if list == nil {
+		all := slices.Collect(next)
+		slices.SortFunc(all, func(a, b remoteFile) int { return strings.Compare(a.Path, b.Path) })
+		if len(all) <= limit {
+			return append([]remoteFile{}, all...)
+		}
+		list = &folderList{files: slices.Clip(all), used: now}
+		q.folderMu.Lock()
+		if q.folderLists == nil {
+			q.folderLists = map[string]*folderList{}
+		}
+		if len(q.folderLists) >= folderLists {
+			oldest := ""
+			for k, l := range q.folderLists {
+				if oldest == "" || l.used.Before(q.folderLists[oldest].used) {
+					oldest = k
+				}
+			}
+			delete(q.folderLists, oldest)
+		}
+		q.folderLists[who] = list
+		q.folderMu.Unlock()
+	}
+	from, found := slices.BinarySearchFunc(list.files, after, func(f remoteFile, path string) int { return strings.Compare(f.Path, path) })
+	for ; found && from < len(list.files) && list.files[from].Path == after; from++ {
+	}
+	to := min(from+limit, len(list.files))
+	if to-from < limit { // the last page
+		q.folderMu.Lock()
+		if q.folderLists[who] == list {
+			delete(q.folderLists, who)
+		}
+		q.folderMu.Unlock()
+	}
+	return append([]remoteFile{}, list.files[from:to]...)
+}
+
+func (q *queue) dropFolderList(who string) {
+	q.folderMu.Lock()
+	delete(q.folderLists, who)
+	q.folderMu.Unlock()
 }
 
 // allPages collects a list a device asks for page by page. An older Main

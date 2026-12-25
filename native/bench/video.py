@@ -1,17 +1,31 @@
 """Speed of distributed video on 1, 2, 4 and 8 agents of one computer.
 
-    go build -o cluster.exe . && python bench/video.py cluster.exe [seconds] [agents,agents…]
+    go build -o cluster.exe .
+    ORBITA_BENCH_DATABASE_URL=postgresql://… python bench/video.py cluster.exe [seconds] [agents,agents…] [length of a part, 0: chosen by the template]
 
 Every agent is a process with its own folder and 2 CPU for its parts, so eight
 of them need 16 threads. Main runs with an empty state in a temporary folder.
 All chunks lie on Main, the worst case for its traffic.
+
+Main keeps its state in PostgreSQL. The address must be that of an empty
+database made for measurements: every run works in a schema of its own and
+deletes it at the end. ORBITA_DATABASE_URL, which may lead to a cluster at
+work, is never used. The schemas are made with psql.
 """
-import json, os, re, secrets, shutil, subprocess, sys, tempfile, time, urllib.request
+import json, os, re, secrets, shutil, subprocess, sys, tempfile, time, urllib.parse, urllib.request
 from pathlib import Path
 
 exe = str(Path(sys.argv[1]).resolve())
 seconds = int(sys.argv[2]) if len(sys.argv) > 2 else 80
 counts = [int(x) for x in (sys.argv[3] if len(sys.argv) > 3 else "1,2,4,8").split(",")]
+database = os.environ.get("ORBITA_BENCH_DATABASE_URL", "")
+if not database.startswith(("postgres://", "postgresql://")):
+    sys.exit("Set ORBITA_BENCH_DATABASE_URL to the address of an empty PostgreSQL database for measurements")
+if database == os.environ.get("ORBITA_DATABASE_URL"):
+    sys.exit("ORBITA_BENCH_DATABASE_URL is the database of a cluster: measurements need one of their own")
+if not shutil.which("psql"):
+    sys.exit("psql is not found")
+segment = float(sys.argv[4]) if len(sys.argv) > 4 else 5
 root = Path(tempfile.mkdtemp(prefix="orbita-bench-"))
 
 
@@ -38,12 +52,21 @@ def processes():
     return out
 
 
+def sql(text):
+    subprocess.run(["psql", "-X", "-q", "-v", "ON_ERROR_STOP=1", "-d", database, "-c", text], check=True)
+
+
 def measure(n, port, video):
     home = root / f"run-{n}"
     home.mkdir()
     admin, worker = secrets.token_hex(24), secrets.token_hex(24)
-    plain = {k: v for k, v in os.environ.items() if k not in ("CLUSTER_ADMIN_TOKEN", "CLUSTER_WORKER_TOKEN")}
-    env, agent = dict(plain, CLUSTER_ADMIN_TOKEN=admin, CLUSTER_WORKER_TOKEN=worker), dict(plain, CLUSTER_WORKER_TOKEN=worker)
+    plain = {k: v for k, v in os.environ.items() if not k.startswith(("CLUSTER_", "ORBITA_", "PG"))}
+    schema = "orbita_bench_" + secrets.token_hex(8)
+    parts = urllib.parse.urlsplit(database)
+    query = [x for x in urllib.parse.parse_qsl(parts.query) if x[0] != "search_path"] + [("search_path", schema)]
+    own = urllib.parse.urlunsplit(parts._replace(query=urllib.parse.urlencode(query)))
+    sql(f"CREATE SCHEMA {schema}")
+    env, agent = dict(plain, CLUSTER_ADMIN_TOKEN=admin, CLUSTER_WORKER_TOKEN=worker, ORBITA_DATABASE_URL=own), dict(plain, CLUSTER_WORKER_TOKEN=worker)
     base, running = f"http://127.0.0.1:{port}", []
     log = open(home / "log.txt", "wb")
     try:
@@ -71,7 +94,7 @@ def measure(n, port, video):
         before = processes()[main.pid][0]
         began = time.time()
         chain = api(base, admin, "/work", Action="launch", Template="orbita-video-distributed",
-                    Params={"source": file["ID"], "segment": 5, "cpu": 2, "codec": "h265", "preset": "medium", "quality": 24, "keep": True})["Chain"]
+                    Params={"source": file["ID"], "segment": segment, "cpu": 2, "codec": "h265", "preset": "medium", "quality": 24, "keep": True})["Chain"]
         while True:
             run = api(base, admin, "/work", Action="chain", ID=chain)
             if run["State"] != "running":
@@ -93,6 +116,7 @@ def measure(n, port, video):
             p.kill()
             p.wait()
         log.close()
+        sql(f"DROP SCHEMA {schema} CASCADE")
 
 
 try:

@@ -331,6 +331,7 @@ func (q *queue) refreshSource(id string, now time.Time) error {
 		}
 	}
 
+	ready := s.prepare(objects) // takes a while for a large bucket
 	q.Lock()
 	defer q.Unlock()
 	delete(q.listingNow, id)
@@ -349,61 +350,109 @@ func (q *queue) refreshSource(id string, now time.Time) error {
 	}
 	first := x.Listed == 0
 	x.Listed, x.Skipped, x.ListError, x.ListErrorAt = now.Unix(), skipped, "", 0
-	q.listSource(&db, *x, objects, known, first, now)
+	q.listSource(&db, *x, objects, ready, known, first, now)
 	return q.save(db)
 }
 
-// listSource replaces the files of a source by the objects found. Called
-// with q locked.
-func (q *queue) listSource(db *database, s S3Target, objects []s3Object, known map[string]bool, first bool, now time.Time) {
-	names := pathSet{}
+// sourceRow is what an object tells about its file.
+type sourceRow struct {
+	id, name string
+	modified int64 // 0 when not told
+}
+
+// sourceRows belong to one state of a connection.
+type sourceRows struct {
+	of   string
+	rows []sourceRow
+}
+
+// rowsOf names everything the rows depend on.
+func (s S3Target) rowsOf() string {
+	return strings.Join([]string{s.ID, s.Bucket, s.Folder, s.keys()}, "\x00")
+}
+
+func (s S3Target) prepare(objects []s3Object) sourceRows {
+	out := sourceRows{s.rowsOf(), make([]sourceRow, len(objects))}
+	for i, o := range objects {
+		r := sourceRow{id: o.fileID(s), name: fixStorePath(s.Folder + "/" + fixStorePath(strings.TrimPrefix(o.Key, s.keys())))}
+		if t, err := time.Parse(time.RFC3339, o.LastModified); err == nil {
+			r.modified = t.Unix()
+		}
+		out.rows[i] = r
+	}
+	return out
+}
+
+// listSource replaces the files of a source by the objects found; ready is
+// what prepare made of them. The files stay the same list when nothing has
+// changed. Called with q locked.
+func (q *queue) listSource(db *database, s S3Target, objects []s3Object, ready sourceRows, known map[string]bool, first bool, now time.Time) {
+	if ready.of != s.rowsOf() {
+		ready = s.prepare(objects) // the connection was changed meanwhile
+	}
+	names := make(pathSet, len(objects))
 	gone := map[string]bool{} // deleted here, not there yet
 	for _, o := range db.S3Ops {
 		if o.Target == s.ID && o.Do == "delete" {
 			gone[o.Key] = true
 		}
 	}
-	found := make(map[string]StoredFile, len(objects))
-	var order []string
-	for _, o := range objects {
-		f := StoredFile{ID: o.fileID(s), Size: o.Size, Replicas: 1, Created: now.Unix(), ETag: cleanETag(o.ETag), Remote: &RemoteObject{Source: s.ID, Key: o.Key, ETag: cleanETag(o.ETag)}}
-		if t, err := time.Parse(time.RFC3339, o.LastModified); err == nil {
-			f.Modified = t.Unix()
-			if first {
-				f.Created = f.Modified // rules react to objects that come later
-			}
-		}
-		if _, twice := found[f.ID]; twice || gone[o.Key] {
+	found := make(map[string]int, len(objects)) // rows by ID
+	for i := range ready.rows {
+		r := &ready.rows[i]
+		if _, twice := found[r.id]; twice || len(gone) > 0 && gone[objects[i].Key] {
 			continue
 		}
-		f.Name = names.take("", fixStorePath(s.Folder+"/"+fixStorePath(strings.TrimPrefix(o.Key, s.keys()))))
-		found[f.ID] = f
-		order = append(order, f.ID)
+		found[r.id] = i
+		ready.rows[i].name = names.take("", r.name)
 	}
 	db.listing = true
-	kept, taken := map[string]bool{}, map[string]bool{}
-	files := make([]StoredFile, 0, len(db.Files)+len(found))
-	for _, f := range db.Files {
-		if f.Remote != nil && f.Remote.Source == s.ID {
-			n, ok := found[f.ID]
-			if !ok {
-				if known != nil && !known[f.ID] {
-					files = append(files, f)
-					taken[f.Name] = true
-				}
-				continue
-			}
-			kept[f.ID] = true
-			f.Name, f.Modified = n.Name, n.Modified
+	kept, taken := make([]bool, len(objects)), map[string]bool{}
+	left := len(found)
+	same := true
+	for i := range db.Files {
+		f := &db.Files[i]
+		if f.Remote == nil || f.Remote.Source != s.ID {
+			continue
 		}
-		files = append(files, f)
+		if n, ok := found[f.ID]; ok {
+			kept[n] = true
+			left--
+			same = same && f.Name == ready.rows[n].name && f.Modified == ready.rows[n].modified
+		} else if known != nil && !known[f.ID] {
+			taken[f.Name] = true
+		} else {
+			same = false
+		}
 	}
-	for _, id := range order {
-		if f := found[id]; !kept[id] && !taken[f.Name] {
+	if !same || left > 0 {
+		files := make([]StoredFile, 0, len(db.Files)+left)
+		for _, f := range db.Files {
+			if f.Remote != nil && f.Remote.Source == s.ID {
+				if n, ok := found[f.ID]; !ok {
+					if known == nil || known[f.ID] {
+						continue
+					}
+				} else if r := &ready.rows[n]; f.Name != r.name || f.Modified != r.modified {
+					f.Name, f.Modified = r.name, r.modified
+				}
+			}
 			files = append(files, f)
 		}
+		for i, o := range objects {
+			r := &ready.rows[i]
+			if n, ok := found[r.id]; !ok || n != i || kept[i] || taken[r.name] {
+				continue
+			}
+			etag := cleanETag(o.ETag)
+			f := StoredFile{ID: r.id, Name: r.name, Size: o.Size, Replicas: 1, Created: now.Unix(), Modified: r.modified, ETag: etag, Remote: &RemoteObject{Source: s.ID, Key: o.Key, ETag: etag}}
+			if first && r.modified != 0 {
+				f.Created = r.modified // rules react to objects that come later
+			}
+			files = append(files, f)
+		}
+		db.Files = files
 	}
-	db.Files = files
 	if !slices.ContainsFunc(db.Folders, func(f Folder) bool { return f.Owner == "" && f.Path == s.Folder }) {
 		db.Folders = append(slices.Clone(db.Folders), Folder{Path: s.Folder, Created: s.Created})
 	}

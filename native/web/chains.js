@@ -1191,7 +1191,8 @@ function lineHTML(name, pts) {
   return `<figure class="mchart small" data-spark='${esc(JSON.stringify(pts.map((p) => [Math.round(X(p.T)), Math.round(Y(p.V)), p.V, p.T - t0])))}'><figcaption>${esc(name)} <b>${short(pts[pts.length - 1].V)}</b></figcaption><div class="plot"><svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(name)}: от ${short(lo)} до ${short(hi)}, последнее ${short(pts[pts.length - 1].V)}">${[lo, hi].map((v) => `<line class="gridl" x1="${L}" x2="${W}" y1="${Y(v)}" y2="${Y(v)}"/><text x="${L - 6}" y="${Y(v) + 4}" text-anchor="end">${esc(short(v))}</text>`).join('')}<polyline points="${pts.map((p) => X(p.T).toFixed(1) + ',' + Y(p.V).toFixed(1)).join(' ')}"/><circle r="4" hidden class="cur"/></svg><div class="tip" hidden></div></div></figure>`;
 }
 document.addEventListener('pointermove', (e) => {
-  const f = e.target.closest?.('[data-spark]');
+  // Charts of the overview have the same attribute with another meaning.
+  const f = e.target.closest?.('figure.mchart[data-spark]');
   if (!f) return;
   const pts = (f._pts ||= JSON.parse(f.dataset.spark)),
     svg = f.querySelector('svg'),
@@ -1213,19 +1214,25 @@ document.addEventListener('pointermove', (e) => {
 let logs = null;
 async function openLogs(id, title, part) {
   logs = { id, title, Part: part || 0, Attempt: 0, Stage: '', Name: '', Level: '', Query: '' };
-  sheet('Журнал: ' + title, loading, { type: 'logs', id, refresh: () => logs && Date.now() - logs.at > 1500 && loadJobLogs() });
+  sheet('Журнал: ' + title, loading, { type: 'logs', id, refresh: () => logs && !logs.busy && Date.now() - logs.at > 1500 && loadJobLogs() });
   await loadJobLogs();
 }
 async function loadJobLogs() {
   const l = logs;
   l.at = Date.now();
+  // Answers may come in another order: only the last question counts.
+  const turn = (l.turn = (l.turn || 0) + 1);
+  l.busy = true;
   let d;
   try {
     d = await work('logs', { ID: l.id, Part: l.Part, Attempt: l.Attempt, Stage: l.Stage, Name: l.Name, Level: l.Level, Query: l.Query });
   } catch (err) {
-    return fail(err);
+    if (l.turn === turn) fail(err);
+    return;
+  } finally {
+    if (l.turn === turn) l.busy = false;
   }
-  if (logs !== l || sheetState?.type !== 'logs') return;
+  if (logs !== l || l.turn !== turn || sheetState?.type !== 'logs') return;
   const src = d.Sources || [];
   const uniq = (f) => [...new Set(src.map(f).filter(Boolean))];
   const parts = uniq((s) => s.Part),
@@ -1239,8 +1246,8 @@ async function loadJobLogs() {
     $('logQ').oninput = (e) => (clearTimeout(timer), (timer = setTimeout(() => ((l.Query = e.target.value), loadJobLogs()), 300)));
     $('logSave').onclick = async () => {
       try {
-        const { Text } = await work('log-file', { ID: l.id, Part: l.Part, Attempt: l.Attempt, Stage: l.Stage, Name: l.Name, Level: l.Level, Query: l.Query }, 900000);
-        saveText(fileSafe(l.title) + '.log', Text);
+        // The browser saves the log as it comes: it may be larger than memory.
+        location.href = (await work('log-link', { ID: l.id, Part: l.Part, Attempt: l.Attempt, Stage: l.Stage, Name: l.Name, Level: l.Level, Query: l.Query })).URL;
       } catch (err) {
         fail(err);
       }

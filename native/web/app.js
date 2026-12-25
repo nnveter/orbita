@@ -940,13 +940,17 @@ function showHover() {
   const s = series[hover.key];
   el.querySelector('.note').textContent = new Date(p.T * 1000).toLocaleTimeString('ru-RU') + ', ' + s.fmt(s.pick(p));
   const x = ((start + i) / (historyLen - 1)) * 240;
+  el.querySelector('.probe')?.remove();
   el.querySelector('svg').insertAdjacentHTML('beforeend', `<line class="probe" x1="${x}" x2="${x}" y1="0" y2="44" vector-effect="non-scaling-stroke"/>`);
 }
 $('kpis').addEventListener('pointermove', (e) => {
   const svg = e.target.closest('svg[data-spark]');
   if (!svg) return;
   const r = svg.getBoundingClientRect();
+  const same = hover?.key === svg.dataset.spark;
   hover = { key: svg.dataset.spark, f: (e.clientX - r.left) / r.width };
+  // Along one chart only its mark and note move.
+  if (same) return showHover();
   $('kpis')._html = null;
   render();
 });

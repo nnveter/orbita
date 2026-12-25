@@ -955,3 +955,74 @@ func TestVideoKeepsDolbyVision(t *testing.T) {
 	plain := f.launch(with(map[string]any{"source": phone.ID, "codec": "h265", "segment": 2}, nil))
 	f.done(plain)
 }
+
+// Without a length of a part the template shares the video out among the
+// devices that can encode it.
+func TestVideoChoosesLength(t *testing.T) {
+	f := newFarm(t)
+	src := sampleVideo(t, "in.mp4", 36, "25", append(x264, "-g", "25")...)
+	file := f.store("in.mp4", src)
+	for _, name := range []string{"a", "b", "c"} {
+		n := f.node(name)
+		n.CPU = 2
+		f.start(n)
+	}
+	for _, c := range []struct {
+		params map[string]any
+		parts  float64
+		length float64
+		auto   bool
+	}{
+		{map[string]any{"segment": 0, "cpu": 2}, 3, 12, true},                // one each
+		{map[string]any{"segment": 0, "cpu": 2, "parallel": 1}, 2, 18, true}, // one after another
+		{map[string]any{"segment": 0, "cpu": 1}, 4, 10, true},                // six places, no shorter than 10 s
+		{map[string]any{"segment": 9, "cpu": 2}, 4, 9, false},
+	} {
+		run := f.done(f.launch(with(map[string]any{"source": file.ID}, c.params)))
+		var plan struct {
+			Parts, Segment float64
+			Auto           bool
+		}
+		if err := json.Unmarshal([]byte(run.stage("analyze").Output), &plan); err != nil {
+			t.Fatal(err)
+		}
+		if plan.Parts != c.parts || plan.Segment != c.length || plan.Auto != c.auto {
+			t.Errorf("%v: %+v", c.params, plan)
+		}
+		if got, _ := f.fetch(run); len(times(t, got, "v:0")) != 900 {
+			t.Errorf("%v: frames are lost", c.params)
+		}
+	}
+	if c := f.wait(f.launch(with(map[string]any{"source": file.ID, "segment": 1}, nil)), time.Minute); c.State != "failed" {
+		t.Error("a part of one second was taken")
+	}
+}
+
+func TestClusterRoom(t *testing.T) {
+	q, _ := newQueue(t)
+	q.Lock()
+	defer q.Unlock()
+	add := func(name string, cpu int, tools ...string) {
+		n := Node{Name: name, Code: true, Resources: Resources{cpu, 4096}, Tools: map[string][]string{}}
+		for _, x := range tools {
+			n.Tools[x] = []string{"1"}
+		}
+		q.nodes[name] = presence{Node: n}
+	}
+	add("a", 4, "ffmpeg", "python")
+	add("b", 4, "python", "ffmpeg")
+	add("closed", 8, "python")
+	q.Shared = map[string]bool{"a": true, "b": true}
+	q.Tenants = []Tenant{{ID: "u", Quota: Quota{CPU: 3}}}
+	if got := q.clusterFacts("u")["room"]; got != `{"cpu":3,"tools":["ffmpeg","python"],"devices":[{"count":2,"cpu":4,"memory_mib":4096,"tools":[0,1]}]}` {
+		t.Error(got)
+	}
+	// Names of devices stay out, and the text fits a variable.
+	for i := range 3000 {
+		add(fmt.Sprint("secret-", i), i+1, "python")
+	}
+	got := q.clusterFacts("")["room"].(string)
+	if len(got) > maxRoom || strings.Contains(got, "secret") || !strings.Contains(got, `"cpu":3000,`) || !json.Valid([]byte(got)) {
+		t.Error(len(got), clipName(got, 200))
+	}
+}

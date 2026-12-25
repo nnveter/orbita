@@ -380,15 +380,18 @@ func (q *queue) action(a request, now time.Time) (any, error) {
 			return q.whyWaits(j, now), nil
 		}
 	}
-	for i := range q.Jobs {
+	if i := q.position(a.ID); i >= 0 && q.Jobs[i].Parent == "" {
 		j := q.Jobs[i]
-		if j.ID != a.ID || j.Parent != "" {
-			continue
-		}
 		if j.Plan != nil {
 			return q.changeGroup(j, a, now)
 		}
-		db.Jobs = slices.Clone(q.Jobs)
+		switch a.Action {
+		case "detail": // reads only
+		case "priority", "hold", "release":
+			db = q.edit()
+		default:
+			db.Jobs = slices.Clone(q.Jobs)
+		}
 		switch a.Action {
 		case "detail":
 			j.Output = q.output(j)
@@ -425,7 +428,7 @@ func (q *queue) action(a request, now time.Time) (any, error) {
 			if a.Priority < -maxPriority || a.Priority > maxPriority {
 				return nil, bad("Приоритет от -10 до 10")
 			}
-			db.Jobs[i].Priority = a.Priority
+			db.touch(i).Priority = a.Priority
 		case "repeat":
 			made, err := q.cloneRuns(&db, q.runsOf(j, a.WholeSeries), now)
 			if err != nil {
@@ -450,7 +453,7 @@ func (q *queue) action(a request, now time.Time) (any, error) {
 			if j.State != "pending" {
 				return nil, bad("Задача уже завершена")
 			}
-			db.Jobs[i].Held = a.Action == "hold"
+			db.touch(i).Held = a.Action == "hold"
 		case "delete":
 			if j.State == "pending" {
 				return nil, bad("Сначала отмените задачу")
@@ -523,11 +526,10 @@ func (q *queue) purgeSet(finished map[string]bool) (any, error) {
 	q.dropCheckpoints(removed)
 	for _, j := range removed {
 		delete(q.leases, j.ID)
-		q.removeRunLogs(j.ID)
-		q.removeOutput(j)
-		q.removeInput(j.Stream)
 		modules[j.Module] = true
 	}
+	q.removeInputs(removed)
+	q.removeRunFiles(removed)
 	for m := range modules {
 		q.removeUnusedModule(m)
 	}

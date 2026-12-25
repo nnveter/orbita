@@ -372,7 +372,8 @@ func TestPostgresSource(t *testing.T) {
 	q.Lock()
 	db := q.database
 	db.S3Targets = []S3Target{s}
-	q.listSource(&db, s, []s3Object{{Key: "x/y.bin", ETag: `"e"`, Size: 7}}, nil, true, time.Now())
+	objects := []s3Object{{Key: "x/y.bin", ETag: `"e"`, Size: 7}}
+	q.listSource(&db, s, objects, s.prepare(objects), nil, true, time.Now())
 	err = q.save(db)
 	q.Unlock()
 	if err != nil {

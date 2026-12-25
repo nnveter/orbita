@@ -296,13 +296,16 @@ func (q *queue) historyAction(a workRequest, user string, owner *string) (any, b
 	}
 	mine := func(j Job, who *string) bool { return who == nil || j.Owner == *who }
 	switch a.Action {
-	case "logs", "log-file":
+	case "logs", "log-file", "log-link":
 		q.Lock()
-		list := q.logSources(a.ID)
 		root, found := q.find(a.ID)
-		ok := found && root.Parent == "" && mine(root, see)
+		ok, title := found && root.Parent == "" && mine(root, see), jobTitle(root)
 		if c := q.chain(a.ID); c != nil {
-			ok = see == nil || c.Owner == *see
+			ok, title = see == nil || c.Owner == *see, c.Name
+		}
+		var list []logSource
+		if ok {
+			list = q.logSources(a.ID)
 		}
 		q.Unlock()
 		if !ok {
@@ -331,25 +334,15 @@ func (q *queue) historyAction(a workRequest, user string, owner *string) (any, b
 			}
 			return a.Query == "" || slices.ContainsFunc(words, func(w string) bool { return w != "" && strings.Contains(strings.ToLower(l.M), w) })
 		}
-		limit := 2000
 		if a.Action == "log-file" {
-			limit = 0
+			return &logExport{q: q, list: list, keep: keep, name: logFileName(title), text: a.Format == "text"}, true, nil
 		}
-		lines, more, unread := q.readRunLogs(list, keep, limit)
-		if a.Action == "log-file" {
-			var b strings.Builder
-			for _, l := range lines {
-				where := ""
-				if l.Stage != "" {
-					where += " " + l.Stage
-				}
-				if l.Part > 0 {
-					where += fmt.Sprintf(" часть %d", l.Part)
-				}
-				fmt.Fprintf(&b, "%s%s попытка %d %s %s | %s\n", time.UnixMilli(l.T).Format("2006-01-02 15:04:05.000"), where, l.Attempt, l.Worker, l.S, l.M)
-			}
-			return map[string]string{"Text": b.String()}, true, nil
+		if a.Action == "log-link" {
+			a.Action, a.Format = "log-file", "text"
+			now := time.Now()
+			return map[string]string{"URL": "/storage/download?token=" + addDownload(download{log: &logLink{a, user, owner}, expires: now.Add(10 * time.Minute)}, now)}, true, nil
 		}
+		lines, more, unread := q.readRunLogs(list, keep, 2000)
 		if lines == nil {
 			lines = []logEntry{}
 		}
@@ -359,10 +352,14 @@ func (q *queue) historyAction(a workRequest, user string, owner *string) (any, b
 		return map[string]any{"Lines": lines, "More": more, "Unread": unread, "Sources": all}, true, nil
 	case "series": // values of metrics over time, for charts
 		q.Lock()
-		list := q.logSources(a.ID)
 		root, found := q.find(a.ID)
+		found = found && mine(root, see)
+		var list []logSource
+		if found {
+			list = q.logSources(a.ID)
+		}
 		q.Unlock()
-		if !found || !mine(root, see) {
+		if !found {
 			return nil, true, bad("Задача не найдена")
 		}
 		list = slices.DeleteFunc(list, func(s logSource) bool { return a.Part > 0 && s.Part != a.Part })

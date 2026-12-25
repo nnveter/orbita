@@ -312,12 +312,51 @@ func (q *queue) appendRunLog(job string, started time.Time, b []byte) error {
 	return err
 }
 
-func (q *queue) removeRunLogs(job string) {
-	logMu.Lock()
-	defer logMu.Unlock()
-	matches, _ := filepath.Glob(filepath.Join(filepath.Dir(q.file), escapeGlob(filepath.Base(q.runLogPrefix(job)))+"*"))
-	for _, m := range matches {
-		os.Remove(m)
+// removeRunLogs deletes the logs of tasks in one walk over the folder, which
+// may hold those of a hundred thousand others.
+func (q *queue) removeRunLogs(jobs ...string) {
+	if len(jobs) == 0 {
+		return
+	}
+	gone := make(map[string]bool, len(jobs))
+	for _, id := range jobs {
+		gone[id] = true
+	}
+	dir, base := filepath.Dir(q.file), filepath.Base(q.file)+".runlog."
+	entries, _ := os.ReadDir(dir)
+	for _, e := range entries {
+		// The name ends with the time of the start, an ID may have dots.
+		rest, ok := strings.CutPrefix(e.Name(), base)
+		if at := strings.LastIndexByte(rest, '.'); ok && at > 0 && gone[rest[:at]] {
+			logMu.Lock()
+			os.Remove(filepath.Join(dir, e.Name()))
+			logMu.Unlock()
+		}
+	}
+}
+
+// removeRunFiles deletes the logs and the long results of deleted tasks.
+// Thousands of files take seconds: that much is done without the lock. The
+// IDs are never used again. Called with q locked.
+func (q *queue) removeRunFiles(removed []Job) {
+	logs, outputs := make([]string, 0, len(removed)), []string{}
+	for i := range removed {
+		j := &removed[i]
+		logs = append(logs, j.ID)
+		if j.Stored {
+			outputs = append(outputs, q.outputPath(j.ID))
+		}
+	}
+	remove := func() {
+		for _, f := range outputs {
+			os.Remove(f)
+		}
+		q.removeRunLogs(logs...)
+	}
+	if len(removed) > 100 {
+		go remove()
+	} else {
+		remove()
 	}
 }
 
@@ -360,40 +399,52 @@ type logEntry struct {
 }
 
 // logSources lists the logs of a task, a group or a run of a chain. Called
-// with q locked.
+// with q locked, so it takes from the tasks only what it returns: copies of a
+// hundred thousand of them would hold every agent up.
 func (q *queue) logSources(id string) []logSource {
-	var jobs []Job
-	stage := map[string]string{}
-	if c := q.chain(id); c != nil {
-		for i := range q.Jobs {
-			if j := &q.Jobs[i]; j.Chain == id {
-				jobs = append(jobs, *j)
-				stage[j.ID] = j.Stage
-			}
-		}
-	} else if j, ok := q.find(id); ok {
-		jobs = append(jobs, j)
+	var out []logSource
+	chain := q.chain(id) != nil
+	add := func(j *Job) {
 		if j.Plan != nil {
-			for i := range q.Jobs {
-				if q.Jobs[i].Parent == id {
-					jobs = append(jobs, q.Jobs[i])
-				}
+			return
+		}
+		stage := ""
+		if chain {
+			stage = j.Stage
+		}
+		for n := range j.Tries {
+			t := &j.Tries[n]
+			state := "done"
+			if t.Kind != "" {
+				state = "failed"
 			}
+			out = append(out, logSource{job: j.ID, Part: j.Index, Stage: stage, Attempt: n + 1, Started: t.Started, ended: max(1, t.Finished), Worker: t.Worker, State: state})
+		}
+		if j.State != "pending" {
+			return
+		}
+		if l, ok := q.leases[j.ID]; ok {
+			out = append(out, logSource{job: j.ID, Part: j.Index, Stage: stage, Attempt: len(j.Tries) + 1, Started: l.Started.Unix(), Worker: q.nodes[l.Owner].Name, State: "running"})
 		}
 	}
-	var out []logSource
-	for _, j := range jobs {
-		if j.Plan != nil {
-			continue
+	if !chain {
+		i := q.position(id)
+		if i < 0 {
+			return nil
 		}
-		starts := []logSource{}
-		for n, t := range j.Tries {
-			starts = append(starts, logSource{job: j.ID, Part: j.Index, Stage: stage[j.ID], Attempt: n + 1, Started: t.Started, ended: max(1, t.Finished), Worker: t.Worker, State: map[bool]string{true: "done", false: "failed"}[t.Kind == ""]})
+		root := &q.Jobs[i]
+		if root.Plan == nil {
+			add(root)
+			return out
 		}
-		if l, ok := q.leases[j.ID]; ok && j.State == "pending" {
-			starts = append(starts, logSource{job: j.ID, Part: j.Index, Stage: stage[j.ID], Attempt: len(j.Tries) + 1, Started: l.Started.Unix(), Worker: q.nodes[l.Owner].Name, State: "running"})
+		if g := q.index().parts[id]; g != nil {
+			out = make([]logSource, 0, min(len(g.at), g.done+g.failed+len(q.leases)))
 		}
-		out = append(out, starts...)
+	}
+	for i := range q.Jobs {
+		if j := &q.Jobs[i]; chain && j.Chain == id || !chain && j.Parent == id {
+			add(j)
+		}
 	}
 	return out
 }

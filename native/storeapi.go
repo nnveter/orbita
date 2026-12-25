@@ -147,6 +147,7 @@ type download struct {
 	// A selection of several files and folders, sent as one archive.
 	ids, folders []string
 	owner        *string
+	log          *logLink // the log of a task
 	expires      time.Time
 }
 
@@ -234,6 +235,10 @@ func (q *queue) storageAPI(w http.ResponseWriter, r *http.Request, admin string)
 		d, ok := q.findDownload(r.URL.Query().Get("token"), time.Now())
 		if !ok {
 			http.Error(w, "Ссылка недействительна или устарела", http.StatusNotFound)
+			return
+		}
+		if d.log != nil {
+			q.serveLogLink(w, r, d.log)
 			return
 		}
 		if d.ids != nil || d.folders != nil {

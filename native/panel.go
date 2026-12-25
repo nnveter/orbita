@@ -1,0 +1,125 @@
+package main
+
+import (
+	"bytes"
+	"compress/gzip"
+	"crypto/sha256"
+	"encoding/hex"
+	"net/http"
+	"os"
+	"regexp"
+	"strings"
+	"sync"
+)
+
+// panelFile is a file of the panel ready to send.
+type panelFile struct {
+	mark       string // of the contents
+	body, tiny []byte // tiny is compressed, nil when that saves nothing
+}
+
+var panelLink = regexp.MustCompile(`(src|href)="(/[\w-]+\.(?:js|css|svg))"`)
+
+// panelFiles are prepared once. Pages name their scripts and styles with a
+// mark of the contents, so browsers keep those for good and still get new
+// ones with an update of Main.
+var panelFiles = sync.OnceValue(func() map[string]*panelFile {
+	out := map[string]*panelFile{}
+	add := func(path string, b []byte) {
+		sum := sha256.Sum256(b)
+		f := &panelFile{mark: hex.EncodeToString(sum[:8]), body: b}
+		var z bytes.Buffer
+		w, _ := gzip.NewWriterLevel(&z, gzip.BestCompression)
+		w.Write(b)
+		w.Close()
+		if z.Len() < len(b)*9/10 {
+			f.tiny = z.Bytes()
+		}
+		out[path] = f
+	}
+	pages := []string{"/", "/connect"}
+	for path := range mimes {
+		if path != pages[0] && path != pages[1] {
+			add(path, panelBytes(path))
+		}
+	}
+	for _, path := range pages {
+		add(path, panelLink.ReplaceAllFunc(panelBytes(path), func(m []byte) []byte {
+			name := string(panelLink.FindSubmatch(m)[2])
+			if f := out[name]; f != nil {
+				return bytes.Replace(m, []byte(name), []byte(name+"?v="+f.mark), 1)
+			}
+			return m
+		}))
+	}
+	return out
+})
+
+func panelBytes(path string) []byte {
+	switch path {
+	case "/":
+		path = "/index.html"
+	case "/connect":
+		path = "/connect.html"
+	}
+	if dir := os.Getenv("ORBITA_WEB_DIR"); dir != "" {
+		b, _ := os.ReadFile(dir + path)
+		return b
+	}
+	b, _ := assets.ReadFile("web" + path)
+	return b
+}
+
+func takesGzip(r *http.Request) bool {
+	for _, x := range strings.Split(r.Header.Get("Accept-Encoding"), ",") {
+		name, q, _ := strings.Cut(strings.TrimSpace(x), ";")
+		if name == "gzip" {
+			q = strings.ReplaceAll(q, " ", "")
+			return q != "q=0" && !strings.HasPrefix(q, "q=0.0")
+		}
+	}
+	return false
+}
+
+// servePanel sends the files of the panel. They are the same for everybody
+// and hold no secrets: only they may be kept by browsers.
+func servePanel(w http.ResponseWriter, r *http.Request) {
+	path := r.URL.Path
+	mime := mimes[path]
+	if mime == "" {
+		http.NotFound(w, r)
+		return
+	}
+	h := w.Header()
+	h.Set("Content-Type", mime)
+	if os.Getenv("ORBITA_WEB_DIR") != "" {
+		w.Write(panelBytes(path)) // development: edit the panel without rebuilding
+		return
+	}
+	f := panelFiles()[path]
+	switch {
+	case strings.HasPrefix(mime, "font/"):
+		h.Set("Cache-Control", "public, max-age=604800")
+	case r.URL.Query().Get("v") == f.mark:
+		h.Set("Cache-Control", "public, max-age=31536000, immutable")
+	default:
+		h.Set("Cache-Control", "no-cache") // kept, but asked about every time
+	}
+	body, tag := f.body, `"`+f.mark+`"`
+	if f.tiny != nil {
+		h.Set("Vary", "Accept-Encoding")
+		if takesGzip(r) {
+			body, tag = f.tiny, `"`+f.mark+`-gz"`
+			h.Set("Content-Encoding", "gzip")
+		}
+	}
+	h.Set("ETag", tag)
+	for _, known := range strings.Split(r.Header.Get("If-None-Match"), ",") {
+		if strings.TrimPrefix(strings.TrimSpace(known), "W/") == tag {
+			h.Del("Content-Encoding")
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+	}
+	w.Write(body)
+}

@@ -33,6 +33,29 @@ func (q *queue) removeInput(s *source) {
 		os.Remove(q.inputPath(s))
 	}
 }
+
+// removeInputs deletes the inputs of deleted tasks in one walk over those left.
+// Called with q locked.
+func (q *queue) removeInputs(removed []Job) {
+	gone := map[string]*source{}
+	for i := range removed {
+		if s := removed[i].Stream; s != nil {
+			gone[s.ID] = s
+		}
+	}
+	if len(gone) == 0 {
+		return
+	}
+	for i := range q.Jobs {
+		if s := q.Jobs[i].Stream; s != nil {
+			delete(gone, s.ID)
+		}
+	}
+	for _, s := range gone {
+		os.Remove(q.inputPath(s))
+	}
+}
+
 func (a *request) assignInput(t *Task, i int, data string) {
 	t.Input, t.Stream = data, nil
 	if i < len(a.sources) {

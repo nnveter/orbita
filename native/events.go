@@ -6,11 +6,14 @@ package main
 
 import (
 	"bytes"
+	"compress/gzip"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"slices"
 	"time"
+	"unsafe"
 )
 
 // panelView is the last state sent to panels of one viewer, in pieces that
@@ -19,23 +22,60 @@ type panelView struct {
 	// sections by name, without the tasks.
 	sections map[string]json.RawMessage
 	jobs     map[string]json.RawMessage
-	order    []string // IDs of jobs
+	order    []string  // IDs of jobs
+	rows     []summary // what jobs were made of
 	changed  chan struct{}
 	at       time.Time
 	cost     time.Duration
 }
 
-func newPanelView(state map[string]any) (*panelView, error) {
+// sameSummary compares memory only: a finished task stays as it is from one
+// state to the next. Different memory may still hold equal values, then the
+// task is written anew and compared as text.
+func sameSummary(a, b *summary) bool {
+	const size = unsafe.Sizeof(summary{})
+	return *(*[size]byte)(unsafe.Pointer(a)) == *(*[size]byte)(unsafe.Pointer(b))
+}
+
+// newPanelView writes the state in pieces and takes those of tasks that did
+// not change from the last view, if there is one.
+func newPanelView(state map[string]any, last *panelView) (*panelView, error) {
+	if last == nil {
+		last = &panelView{}
+	}
 	v := &panelView{sections: map[string]json.RawMessage{}, jobs: map[string]json.RawMessage{}}
 	for name, part := range state {
 		var err error
 		switch x := part.(type) {
 		case []summary:
+			v.rows, v.order, v.jobs = x, make([]string, 0, len(x)), make(map[string]json.RawMessage, len(x))
+			at, missed := 0, 0
 			for i := range x {
-				if v.jobs[x[i].ID], err = json.Marshal(&x[i]); err != nil {
+				id := x[i].ID
+				v.order = append(v.order, id)
+				// Tasks keep their order, so the same one is next or, after
+				// deletions, a little further.
+				k := at
+				for missed < 16 && k < len(last.rows) && last.rows[k].ID != id {
+					k++
+				}
+				if missed < 16 && k < len(last.rows) {
+					at = k + 1
+					if sameSummary(&x[i], &last.rows[k]) {
+						v.jobs[id] = last.jobs[id]
+						if selfCheck {
+							if b, _ := json.Marshal(&x[i]); !bytes.Equal(b, v.jobs[id]) {
+								panic("task " + id + " was changed in place")
+							}
+						}
+						continue
+					}
+				} else if at < len(last.rows) {
+					missed++
+				}
+				if v.jobs[id], err = json.Marshal(&x[i]); err != nil {
 					return nil, err
 				}
-				v.order = append(v.order, x[i].ID)
 			}
 			continue
 		}
@@ -123,7 +163,8 @@ func (q *queue) snapshot(user string) *panelView {
 	now := time.Now()
 	q.expire(now)
 	q.deadlines(now)
-	if v := q.views[user]; v != nil && v.changed == q.changed && now.Sub(v.at) < 1500*time.Millisecond {
+	last := q.views[user]
+	if v := last; v != nil && v.changed == q.changed && now.Sub(v.at) < 1500*time.Millisecond {
 		q.Unlock()
 		return v
 	}
@@ -140,7 +181,7 @@ func (q *queue) snapshot(user string) *panelView {
 	if state == nil {
 		return nil
 	}
-	v, err := newPanelView(state)
+	v, err := newPanelView(state, last)
 	if err != nil {
 		return nil
 	}
@@ -148,6 +189,11 @@ func (q *queue) snapshot(user string) *panelView {
 	q.Lock()
 	if q.views == nil {
 		q.views = map[string]*panelView{}
+	}
+	for who, old := range q.views {
+		if now.Sub(old.at) > time.Minute { // nobody looks any more
+			delete(q.views, who)
+		}
 	}
 	q.views[user] = v
 	q.Unlock()
@@ -162,6 +208,26 @@ func (q *queue) events(w http.ResponseWriter, r *http.Request, user string) {
 	rc.SetWriteDeadline(time.Time{})
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("X-Accel-Buffering", "no")
+	// The first state of a busy cluster takes megabytes of repetitive text.
+	var out io.Writer = w
+	var zip *gzip.Writer
+	if takesGzip(r) {
+		w.Header().Set("Content-Encoding", "gzip")
+		w.Header().Set("Vary", "Accept-Encoding")
+		zip, _ = gzip.NewWriterLevel(w, gzip.BestSpeed)
+		out = zip
+	}
+	send := func(b []byte) error {
+		if _, err := fmt.Fprintf(out, "data: %s\n\n", b); err != nil {
+			return err
+		}
+		if zip != nil {
+			if err := zip.Flush(); err != nil {
+				return err
+			}
+		}
+		return rc.Flush()
+	}
 	deltas := r.URL.Query().Get("delta") == "1"
 	var sent *panelView
 	tick := time.NewTicker(2 * time.Second)
@@ -183,7 +249,7 @@ func (q *queue) events(w http.ResponseWriter, r *http.Request, user string) {
 		}
 		sent = v
 		rc.SetWriteDeadline(time.Now().Add(30 * time.Second))
-		if _, err := fmt.Fprintf(w, "data: %s\n\n", b); err != nil || rc.Flush() != nil {
+		if send(b) != nil {
 			return
 		}
 		select {

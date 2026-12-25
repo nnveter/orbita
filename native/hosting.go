@@ -1725,9 +1725,10 @@ func (q *queue) whyWaiting(s *Service) string {
 // hostingView builds the hosting state; tenant limits it to the user's own services.
 func (q *queue) hostingView(t *Tenant) hostingView {
 	v := hostingView{Domain: q.domain, Gates: q.gatewayAddresses(), Services: []serviceView{}, Hosts: []hostView{}, Projects: []projectView{}}
+	idx := q.projectIndex()
 	for _, p := range q.Projects {
 		if t == nil || p.Owner == t.ID {
-			v.Projects = append(v.Projects, q.projectView(p))
+			v.Projects = append(v.Projects, q.projectViewIn(p, idx))
 		}
 	}
 	sort.Slice(v.Projects, func(i, j int) bool { return v.Projects[i].Name < v.Projects[j].Name })

@@ -20,7 +20,7 @@ import (
 	"time"
 )
 
-const version = "1.9.1"
+const version = "1.10.0"
 
 // agentLevel grows with what agents can do (storage, encryption per chunk,
 // disk encryption reports…); the panel asks to update agents below it.
@@ -499,7 +499,9 @@ type queue struct {
 	s3Taken      map[string]time.Time     // names services have refused
 	merging      map[string]*mergeState   // long results being merged
 	storeStat    *storeStats              // totals of files (storelist.go)
-	placed       map[string]placedName    // names results are on their way to
+	folderMu     sync.Mutex
+	folderLists  map[string]*folderList // lists devices read page by page
+	placed       map[string]placedName  // names results are on their way to
 	lifeMu       sync.Mutex
 	spread       *spreadReport
 	syncStates   map[string]syncReport
@@ -819,9 +821,21 @@ func (q *queue) expire(now time.Time) {
 // Called with q locked.
 func (q *queue) seriesBusy() map[string]int {
 	out := map[string]int{}
-	for _, i := range q.index().pending {
-		if j := &q.Jobs[i]; j.SeriesMax > 0 && (q.leases[j.ID].Owner != "" || q.unconfirmed[j.ID]) {
-			out[j.Series]++
+	count := func(id string) {
+		if i := q.position(id); i >= 0 {
+			if j := &q.Jobs[i]; j.SeriesMax > 0 && j.State == "pending" {
+				out[j.Series]++
+			}
+		}
+	}
+	for id, l := range q.leases {
+		if l.Owner != "" {
+			count(id)
+		}
+	}
+	for id := range q.unconfirmed {
+		if q.unconfirmed[id] && q.leases[id].Owner == "" {
+			count(id)
 		}
 	}
 	return out
@@ -1067,23 +1081,7 @@ func (q *queue) poll(p Poll, now time.Time, key string) ([]Job, error) {
 		busy    map[string]bool
 	}
 	sizes := limits()
-	limits := map[string]*limit{}
-	idx := q.index()
-	if idx.groups {
-		for _, i := range idx.pending {
-			if j := &q.Jobs[i]; j.Plan != nil {
-				limits[j.ID] = &limit{left: min(j.CPU/max(1, j.Plan.PartCPU), j.MiB/j.Plan.PartMiB), started: idx.begun(j.ID), busy: map[string]bool{}}
-			}
-		}
-	}
 	leased := q.leased("")
-	for _, i := range leased {
-		part := &q.Jobs[i]
-		if g := limits[part.Parent]; g != nil {
-			g.left--
-			g.busy[q.leases[part.ID].Owner] = true
-		}
-	}
 	free := p.Resources
 	if held := q.reserved(p.Session); held != (Resources{}) {
 		free.CPU -= held.CPU
@@ -1131,101 +1129,118 @@ func (q *queue) poll(p Poll, now time.Time, key string) ([]Job, error) {
 			take(j)
 		}
 	}
-	gang := map[string]bool{}
-	series := q.seriesBusy()
-	allowed := func(j Job) bool {
-		if j.SeriesMax > 0 && series[j.Series] >= j.SeriesMax {
-			return false
+	idx, slots := q.index(), q.taskSlots(p.Name)
+	// Most polls come from devices at work: those without room for one more
+	// task need no choice. Every task takes a CPU and 128 MiB at least.
+	room := len(assigned) < slots && (free.CPU > 0 && free.MiB >= 128 || idx.specs > 0)
+	if room && !q.Paused[p.Name] && rest.Code == "" {
+		limits := make(map[string]*limit, len(idx.groups))
+		for _, i := range idx.groups {
+			j := &q.Jobs[i]
+			limits[j.ID] = &limit{left: min(j.CPU/max(1, j.Plan.PartCPU), j.MiB/j.Plan.PartMiB), started: idx.begun(j.ID), busy: map[string]bool{}}
 		}
-		if j.Parent != "" {
-			g := limits[j.Parent]
-			if g == nil || g.left <= 0 {
+		for _, i := range leased {
+			part := &q.Jobs[i]
+			if g := limits[part.Parent]; g != nil {
+				g.left--
+				g.busy[q.leases[part.ID].Owner] = true
+			}
+		}
+		gang := map[string]bool{}
+		series := q.seriesBusy()
+		allowed := func(j Job) bool {
+			if j.SeriesMax > 0 && series[j.Series] >= j.SeriesMax {
 				return false
 			}
-			if j.MeshToken != "" {
-				ok, seen := gang[j.Parent]
-				if !seen {
-					root, _ := q.find(j.Parent)
-					waiting, started := 0, idx.begun(j.Parent)
-					for _, i := range idx.pending {
-						if x := &q.Jobs[i]; x.Parent == j.Parent && x.Spec == "" {
-							if q.leases[x.ID].Owner == "" && !q.unconfirmed[x.ID] {
-								waiting++
-							} else {
-								started = true
+			if j.Parent != "" {
+				g := limits[j.Parent]
+				if g == nil || g.left <= 0 {
+					return false
+				}
+				if j.MeshToken != "" {
+					ok, seen := gang[j.Parent]
+					if !seen {
+						root, _ := q.find(j.Parent)
+						waiting, started := 0, idx.begun(j.Parent)
+						for _, i := range idx.parts[j.Parent].at {
+							if x := &q.Jobs[i]; x.State == "pending" {
+								if q.leases[x.ID].Owner == "" && !q.unconfirmed[x.ID] {
+									waiting++
+								} else {
+									started = true
+								}
 							}
 						}
+						ok = started || q.gangReady(root, waiting) && q.meshReady(root, j.Task, now)
+						gang[j.Parent] = ok
 					}
-					ok = started || q.gangReady(root, waiting) && q.meshReady(root, j.Task, now)
-					gang[j.Parent] = ok
+					if !ok {
+						return false
+					}
 				}
-				if !ok {
-					return false
+				// Leave room in the first wave for other eligible machines to poll.
+				if !g.started && g.busy[p.Session] && now.Unix()-j.Created < 3 && j.MeshToken == "" {
+					reserve := 0
+					for id, n := range q.nodes {
+						if !g.busy[id] && q.eligible(j, n.Node) {
+							reserve++
+						}
+					}
+					if g.left <= reserve {
+						return false
+					}
 				}
 			}
-			// Leave room in the first wave for other eligible machines to poll.
-			if !g.started && g.busy[p.Session] && now.Unix()-j.Created < 3 && j.MeshToken == "" {
-				reserve := 0
+			if j.Target == "" && j.MeshToken == "" && q.fasterIdle(j, p.Session, now) != "" {
+				return false
+			}
+			// A failed attempt prefers another device while one is online.
+			if slices.Contains(j.Avoid, p.Name) {
 				for id, n := range q.nodes {
-					if !g.busy[id] && q.eligible(j, n.Node) {
-						reserve++
+					if id != p.Session && !slices.Contains(j.Avoid, n.Name) && q.eligible(j, n.Node) {
+						return false
 					}
 				}
-				if g.left <= reserve {
-					return false
-				}
 			}
+			return true
 		}
-		if j.Target == "" && j.MeshToken == "" && q.fasterIdle(j, p.Session, now) != "" {
-			return false
-		}
-		// A failed attempt prefers another device while one is online.
-		if slices.Contains(j.Avoid, p.Name) {
-			for id, n := range q.nodes {
-				if id != p.Session && !slices.Contains(j.Avoid, n.Name) && q.eligible(j, n.Node) {
-					return false
-				}
-			}
-		}
-		return true
-	}
-	if !q.Paused[p.Name] && rest.Code == "" {
 		var candidates []int
 		// Parts of a group are alike: of those that wait, a few more than the
 		// device may take are enough to choose from.
-		kinds, enough := map[partClass]*int{}, 2*min(p.CPU, q.taskSlots(p.Name))+16
-		var last *Job
-		var lastCount *int
+		type need struct {
+			class int32
+			files int
+		}
+		needs := map[need]*int{}
+		seen, enough := make([]int, len(idx.classes)), 2*min(p.CPU, slots)+16
 		for _, i := range idx.pending {
-			j := &q.Jobs[i]
-			if j.Plan != nil {
+			class := idx.class[i]
+			if class > 0 && seen[class] >= enough {
 				continue
 			}
-			var count *int
-			if j.plain() {
-				if last != nil && last.Parent == j.Parent && last.Resources == j.Resources && last.DiskMiB == j.DiskMiB && last.Target == j.Target && len(last.Attach)+len(j.Attach) == 0 {
-					count = lastCount
-				} else {
-					k := partClass{j.Parent, j.Resources, j.DiskMiB, j.Target, q.filesNeed(*j, p.Node)}
-					if count = kinds[k]; count == nil {
-						count = new(int)
-						kinds[k] = count
-					}
-					last, lastCount = j, count
+			j := &q.Jobs[i]
+			count := &seen[class]
+			if class > 0 && p.TellsFiles && idx.classes[class].attached {
+				// The device may keep the files of some parts and not of others.
+				k := need{class, q.filesNeed(*j, p.Node)}
+				if count = needs[k]; count == nil {
+					count = new(int)
+					needs[k] = count
 				}
 				if *count >= enough {
 					continue
 				}
 			}
-			if j.NotBefore <= now.Unix() && q.leases[j.ID].Owner == "" && !q.heldForRecovery(j.ID, now) {
-				ok := !q.isHeld(*j) && q.eligible(*j, p.Node) && q.depsState(*j) == "done"
-				if ok {
-					candidates = append(candidates, i)
-				}
-				if count != nil {
-					if *count++; !ok {
-						*count = enough // nor are the others
-					}
+			if j.Plan != nil || j.NotBefore > now.Unix() || q.leases[j.ID].Owner != "" || q.heldForRecovery(j.ID, now) {
+				continue
+			}
+			ok := !q.isHeld(*j) && q.eligible(*j, p.Node) && q.depsState(*j) == "done"
+			if ok {
+				candidates = append(candidates, i)
+			}
+			if class > 0 {
+				if *count++; !ok {
+					*count = enough // nor are the others
 				}
 			}
 		}
@@ -1275,7 +1290,6 @@ func (q *queue) poll(p Poll, now time.Time, key string) ([]Job, error) {
 			b := budgets[j.Owner]
 			return b != nil && j.CPU <= b.cpu && j.MiB <= b.mib && j.DiskMiB <= b.disk && b.hours > 0
 		}
-		slots := q.taskSlots(p.Name)
 		for len(assigned) < slots {
 			best := -1
 			for _, i := range candidates {
@@ -1357,20 +1371,6 @@ func (q *queue) poll(p Poll, now time.Time, key string) ([]Job, error) {
 		return nil, err
 	}
 	return assigned, nil
-}
-
-// partClass joins parts that differ in nothing the choice of a device sees.
-type partClass struct {
-	parent string
-	Resources
-	disk   int
-	target string
-	files  int // room its own files need here
-}
-
-// plain parts can stand for each other when a device is chosen.
-func (j *Job) plain() bool {
-	return j.Parent != "" && j.Spec == "" && j.Blob == "" && len(j.Near) == 0 && len(j.Avoid) == 0 && j.NotBefore == 0 && !j.GPU && len(j.Labels) == 0 && len(j.Tools) == 0 && j.OS == ""
 }
 
 // weightOf is about how many bytes a task takes in an answer to an agent.
@@ -1550,7 +1550,18 @@ func (q *queue) groupLive(parts []*Job) *liveView {
 	return &liveView{Progress: &sum}
 }
 
+// statusNeed tells which costly parts of the state somebody will see.
+type statusNeed struct {
+	owner                    *string // only tasks of this user
+	hosting, storage, chains bool
+}
+
 func (q *queue) status() any {
+	return q.statusFor(statusNeed{hosting: true, storage: true, chains: true})
+}
+
+// statusFor leaves the parts nobody needs empty. Called with q locked.
+func (q *queue) statusFor(need statusNeed) map[string]any {
 	nodes := map[string]*nodeStatus{}
 	list := []*nodeStatus{}
 	for session, p := range q.nodes {
@@ -1603,9 +1614,18 @@ func (q *queue) status() any {
 		n.Tasks = append(n.Tasks, nodeTask{ID: s.ID, Name: s.Name, CPU: s.CPU, MiB: s.MiB, Parts: 1, Service: true})
 	}
 	sort.Slice(list, func(i, j int) bool { return list[i].Name < list[j].Name })
-	jobs := []summary{}
-	for i := range q.Jobs {
-		if x := &q.Jobs[i]; x.State == stateTemplate || x.Parent != "" && (x.State != "pending" || q.leases[x.ID].Owner == "") {
+	// Of parts only those at work are looked at.
+	idx := q.index()
+	jobs, shown := make([]summary, 0, len(idx.tops)), slices.Clone(idx.tops)
+	for _, i := range q.leased("") {
+		if q.Jobs[i].Parent != "" {
+			shown = append(shown, i)
+		}
+	}
+	slices.Sort(shown)
+	busy := q.busyParts()
+	for _, i := range shown {
+		if x := &q.Jobs[i]; x.State == stateTemplate || x.Parent != "" && q.leases[x.ID].Owner == "" {
 			continue
 		}
 		j := q.Jobs[i]
@@ -1648,17 +1668,16 @@ func (q *queue) status() any {
 				n.Tasks[k].GPUMiB += j.GPUMiB
 			}
 		}
-		if j.Parent != "" {
+		if j.Parent != "" || need.owner != nil && j.Owner != *need.owner {
 			continue
 		}
 		var progress Progress
 		if j.Plan != nil {
-			parts := q.partsOf(j.ID)
-			v := q.groupView(j, parts, false)
+			v := q.groupSummary(j, busy[j.ID])
 			j = v.Job
 			progress = v.Progress
 			start = j.Created
-			liveNow = q.groupLive(parts)
+			liveNow = q.groupLive(busy[j.ID])
 		}
 		jobs = append(jobs, summary{progress, j, start, liveNow})
 	}
@@ -1667,8 +1686,18 @@ func (q *queue) status() any {
 		keys = append(keys, k)
 	}
 	sort.Strings(keys)
-	return map[string]any{"Nodes": list, "Jobs": jobs, "Keys": keys, "JoinTokens": q.joinTokens(), "Version": version, "AgentLevel": agentLevel, "AgentBuilds": q.agentBuilds(), "Now": time.Now().UnixMilli(), "Since": q.started.Unix(), "History": q.history, "Hosting": q.hostingView(nil),
-		"Agents": q.Agents, "MainDisk": mainDisk(q.file), "InDocker": inDocker, "Storage": q.storageView(nil), "Schedules": q.Schedules, "Chains": q.chainViews(nil), "RequireDiskCrypt": q.RequireDiskCrypt,
+	hosting, storage, chains := hostingView{}, map[string]any{}, []chainView{}
+	if need.hosting {
+		hosting = q.hostingView(nil)
+	}
+	if need.storage {
+		storage = q.storageView(nil)
+	}
+	if need.chains {
+		chains = q.chainViews(nil)
+	}
+	return map[string]any{"Nodes": list, "Jobs": jobs, "Keys": keys, "JoinTokens": q.joinTokens(), "Version": version, "AgentLevel": agentLevel, "AgentBuilds": q.agentBuilds(), "Now": time.Now().UnixMilli(), "Since": q.started.Unix(), "History": q.history, "Hosting": hosting,
+		"Agents": q.Agents, "MainDisk": mainDisk(q.file), "InDocker": inDocker, "Storage": storage, "Schedules": q.Schedules, "Chains": chains, "RequireDiskCrypt": q.RequireDiskCrypt,
 		"ProgramMiB": limits().ProgramMiB, "Settings": q.settingsView(), "Me": q.me(nil), "Roles": q.Roles, "Control": q.controlView(time.Now())}
 }
 

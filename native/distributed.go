@@ -702,12 +702,8 @@ func (q *queue) changeGroup(root Job, a request, now time.Time) (any, error) {
 		delete(q.leases, p.ID)
 	}
 	if a.Action == "delete" {
-		q.removeOutput(root)
-		for _, p := range parts {
-			q.removeOutput(p)
-			q.removeRunLogs(p.ID)
-			q.removeInput(p.Stream)
-		}
+		q.removeRunFiles(append([]Job{root}, parts...))
+		q.removeInputs(parts)
 		q.dropCheckpoints(parts)
 		if len(parts) > 0 {
 			q.removeUnusedModule(parts[0].Module)

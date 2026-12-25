@@ -345,8 +345,21 @@ class Cluster:
     def templates(self):
         return self.work('templates', retry=True)
 
-    def logs(self, job, part=0):
-        return self.work('log-file', retry=True, ID=job, Part=part)['Text']
+    def logs(self, job, part=0, to=None):
+        """Return the log of a task or a chain as text. With `to`, the name of a
+        file, write it there instead: a log may be larger than the memory."""
+        if to is None:
+            return self.work('log-file', retry=True, ID=job, Part=part)['Text']
+        body = json.dumps(dict(Action='log-file', ID=job, Part=part, Format='text')).encode()
+        req = request.Request(self.base + '/work', data=body,
+                              headers={'Authorization': 'Bearer ' + self.token, 'Content-Type': 'application/json'})
+        with self.http.open(req, timeout=3600) as resp:
+            if resp.headers.get('Content-Type', '').startswith('application/json'):  # an older Main
+                Path(to).write_text(json.load(resp)['Text'], encoding='utf-8', newline='')
+            else:
+                with open(to, 'wb') as out:
+                    shutil.copyfileobj(resp, out)
+        return to
 
     def chain(self, chain):
         return self.work('chain', retry=True, ID=chain)

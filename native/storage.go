@@ -409,7 +409,8 @@ func (q *queue) upload(ctx context.Context, body io.Reader, f StoredFile, chunk 
 // caller.
 func (q *queue) uploadWith(ctx context.Context, body io.Reader, f StoredFile, chunk int64, limit int64, progress func(StoredFile) error) (StoredFile, error) {
 	buf := make([]byte, 1<<20)
-	var pending []byte
+	// The sinks are done with sealed when write returns.
+	var pending, sealed []byte
 	eof := false
 	q.Lock()
 	if q.uploading == nil {
@@ -447,7 +448,10 @@ func (q *queue) uploadWith(ctx context.Context, body io.Reader, f StoredFile, ch
 		enc = ctrAt(chunkKey(key, iv), iv, 0)
 		put := func(b []byte) {
 			if enc != nil {
-				c := make([]byte, len(b))
+				if sealed == nil {
+					sealed = make([]byte, len(buf))
+				}
+				c := sealed[:len(b)]
 				enc.XORKeyStream(c, b)
 				b = c
 			}

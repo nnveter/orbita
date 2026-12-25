@@ -477,6 +477,10 @@ func (s *server) workAPI(w http.ResponseWriter, r *http.Request) {
 		}
 		q.record(r, "work-"+a.Action, target, a.Name, a.Stage)
 	}
+	if x, ok := out.(*logExport); ok && err == nil {
+		x.serve(w, r)
+		return
+	}
 	var list specErrors
 	if errors.As(err, &list) {
 		w.Header().Set("Content-Type", "application/json")
@@ -495,7 +499,7 @@ func (q *queue) sender(r *http.Request, admin string) role {
 }
 
 var quietWork = map[string]bool{"parse": true, "format": true, "export": true, "template": true, "templates": true, "chain": true, "secrets": true, "rules": true, "git": true, "diff": true,
-	"logs": true, "log-file": true, "series": true, "life": true, "syncs": true, "life-preview": true, "attempts": true, "compare": true, "report": true, "projects": true, "module": true, "checkpoints": true, "estimate": true}
+	"logs": true, "log-file": true, "log-link": true, "series": true, "life": true, "syncs": true, "life-preview": true, "attempts": true, "compare": true, "report": true, "projects": true, "module": true, "checkpoints": true, "estimate": true}
 
 // workAction does one action. It takes the lock itself, because some need
 // the network. t is nil for the administrator.

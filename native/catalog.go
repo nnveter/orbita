@@ -85,12 +85,14 @@ type storageCatalog struct {
 	needs       map[string]blobNeed // max requested by files, including all versions and trash
 	extra       map[string]blobNeed // code, artifacts and unfinished uploads
 	oldestTrash int64
+	folders     *folderIndex
 }
 
 func (q *queue) initStorage() {
 	c := &storageCatalog{holders: map[string]*chunkIndex{}, stored: map[string]int{}, legacy: map[string]bool{}}
 	q.catalog = c
 	c.indexFiles(q.Files)
+	c.folders = newFolderIndex(q.Files)
 	for d, b := range q.Blobs {
 		c.indexBlob(d, Blob{}, &b)
 	}
@@ -214,7 +216,13 @@ func (q *queue) fileChanges(db database) (map[string]*StoredFile, []string, erro
 			return i
 		}
 		return -1
-	}, func(a, b *StoredFile) bool { return reflect.DeepEqual(a, b) })
+	}, sameFile)
+}
+
+// sameFile compares memory first, as sameJob does.
+func sameFile(a, b *StoredFile) bool {
+	const size = unsafe.Sizeof(StoredFile{})
+	return *(*[size]byte)(unsafe.Pointer(a)) == *(*[size]byte)(unsafe.Pointer(b)) || reflect.DeepEqual(a, b)
 }
 
 func (q *queue) jobChanges(db database) (map[string]*Job, []string, error) {
@@ -385,9 +393,7 @@ func (q *queue) commitAll(db database, onlyChunks bool) error {
 	if q.pg != nil {
 		change := postgresChange{files: files, fileOrder: order, blobs: writes}
 		if !onlyChunks {
-			core := db
-			core.Blobs, core.Files, core.Jobs = nil, nil, nil
-			if data, err = json.Marshal(core); err != nil {
+			if data, err = q.coreOf(db); err != nil {
 				return err
 			}
 			before := func(id string) *Job {
@@ -410,7 +416,7 @@ func (q *queue) commitAll(db database, onlyChunks bool) error {
 				}
 			}
 			change.outputs = outputChanges(change.jobs, before)
-			if !bytes.Equal(data, q.savedCore) {
+			if !sameSlice(data, q.savedCore) && !bytes.Equal(data, q.savedCore) {
 				change.core = data
 			}
 		}
@@ -449,13 +455,16 @@ func (q *queue) commitAll(db database, onlyChunks bool) error {
 			db.Files = append(db.Files, *added)
 		}
 	}
+	tree := q.folderIndex() // of the files before the change
 	for id, f := range files {
 		if i, ok := c.files[id]; ok {
+			tree.remove(&q.Files[i])
 			for _, d := range q.Files[i].Chunks {
 				q.markChunkLocked(d)
 			}
 		}
 		if f != nil {
+			tree.add(f)
 			for _, d := range f.Chunks {
 				q.markChunkLocked(d)
 			}
@@ -467,6 +476,10 @@ func (q *queue) commitAll(db database, onlyChunks bool) error {
 		c.indexFiles(db.Files)
 	}
 	q.database = db
+	tree.of = db.Files
+	if selfCheck && len(files) > 0 && len(db.Files) < 3000 {
+		tree.verify()
+	}
 	if !onlyChunks {
 		if edit == nil { // results do not change what programs are in use
 			q.refreshReferencesLocked()
@@ -480,6 +493,34 @@ func (q *queue) commitAll(db database, onlyChunks bool) error {
 		q.notify()
 	}
 	return nil
+}
+
+// coreOf is the state without the tables. Results come all the time and most
+// touch only tasks, while a long history of chains takes a while to write
+// down: when a change in place left everything else as it was, the core that
+// is already saved will do. Only memory is compared, so anything new in the
+// state, even if equal, is written down in full. Tests check every such case.
+func (q *queue) coreOf(db database) ([]byte, error) {
+	core := db
+	core.Blobs, core.Files, core.Jobs = nil, nil, nil
+	if db.edit != nil && len(q.savedCore) > 0 && sameCore(db, q.database) {
+		if selfCheck {
+			if b, err := json.Marshal(core); err != nil || !bytes.Equal(b, q.savedCore) {
+				panic(fmt.Sprint("the state was changed in place without a save: ", err))
+			}
+		}
+		return q.savedCore, nil
+	}
+	return json.Marshal(core)
+}
+
+func sameCore(a, b database) bool {
+	for _, db := range []*database{&a, &b} {
+		db.Blobs, db.Files, db.Jobs = nil, nil, nil
+		db.edit, db.blobWrites, db.newFile, db.listing = nil, nil, nil, false
+	}
+	const size = unsafe.Sizeof(database{})
+	return *(*[size]byte)(unsafe.Pointer(&a)) == *(*[size]byte)(unsafe.Pointer(&b))
 }
 
 func (q *queue) refreshReferencesLocked() {
