@@ -1,0 +1,70 @@
+# cluster run examples/split.yaml -p file=Данные/журнал.txt -wait
+# Программа сама решает, сколько частей нужно и что им требуется; этап
+# сборки может вернуть отдельные части на повтор.
+orbita: 1
+name: Подсчёт строк по диапазонам
+params:
+  - {name: file, title: Файл, type: file, required: true}
+  - {name: size, title: "Диапазон, МиБ", type: number, default: 16, min: 1}
+stages:
+  - id: split
+    type: split
+    name: Разделить
+    task:
+      program:
+        code: |
+          import json, os, urllib.request
+
+          name, url = next(iter(json.loads(os.environ["CLUSTER_STREAMS"]).items()))
+          total = int(urllib.request.urlopen(urllib.request.Request(url, method="HEAD")).headers["Content-Length"])
+          step = int(float(os.environ["PARAM_SIZE"]) * (1 << 20))
+          parts = []
+          for i, start in enumerate(range(0, total, step)):
+              end = min(total, start + step)
+              parts.append({"id": f"{i + 1:04d}", "input": {"start": start, "end": end}, "weight": end - start,
+                            "streams": [name], "bytes": [start, end]})
+          with open(os.path.join(os.environ["CLUSTER_OUTPUT"], "manifest.json"), "w") as f:
+              json.dump({"version": 1, "parts": parts}, f)
+          print(len(parts))
+      environment: {streams: ["${{ file }}"]}
+      resources: {cpu: 1, memory_mib: 256, timeout: 600}
+  - id: count
+    type: parts
+    name: Посчитать
+    after: [split]
+    task:
+      program:
+        code: |
+          import json, os, sys, urllib.request
+
+          part = json.load(sys.stdin)
+          request = urllib.request.Request(os.environ["CLUSTER_STREAM"], headers={"Range": f"bytes={part['start']}-{part['end'] - 1}"})
+          lines = size = 0
+          with urllib.request.urlopen(request) as f:
+              while block := f.read(1 << 20):
+                  lines += block.count(b"\n")
+                  size += len(block)
+          print(json.dumps({"lines": lines, "size": size}))
+      input: {manifest: "${{ stages.split.job }}"}
+      distribute: {merge: parts}
+      resources: {cpu: 1, memory_mib: 256, timeout: 600}
+      control: {retries: 2}
+  - id: total
+    type: reduce
+    name: Сложить
+    after: [count]
+    redo: 2
+    task:
+      program:
+        code: |
+          import json, os, sys
+
+          parts = json.load(sys.stdin)
+          bad = [p["id"] for p in parts if p["state"] != "done" or not p["output"]["size"]]
+          if bad:
+              with open(os.environ["CLUSTER_PROGRESS"], "a") as f:
+                  f.write(json.dumps({"redo": bad}) + "\n")
+              sys.exit("Непригодные части: " + ", ".join(bad))
+          print(sum(p["output"]["lines"] for p in parts))
+      input: {from: "${{ stages.count.job }}"}
+      resources: {cpu: 1, memory_mib: 256, timeout: 600}

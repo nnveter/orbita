@@ -541,7 +541,7 @@ func (q *queue) whyHere(j Job, n Node) string {
 	if fit == 1 {
 		out = append(out, "единственное подходящее устройство в сети")
 	} else {
-		out = append(out, fmt.Sprintf("подходящих устройств: %d", fit))
+		out = append(out, fmt.Sprintf("подходящих устройств — %d", fit))
 	}
 	if j.Blob != "" && slices.Contains(q.Blobs[j.Blob].Holders, n.Name) {
 		out = append(out, "данные уже размещены на нём")

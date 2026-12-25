@@ -32,7 +32,7 @@ const permGroups = [
     ['roles.manage', 'Управление ролями', 'Создание и назначение ролей ниже собственной в пределах собственных прав.', true],
   ]],
   ['Кластер', [
-    ['audit.view', 'Журнал', 'Кто, что и когда делал.'],
+    ['audit.view', 'Журнал', 'Сведения о действиях пользователей.'],
     ['settings.manage', 'Настройки кластера', 'Адреса, уведомления, хранение, обновления.'],
     ['cluster.backup', 'Резервная копия', 'Содержит ключ шифрования и предоставляет доступ ко всем данным.', true],
   ]],
@@ -99,7 +99,9 @@ function syncNav() {
   titles.account = 'Мой доступ';
   document.querySelector('.rail a[href="#account"] b').textContent = titles.account;
   const open = views();
-  const links = [...document.querySelectorAll('.rail nav > *')];
+  // Without the overview the phone bar has a place for the account.
+  document.querySelector('.rail a[href="#account"]').classList.toggle('main', !open.includes('home'));
+  const links = [...document.querySelectorAll('.rail nav > :not(button)')];
   let group = null;
   for (const el of links) {
     if (el.matches('.navGroup')) {
@@ -121,7 +123,7 @@ function rolesTab() {
     .map((r, i) => {
       const mine = may('roles.manage') && belowMe(i);
       const users = people(r.ID);
-      const what = r.Perms?.includes('administrator') ? 'Полный доступ' : (r.Perms || []).map((p) => permNames[p] || p).join(', ') || 'Без прав: только метка';
+      const what = r.Perms?.includes('administrator') ? 'Полный доступ' : (r.Perms || []).map((p, k) => (k ? (permNames[p] || p).replace(/^./, (c) => c.toLowerCase()) : permNames[p] || p)).join(', ') || 'Без прав: только метка';
       return `<div class="roleRow">
 <span class="rank" title="Старшинство: 1 — высшая роль">${i + 1}</span>
 <div class="who"><div>${roleChip(r)}</div><small>${esc(what)}</small></div>
@@ -138,8 +140,7 @@ function rolesTab() {
   const rule = me().Owner
     ? `<div class="block codeRule">${setRow('Вход с кодом для ролей', `Права ролей действуют только при включённом входе с кодом из приложения.${bare.length ? ` Сейчас без кода: ${esc(bare.map((t) => t.Name).join(', '))}${me().StaffTwoFactor ? '; их роли не действуют' : ''}.` : staff.length ? ' Код включён у всех, у кого есть роль.' : ''}`, toggle('staffCode', me().StaffTwoFactor, 'Вход с кодом для ролей'), 'staffCode')}</div>`
     : '';
-  return `${rule}<div class="block"><div class="head"><h2>Роли</h2><button class="primary" data-role-new>${icon('plus', 16)}Создать роль</button></div>
-<p class="legend">Роль представляет собой набор прав; права нескольких ролей суммируются. Порядок в списке определяет старшинство: управление доступно только в отношении нижестоящих ролей и пользователей. Владелец ключа администратора обладает высшим старшинством.</p>
+  return `${rule}<div class="block"><div class="head"><h2>Роли ${tip('Права нескольких ролей суммируются. Порядок в списке определяет старшинство: управлять можно только нижестоящими ролями и пользователями.')}</h2><button class="primary" data-role-new>${icon('plus', 16)}Создать роль</button></div>
 ${roles.length ? `<div class="roleList">${rows}</div>` : `<div class="roleEmpty"><b>Роли не созданы</b><span>Без роли пользователю доступны только собственные проекты, задачи и файлы.</span></div>`}
 ${
   may('roles.manage')

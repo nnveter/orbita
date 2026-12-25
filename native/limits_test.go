@@ -93,7 +93,7 @@ func TestDeviceStorageLimit(t *testing.T) {
 }
 
 func TestDeviceLimitsAreChecked(t *testing.T) {
-	for _, s := range []AgentSettings{{GPUMiB: -1}, {StorageMiB: -1}, {MaxTasks: -1}, {MaxTasks: maxAssigned + 1}} {
+	for _, s := range []AgentSettings{{GPUMiB: -1}, {StorageMiB: -1}, {MaxTasks: -1}, {MaxTasks: maxCount + 1}} {
 		if _, err := (AgentSettings{}).configure(s, time.Now()); err == nil {
 			t.Error("must be refused:", s)
 		}

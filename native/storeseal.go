@@ -141,7 +141,8 @@ func (q *queue) moduleDigests() map[string]string {
 			}
 		}
 	}
-	for _, j := range q.Jobs {
+	for at := range q.Jobs {
+		j := &q.Jobs[at]
 		add(j.Module, j.Owner)
 	}
 	for _, s := range q.Services {

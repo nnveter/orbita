@@ -24,23 +24,25 @@ const version = "1.9.1"
 
 // agentLevel grows with what agents can do (storage, encryption per chunk,
 // disk encryption reports…); the panel asks to update agents below it.
-const agentLevel = 13
+const agentLevel = 14
 const leaseTTL = 30 * time.Second
 
 // Main fails a leased task once its own timeout plus this grace has elapsed,
 // even when the agent keeps heartbeating.
 const deadlineGrace = 30 * time.Second
-const maxModule = 8 << 20
 
-// maxCode limits an uploaded program or zipped project.
-const maxCode = 32 << 20
+// maxInline limits a program that comes inside a JSON request, which Main
+// holds in memory. Larger ones are sent in parts (code.go).
+const maxInline = 32 << 20
 const maxOutput = 64 << 10
 
 // Larger outputs live in their own files so that jobs.json stays small.
 const inlineOutput = 1 << 10
-const maxAssigned = 32
-const maxRetries = 10
 const maxPriority = 10
+
+// maxCount is not a limit of the cluster: counts people type (copies, retries)
+// stay below it, so that sums and products of them fit into an int.
+const maxCount = 1_000_000
 
 var safeName = regexp.MustCompile("^[\\p{L}0-9._-]{1,64}$")
 
@@ -88,6 +90,10 @@ type Task struct {
 	// part per chunk; Blob is the chunk a part reads as its input.
 	Dataset string `json:",omitempty"`
 	Blob    string `json:",omitempty"`
+	// Slice is the range a part reads of a file that is not cut into chunks.
+	Slice *FileSlice `json:",omitempty"`
+	// Caps are limits of sizes the agent applies, set when a run is given out.
+	Caps *taskCaps `json:",omitempty"`
 	// Pattern and Count describe the built-in text search ("grep"): lines
 	// containing the pattern, or all its occurrences.
 	Pattern string `json:",omitempty"`
@@ -149,10 +155,10 @@ func relPath(p string) bool {
 }
 
 func (t Task) valid() bool {
-	if !t.Resources.valid() || len(t.Name) > 160 || t.Timeout < 0 || t.Timeout > maxTimeout || !validPackages(t.Packages) || len(t.Attach) > maxAttached || t.Target != "" && !safeName.MatchString(t.Target) {
+	if !t.Resources.valid() || len(t.Name) > 160 || t.Timeout < 0 || t.Timeout > maxTimeout || !validPackages(t.Packages) || t.Target != "" && !safeName.MatchString(t.Target) {
 		return false
 	}
-	if t.Retries < 0 || t.Retries > maxRetries || t.Priority < -maxPriority || t.Priority > maxPriority || t.DiskMiB < 0 || t.DiskMiB > 1<<30 || t.GPUMiB < 0 || t.GPUMiB > 1<<21 || t.GPUMiB > 0 && !t.GPU {
+	if t.Retries < 0 || t.Retries > maxCount || t.Priority < -maxPriority || t.Priority > maxPriority || t.DiskMiB < 0 || t.DiskMiB > 1<<30 || t.GPUMiB < 0 || t.GPUMiB > 1<<21 || t.GPUMiB > 0 && !t.GPU {
 		return false
 	}
 	switch t.Kind {
@@ -209,6 +215,16 @@ type Result struct {
 	Use     *runUse            `json:",omitempty"`
 	Place   map[string]string  `json:",omitempty"`
 	Metrics map[string]float64 `json:",omitempty"`
+	// Redo are parts a reducer found unusable (parts.go).
+	Redo []string `json:",omitempty"`
+	// Step is what the program was doing last, by its own words.
+	Step string `json:",omitempty"`
+	// Cut: Output is only the beginning; Full is the file with the whole.
+	// OutBytes is the length of an output Main keeps outside the task.
+	Cut      bool   `json:",omitempty"`
+	Full     string `json:",omitempty"`
+	FullSize int64  `json:",omitempty"`
+	OutBytes int64  `json:",omitempty"`
 }
 type Job struct {
 	MeshSite   *meshSite `json:",omitempty"`
@@ -230,6 +246,9 @@ type Job struct {
 	Outputs []OutputFile `json:",omitempty"`
 	// FailedParts of a group that keeps going past errors.
 	FailedParts int `json:",omitempty"`
+	// MovedMiB went over the network for all attempts at the task and its
+	// parts, also those that were repeated since.
+	MovedMiB float64 `json:",omitempty"`
 	// Spec is the part this job copies to outrun a slow device.
 	Spec string `json:",omitempty"`
 	// Series joins tasks submitted together and kept separate; Variant is
@@ -306,6 +325,9 @@ type Node struct {
 	// DiskMiB is the disk space offered for work, FreeDiskMiB what is free now.
 	DiskMiB     int `json:",omitempty"`
 	FreeDiskMiB int `json:",omitempty"`
+	// KeptFiles are attached files already on the device, when TellsFiles.
+	KeptFiles  []string `json:",omitempty"`
+	TellsFiles bool     `json:",omitempty"`
 	// What the device allows at most: the panel may change settings within it.
 	Capacity        Resources `json:",omitzero"`
 	CapacityDiskMiB int       `json:",omitempty"`
@@ -431,6 +453,8 @@ type database struct {
 	Sealed map[string]string `json:",omitempty"`
 	// S3Targets are external buckets that keep copies of chunks.
 	S3Targets []S3Target `json:",omitempty"`
+	// S3Ops are copies into buckets and deletions there still to be done.
+	S3Ops []s3Op `json:",omitempty"`
 	// Security: the administrator's second factor and access tokens.
 	Security AdminSecurity   `json:",omitzero"`
 	Blobs    map[string]Blob `json:",omitempty"`
@@ -438,13 +462,15 @@ type database struct {
 	// Pending writes are published only after the transaction succeeds.
 	blobWrites map[string]*Blob
 	newFile    *StoredFile
+	edit       *jobEdit // tasks change in place
+	listing    bool     // files change because the list of a bucket did
 }
 type counters struct {
-	DirectBytes, RelayBytes                                                 uint64
-	Polls, Results, Failed, Retried, Timeouts, Submitted, Saves, Speculated uint64
-	SaveSeconds                                                             float64
-	SavedBytes                                                              int
-	Chains                                                                  uint64
+	DirectBytes, RelayBytes                                                         uint64
+	Polls, Results, Failed, Retried, Timeouts, Submitted, Saves, Speculated, Direct uint64
+	SaveSeconds                                                                     float64
+	SavedBytes                                                                      int
+	Chains                                                                          uint64
 }
 
 // loadPoint is one point of the cluster load history shown on the overview.
@@ -462,9 +488,18 @@ const historySize = 240 // 20 minutes at one sample per 5 seconds
 
 type queue struct {
 	chainWake    chan struct{}
-	stageWork    map[string]bool    // stages being started
-	firing       map[string]bool    // events being handled
-	live         map[string]liveRun // reports of running programs
+	stageWork    map[string]bool          // stages being started
+	firing       map[string]bool          // events being handled
+	live         map[string]liveRun       // reports of running programs
+	listingNow   map[string]bool          // buckets being listed
+	s3Working    map[string]bool          // changes of buckets being made
+	directs      map[string]*directUpload // objects devices are sending
+	s3AddOnly    map[string]bool          // connections proved to replace nothing
+	s3Claims     map[string]bool          // names of objects on their way
+	s3Taken      map[string]time.Time     // names services have refused
+	merging      map[string]*mergeState   // long results being merged
+	storeStat    *storeStats              // totals of files (storelist.go)
+	placed       map[string]placedName    // names results are on their way to
 	lifeMu       sync.Mutex
 	spread       *spreadReport
 	syncStates   map[string]syncReport
@@ -726,6 +761,7 @@ func (q *queue) storeOutput(j *Job) {
 		log.Print(err) // keep it inline rather than lose it
 		return
 	}
+	j.OutBytes = int64(len(j.Output))
 	j.Output, j.Stored = "", true
 }
 func (q *queue) removeOutput(j Job) {
@@ -796,22 +832,20 @@ func (q *queue) deadlines(now time.Time) {
 	if len(q.leases) == 0 {
 		return
 	}
-	db := q.database
-	db.Jobs = nil
+	db := q.edit()
+	changed := false
 	for _, i := range q.leased("") {
 		j := q.Jobs[i]
 		l := q.leases[j.ID]
 		if now.Before(l.Started.Add(j.timeout() + deadlineGrace)) {
 			continue
 		}
-		if db.Jobs == nil {
-			db.Jobs = slices.Clone(q.Jobs)
-		}
+		changed = true
 		q.stats.Timeouts++
 		q.settle(&db, i, Result{Error: "Main: превышен тайм-аут выполнения", DurationMS: now.Sub(l.Started).Milliseconds()}, q.nodes[l.Owner].Name, now)
 		delete(q.leases, j.ID)
 	}
-	if db.Jobs != nil {
+	if changed {
 		q.finishGroups(&db, now)
 		if err := q.save(db); err != nil {
 			log.Print(err)
@@ -822,7 +856,7 @@ func (q *queue) deadlines(now time.Time) {
 // settle records a result in db.Jobs[i]. Failed tasks with retries left go
 // back to the queue and prefer another device next time.
 func (q *queue) settleOne(db *database, i int, r Result, worker string, now time.Time) {
-	j := db.Jobs[i]
+	j := *db.touch(i)
 	if j.Kind == "pi" && r.Error == "" && (r.Pi < 3 || r.Pi > 4) {
 		r.Error = "invalid pi"
 	}
@@ -837,7 +871,14 @@ func (q *queue) settleOne(db *database, i int, r Result, worker string, now time
 			u := x.Use
 			r.Use = &u
 		}
+		if r.Step == "" {
+			r.Step = x.Step
+		}
 		delete(q.live, j.ID)
+	}
+	r.Step = clipName(r.Step, 200)
+	if r.Use != nil {
+		q.addMoved(db, &j, *r.Use)
 	}
 	if l, ok := q.leases[j.ID]; ok || worker != "" {
 		try := attempt{Worker: worker, Started: l.Started.Unix(), Finished: now.Unix(), MS: r.DurationMS, Kind: r.Fail, Error: clipName(r.Error, 1000), Why: l.Why, Use: r.Use}
@@ -848,8 +889,13 @@ func (q *queue) settleOne(db *database, i int, r Result, worker string, now time
 		j.Tries = append(slices.Clone(j.Tries), try)
 		j.trimTries()
 	}
-	if r.Error != "" && j.Attempts < j.Retries && j.retryable(r.Fail) {
-		j.Attempts++
+	// A device without room for the files says nothing about the task: another
+	// one takes it, and the attempt does not count.
+	elsewhere := strings.Contains(r.Error, noRoomText) && worker != "" && j.Target == "" && len(j.Avoid) < 16 && q.fitsElsewhere(j, worker)
+	if r.Error != "" && len(r.Redo) == 0 && (elsewhere || j.Attempts < j.Retries && j.retryable(r.Fail)) {
+		if !elsewhere {
+			j.Attempts++
+		}
 		j.NotBefore = j.retryAt(j.Attempts, now)
 		j.LastError = worker + ": " + r.Error
 		if len(j.LastError) > 2048 {
@@ -861,6 +907,16 @@ func (q *queue) settleOne(db *database, i int, r Result, worker string, now time
 		db.Jobs[i] = j
 		q.stats.Retried++
 		return
+	}
+	if r.Error != "" && r.Fail != "program" {
+		// The last try may have failed for want of memory or of a network. What
+		// the program itself said before tells more.
+		for _, t := range j.Tries {
+			if t.Kind == "program" && t.Error != "" && !strings.Contains(r.Error, t.Error) {
+				r.Error = clipName(r.Error, 1000) + "\nПредыдущая попытка: " + t.Error
+				break
+			}
+		}
 	}
 	j.State = "done"
 	if r.Error == "" && !db.Settings.Onboarded {
@@ -876,6 +932,17 @@ func (q *queue) settleOne(db *database, i int, r Result, worker string, now time
 	q.tellFailed(j)
 	q.storeOutput(&j)
 	db.Jobs[i] = j
+}
+
+// fitsElsewhere: another device in the network could take the task. Called
+// with q locked.
+func (q *queue) fitsElsewhere(j Job, worker string) bool {
+	for _, n := range q.nodes {
+		if n.Name != worker && !slices.Contains(j.Avoid, n.Name) && q.eligible(j, n.Node) {
+			return true
+		}
+	}
+	return false
 }
 
 // eligible reports whether node n could ever run j, ignoring current load.
@@ -959,25 +1026,28 @@ func (q *queue) poll(p Poll, now time.Time, key string) ([]Job, error) {
 	}
 	if len(p.Results) > 0 {
 		for _, r := range p.Results {
-			if len(r.Output) > maxOutput*2 || len(r.Error) > 8192 || r.DurationMS < 0 {
+			if len(r.Output) > maxOutput*2 || len(r.Error) > 8192 || r.DurationMS < 0 || !validRedo(r.Redo) {
 				return nil, bad("некорректный результат")
 			}
 		}
-		db := q.database
-		db.Jobs = nil
+		db := q.edit()
+		changed := false
 		for id, r := range p.Results {
 			i := q.position(id)
 			if i < 0 || q.leases[id].Owner != p.Session || q.Jobs[i].State != "pending" {
 				continue
 			}
-			if db.Jobs == nil {
-				db.Jobs = slices.Clone(q.Jobs)
-			}
+			changed = true
 			q.stats.Results++
+			q.checkFull(&r, q.Jobs[i])
+			r.Cut = isCut(r.Output)
 			q.settle(&db, i, r, p.Name, now)
+			if db.Jobs[i].Chain != "" {
+				q.kickChains() // the next stage need not wait for the clock
+			}
 			delete(q.leases, id)
 		}
-		if db.Jobs != nil {
+		if changed {
 			q.finishGroups(&db, now)
 			if err := q.save(db); err != nil {
 				return nil, err
@@ -996,12 +1066,13 @@ func (q *queue) poll(p Poll, now time.Time, key string) ([]Job, error) {
 		started bool
 		busy    map[string]bool
 	}
+	sizes := limits()
 	limits := map[string]*limit{}
 	idx := q.index()
 	if idx.groups {
 		for _, i := range idx.pending {
 			if j := &q.Jobs[i]; j.Plan != nil {
-				limits[j.ID] = &limit{left: min(j.CPU/max(1, j.Plan.PartCPU), j.MiB/j.Plan.PartMiB), started: idx.begun[j.ID], busy: map[string]bool{}}
+				limits[j.ID] = &limit{left: min(j.CPU/max(1, j.Plan.PartCPU), j.MiB/j.Plan.PartMiB), started: idx.begun(j.ID), busy: map[string]bool{}}
 			}
 		}
 	}
@@ -1075,7 +1146,7 @@ func (q *queue) poll(p Poll, now time.Time, key string) ([]Job, error) {
 				ok, seen := gang[j.Parent]
 				if !seen {
 					root, _ := q.find(j.Parent)
-					waiting, started := 0, idx.begun[j.Parent]
+					waiting, started := 0, idx.begun(j.Parent)
 					for _, i := range idx.pending {
 						if x := &q.Jobs[i]; x.Parent == j.Parent && x.Spec == "" {
 							if q.leases[x.ID].Owner == "" && !q.unconfirmed[x.ID] {
@@ -1120,19 +1191,58 @@ func (q *queue) poll(p Poll, now time.Time, key string) ([]Job, error) {
 	}
 	if !q.Paused[p.Name] && rest.Code == "" {
 		var candidates []int
+		// Parts of a group are alike: of those that wait, a few more than the
+		// device may take are enough to choose from.
+		kinds, enough := map[partClass]*int{}, 2*min(p.CPU, q.taskSlots(p.Name))+16
+		var last *Job
+		var lastCount *int
 		for _, i := range idx.pending {
-			if j := q.Jobs[i]; j.Plan == nil && !q.isHeld(j) && j.NotBefore <= now.Unix() && q.leases[j.ID].Owner == "" && !q.heldForRecovery(j.ID, now) && q.eligible(j, p.Node) && q.depsState(j) == "done" {
-				candidates = append(candidates, i)
+			j := &q.Jobs[i]
+			if j.Plan != nil {
+				continue
+			}
+			var count *int
+			if j.plain() {
+				if last != nil && last.Parent == j.Parent && last.Resources == j.Resources && last.DiskMiB == j.DiskMiB && last.Target == j.Target && len(last.Attach)+len(j.Attach) == 0 {
+					count = lastCount
+				} else {
+					k := partClass{j.Parent, j.Resources, j.DiskMiB, j.Target, q.filesNeed(*j, p.Node)}
+					if count = kinds[k]; count == nil {
+						count = new(int)
+						kinds[k] = count
+					}
+					last, lastCount = j, count
+				}
+				if *count >= enough {
+					continue
+				}
+			}
+			if j.NotBefore <= now.Unix() && q.leases[j.ID].Owner == "" && !q.heldForRecovery(j.ID, now) {
+				ok := !q.isHeld(*j) && q.eligible(*j, p.Node) && q.depsState(*j) == "done"
+				if ok {
+					candidates = append(candidates, i)
+				}
+				if count != nil {
+					if *count++; !ok {
+						*count = enough // nor are the others
+					}
+				}
 			}
 		}
 		picked := map[int]bool{}
+		// What one answer carries is bounded by its size: the agent reads
+		// 32 MiB. The rest goes with the next poll, a second later.
+		carried, full := 0, false
 		// Highest priority first, then the task tree with the fewest running
 		// parts (fair share between groups), then submission order.
 		// Data locality: a part whose chunk lies here comes first; a part
 		// whose chunk lies on another device that is online waits a little
 		// for that device before it is read over the network.
-		local := func(j Job) bool { return j.Blob != "" && slices.Contains(q.Blobs[j.Blob].Holders, p.Name) }
-		better := func(a, b Job) bool {
+		local := func(j *Job) bool {
+			return j.Blob != "" && slices.Contains(q.Blobs[j.Blob].Holders, p.Name) ||
+				slices.ContainsFunc(j.Near, func(d string) bool { return slices.Contains(q.Blobs[d].Holders, p.Name) })
+		}
+		better := func(a, b *Job) bool {
 			if a.Priority != b.Priority {
 				return a.Priority > b.Priority
 			}
@@ -1147,7 +1257,7 @@ func (q *queue) poll(p Poll, now time.Time, key string) ([]Job, error) {
 				holderOnline[n.Name] = true
 			}
 		}
-		remote := func(j Job) bool {
+		remote := func(j *Job) bool {
 			if j.Blob == "" || local(j) || now.Unix()-j.Created > 20 {
 				return false
 			}
@@ -1155,7 +1265,7 @@ func (q *queue) poll(p Poll, now time.Time, key string) ([]Job, error) {
 		}
 		// Tasks of users stay within their pool and CPU-hours.
 		var budgets map[string]*budget
-		fitsBudget := func(j Job) bool {
+		fitsBudget := func(j *Job) bool {
 			if j.Owner == "" {
 				return true
 			}
@@ -1169,14 +1279,21 @@ func (q *queue) poll(p Poll, now time.Time, key string) ([]Job, error) {
 		for len(assigned) < slots {
 			best := -1
 			for _, i := range candidates {
-				j := q.Jobs[i]
-				if picked[i] || !j.Resources.fits(free) || !gpu.fits(j) || j.DiskMiB > 0 && (j.DiskMiB > disk || j.DiskMiB > measured) || !fitsBudget(j) || remote(j) {
+				j := &q.Jobs[i]
+				if picked[i] || full || !j.Resources.fits(free) {
 					continue
 				}
-				if best >= 0 && !better(j, q.Jobs[best]) {
+				// Among plain parts of one group the first is as good as any.
+				if best >= 0 && j.Parent != "" && j.Parent == q.Jobs[best].Parent && j.Priority == q.Jobs[best].Priority && j.Blob == "" && len(j.Near) == 0 {
 					continue
 				}
-				if allowed(j) {
+				if !gpu.fits(*j) || j.DiskMiB > 0 && (j.DiskMiB > disk || j.DiskMiB > measured) || !fitsBudget(j) || remote(j) {
+					continue
+				}
+				if best >= 0 && !better(j, &q.Jobs[best]) {
+					continue
+				}
+				if allowed(*j) {
 					best = i
 				}
 			}
@@ -1185,6 +1302,8 @@ func (q *queue) poll(p Poll, now time.Time, key string) ([]Job, error) {
 			}
 			picked[best] = true
 			j := q.Jobs[best]
+			carried += q.weightOf(j)
+			full = carried > 8<<20
 			if b := budgets[j.Owner]; b != nil {
 				b.cpu -= j.CPU
 				b.mib -= j.MiB
@@ -1218,6 +1337,8 @@ func (q *queue) poll(p Poll, now time.Time, key string) ([]Job, error) {
 		}
 		if !slices.Contains(p.Active, assigned[i].ID) {
 			assigned[i].Attach = q.allAttached(assigned[i])
+			l := sizes
+			assigned[i].Caps = &taskCaps{l.UnpackMiB, l.CheckpointMiB, l.BuildMiB, l.RepoMiB, q.outputsDirect(assigned[i]), slices.Contains([]string{"program", "image", "local", "wasm"}, assigned[i].Kind)}
 			q.deliverSecrets(&assigned[i])
 		}
 	}
@@ -1226,6 +1347,7 @@ func (q *queue) poll(p Poll, now time.Time, key string) ([]Job, error) {
 		for i := range assigned {
 			if slices.Contains(p.Active, assigned[i].ID) {
 				assigned[i].Input = ""
+				assigned[i].Attach = nil
 				assigned[i].Avoid = nil
 				assigned[i].LastError = ""
 			}
@@ -1235,6 +1357,44 @@ func (q *queue) poll(p Poll, now time.Time, key string) ([]Job, error) {
 		return nil, err
 	}
 	return assigned, nil
+}
+
+// partClass joins parts that differ in nothing the choice of a device sees.
+type partClass struct {
+	parent string
+	Resources
+	disk   int
+	target string
+	files  int // room its own files need here
+}
+
+// plain parts can stand for each other when a device is chosen.
+func (j *Job) plain() bool {
+	return j.Parent != "" && j.Spec == "" && j.Blob == "" && len(j.Near) == 0 && len(j.Avoid) == 0 && j.NotBefore == 0 && !j.GPU && len(j.Labels) == 0 && len(j.Tools) == 0 && j.OS == ""
+}
+
+// weightOf is about how many bytes a task takes in an answer to an agent.
+// Called with q locked.
+func (q *queue) weightOf(j Job) int {
+	n := 2048 + len(j.Input) + len(j.Command) + len(j.Doc)
+	for _, f := range j.Files {
+		n += len(f.Content)
+	}
+	for k, v := range j.Env {
+		n += len(k) + len(v)
+	}
+	files := j.Attach
+	if j.Parent != "" {
+		if root, ok := q.find(j.Parent); ok {
+			for _, a := range root.Attach {
+				n += len(a.Name) + 80
+			}
+		}
+	}
+	for _, a := range files {
+		n += len(a.Name) + 80
+	}
+	return n
 }
 
 // recordLoad appends a load point. Called with q locked.
@@ -1373,7 +1533,7 @@ type liveView struct {
 
 // groupLive is the share of work done by running parts, on top of finished
 // ones.
-func (q *queue) groupLive(parts []Job) *liveView {
+func (q *queue) groupLive(parts []*Job) *liveView {
 	sum, n := 0.0, 0
 	for _, p := range parts {
 		if p.State != "pending" {
@@ -1444,11 +1604,11 @@ func (q *queue) status() any {
 	}
 	sort.Slice(list, func(i, j int) bool { return list[i].Name < list[j].Name })
 	jobs := []summary{}
-	groups := byGroup(q.Jobs)
-	for _, j := range q.Jobs {
-		if j.State == stateTemplate {
+	for i := range q.Jobs {
+		if x := &q.Jobs[i]; x.State == stateTemplate || x.Parent != "" && (x.State != "pending" || q.leases[x.ID].Owner == "") {
 			continue
 		}
+		j := q.Jobs[i]
 		j.Input = ""
 		j.Output = ""
 		j.Avoid = nil
@@ -1493,11 +1653,12 @@ func (q *queue) status() any {
 		}
 		var progress Progress
 		if j.Plan != nil {
-			v := q.groupView(j, groups[j.ID], false)
+			parts := q.partsOf(j.ID)
+			v := q.groupView(j, parts, false)
 			j = v.Job
 			progress = v.Progress
 			start = j.Created
-			liveNow = q.groupLive(groups[j.ID])
+			liveNow = q.groupLive(parts)
 		}
 		jobs = append(jobs, summary{progress, j, start, liveNow})
 	}
@@ -1508,7 +1669,7 @@ func (q *queue) status() any {
 	sort.Strings(keys)
 	return map[string]any{"Nodes": list, "Jobs": jobs, "Keys": keys, "JoinTokens": q.joinTokens(), "Version": version, "AgentLevel": agentLevel, "AgentBuilds": q.agentBuilds(), "Now": time.Now().UnixMilli(), "Since": q.started.Unix(), "History": q.history, "Hosting": q.hostingView(nil),
 		"Agents": q.Agents, "MainDisk": mainDisk(q.file), "InDocker": inDocker, "Storage": q.storageView(nil), "Schedules": q.Schedules, "Chains": q.chainViews(nil), "RequireDiskCrypt": q.RequireDiskCrypt,
-		"Settings": q.settingsView(), "Me": q.me(nil), "Roles": q.Roles, "Control": q.controlView(time.Now())}
+		"ProgramMiB": limits().ProgramMiB, "Settings": q.settingsView(), "Me": q.me(nil), "Roles": q.Roles, "Control": q.controlView(time.Now())}
 }
 
 // inDocker tells the panel whether Main itself runs in a container, which

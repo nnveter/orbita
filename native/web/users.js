@@ -36,13 +36,13 @@ function quotaForm(q, u) {
     `<label class="accessCard"><input type="checkbox" name="access" value="${v}" ${q.Access?.includes(v) ? 'checked' : ''}><span class="ic">${icon(ic, 18)}</span><span><b>${t}</b><small>${d}</small></span></label>`;
   return `<div class="quotaForm">
 <div class="presetBar" role="group" aria-label="Шаблон лимитов"><span>Шаблон</span><button type="button" data-preset="site">Сайты</button><button type="button" data-preset="compute">Вычисления</button><button type="button" data-preset="storage">Только файлы</button><button type="button" data-preset="both">Все разделы</button><button type="button" data-preset="free">Без ограничений</button></div>
-<div class="cols">${acc('hosting', 'globe', 'Хостинг', 'Сайты, API и приложения')}${acc('compute', 'tasks', 'Вычисления', 'Запуск задач')}${acc('storage', 'storage', 'Хранилище', 'Файлы, диск и S3')}</div>
+<div class="cols">${acc('hosting', 'globe', 'Хостинг', 'Сайты и API')}${acc('compute', 'tasks', 'Вычисления', 'Запуск задач')}${acc('storage', 'storage', 'Хранилище', 'Файлы, диск и S3')}</div>
 <section class="qgroup" data-for="hosting compute"><h4>Процессор, память и диск</h4><div class="qgrid">${quotaField('qCPU', 'Процессор', q.CPU, { unit: 'CPU', used: now(u?.PoolCPU) })}${quotaField('qMiB', 'Память', q.MiB, { step: 0.25, scale: 1024, unit: 'ГиБ', used: now(u?.PoolMiB, mib) })}${quotaField('qDisk', 'Диск', q.DiskMiB, { step: 0.5, scale: 1024, unit: 'ГиБ', used: now(u?.PoolDiskMiB, gib) })}</div>
 <p class="hint">Общий для копий проектов и выполняющихся задач.</p></section>
 <section class="qgroup" data-for="hosting"><h4>Хостинг</h4><div class="qgrid">${quotaField('qServices', 'Проекты', q.Services, { used: now(u?.Services) })}${quotaField('qReplicas', 'Копии', q.Replicas, { used: now(u?.Replicas) })}${quotaField('qDomains', 'Домены', q.Domains, { used: now(u?.Domains) })}${quotaField('qBuild', 'Сборка в сутки', q.BuildMinutes, { unit: 'мин', used: now(u?.BuildMinutes) })}</div></section>
 <section class="qgroup" data-for="compute"><h4>Вычисления</h4><div class="qgrid">${quotaField('qTasks', 'Задачи', q.Tasks, { used: now(u?.Tasks) })}${quotaField('qHours', 'Процессорное время', q.CPUHours, { unit: 'ч/сут', used: now(u?.ComputeHours, (x) => nf(x)) })}</div>
 <div class="qswitches"><label class="check"><input type="checkbox" id="qPrograms" ${q.Programs ? 'checked' : ''}>Собственные программы и WebAssembly</label><label class="check"><input type="checkbox" id="qGPU" ${q.GPU ? 'checked' : ''}>Видеокарта</label></div></section>
-<section class="qgroup" data-for="storage"><h4>Хранилище</h4><div class="qgrid">${quotaField('qStore', 'Место для файлов', q.StorageMiB || 102400, { scale: 1024, unit: 'ГиБ', used: now(u?.StorageMiB, gib) })}</div><p class="hint">Считается размер файлов без резервных копий. Прежние версии и корзина тоже занимают место.</p></section>
+<section class="qgroup" data-for="storage"><h4>Хранилище</h4><div class="qgrid">${quotaField('qStore', 'Место для файлов', q.StorageMiB || 102400, { scale: 1024, unit: 'ГиБ', used: now(u?.StorageMiB, gib) })}</div><p class="hint">Учитываются файлы, прежние версии и корзина; резервные копии не учитываются.</p></section>
 <p class="hint">∞ — без ограничения, 0 — запрещено. Задачи пользователей выполняются только на устройствах, открытых для них.</p>
 </div>`;
 }
@@ -160,7 +160,7 @@ const accessChips = (q) => ['hosting', 'compute', 'storage'].filter((a) => (q.Ac
 function usersLede() {
   const ts = data.Hosting?.Tenants || [],
     inv = (data.Hosting?.Invites || []).filter((i) => i.Expires * 1000 > Date.now() && i.Uses < i.MaxUses);
-  if (!ts.length) return 'Приглашённым пользователям предоставляются хостинг, вычисления и хранилище в пределах лимитов.';
+  if (!ts.length) return '';
   const paused = ts.filter((t) => t.Suspended).length;
   const shared = data.Nodes.filter((n) => n.Shared).length;
   return `${count(ts.length, 'пользователь', 'пользователя', 'пользователей')}${paused ? `, приостановлено ${paused}` : ''}; действующих приглашений ${inv.length}. Для пользователей открыто ${count(shared, 'устройство', 'устройства', 'устройств')}.`;
@@ -171,7 +171,8 @@ function renderUsers() {
   $('navUsers').textContent = (data.Hosting?.Tenants || []).length || '';
   if (tab === 'roles') return put($('usersBody'), tabs + rolesTab());
   const ts = data.Hosting?.Tenants || [],
-    inv = data.Hosting?.Invites || [];
+    // One that is used up or expired gives nothing any more.
+    inv = (data.Hosting?.Invites || []).filter((i) => i.Uses < i.MaxUses && i.Expires * 1000 > Date.now());
   const shared = data.Nodes.filter((n) => n.Shared);
   const users = ts.length
     ? `<div class="users">${ts
@@ -190,13 +191,13 @@ ${usageMeters(t.Quota, t.Usage)}
     ? `<div class="hostlist">${inv
         .map(
           (i) => `<div class="hostrow">
-  <div class="who"><b><span>${esc(i.Note || 'Без описания')}</span></b><small>использовано ${i.Uses} из ${i.MaxUses}, ${i.Expires * 1000 < Date.now() ? 'истекло' : 'действует до ' + new Date(i.Expires * 1000).toLocaleDateString('ru-RU')}</small></div>
-  <div class="chipsRow">${roleChips(i.Roles)}${accessChips(i.Quota)}<span class="muted">${[i.Quota.Access.some((x) => x === 'hosting' || x === 'compute') ? `${lim(i.Quota.CPU)} CPU, ${lim(i.Quota.MiB, mib)}` : '', i.Quota.Access.includes('storage') ? `файлы ${lim(i.Quota.StorageMiB, gib)}` : ''].filter(Boolean).join(', ')}</span></div>
+  <div class="who"><b><span>${esc(i.Note || 'Без описания')}</span></b><small>Использовано ${i.Uses} из ${i.MaxUses}, действует до ${new Date(i.Expires * 1000).toLocaleDateString('ru-RU')}</small></div>
+  <div class="chipsRow">${roleChips(i.Roles)}${accessChips(i.Quota)}<span class="muted">${[i.Quota.Access.some((x) => x === 'hosting' || x === 'compute') ? i.Quota.CPU < 0 && i.Quota.MiB < 0 ? 'ресурсы не ограничены' : `${lim(i.Quota.CPU)} CPU, ${lim(i.Quota.MiB, mib)}` : '', i.Quota.Access.includes('storage') ? `файлы ${lim(i.Quota.StorageMiB, gib)}` : ''].filter(Boolean).join(', ')}</span></div>
   <div class="ops"><button class="ghost danger" data-invite-revoke="${i.ID}">Отозвать</button></div>
 </div>`,
         )
         .join('')}</div>`
-    : '<p class="quiet">Действующих приглашений нет.</p>';
+    : '<p class="quiet">Действующие приглашения отсутствуют.</p>';
   put(
     $('usersBody'),
     `${tabs}${may('devices.view') && ts.some((t) => t.Quota.Access?.some((x) => x === 'hosting' || x === 'compute')) && !shared.length ? '<p class="fit wait">Ни одно устройство не открыто для пользователей: их задачи и проекты не будут запущены. Доступ включается в настройках устройства.</p>' : ''}
@@ -206,10 +207,10 @@ ${usageMeters(t.Quota, t.Usage)}
 }
 // userOps offers only what the viewer may do with a person of that rank.
 function userOps(t) {
-  if (!belowMe(rankOf(t))) return `<span class="muted">${t.ID === me().ID ? 'это вы' : 'роль не ниже собственной'}</span>`;
+  if (!belowMe(rankOf(t))) return `<span class="muted">${t.ID === me().ID ? 'текущая учётная запись' : 'роль не ниже собственной'}</span>`;
   return `${may('roles.manage') ? `<button data-user-roles="${t.ID}">${icon('key', 16)}Роли</button>` : ''}${
     may('users.manage')
-      ? `<button data-tenant-edit="${t.ID}">${icon('settings', 16)}Лимиты</button><button class="ghost" data-tenant-toggle="${t.ID}">${t.Suspended ? 'Возобновить' : 'Приостановить'}</button><button class="ghost danger" data-tenant-delete="${t.ID}" aria-label="Удалить ${esc(t.Name)}">${icon('trash', 16)}</button>`
+      ? `<button data-tenant-edit="${t.ID}">${icon('settings', 16)}Лимиты</button><button class="ghost" data-tenant-toggle="${t.ID}">${t.Suspended ? 'Возобновить' : 'Приостановить'}</button><button class="ghost danger" data-tenant-delete="${t.ID}" aria-label="Удалить ${esc(t.Name)}" title="Удалить">${icon('trash', 16)}</button>`
       : ''
   }`;
 }
@@ -239,11 +240,11 @@ ${
                   `<div class="hostrow"><div class="who"><b><i class="dot ${nodeState(n)}"></i><span>${esc(n.Name)}</span></b><small>${esc(osName(n.OS))}${n.Code ? ', собственный код разрешён' : ''}${n.GPU ? ', ' + esc(n.GPU) : ''}</small></div><div class="muted">свободно ${n.Paused ? 0 : n.Free.CPU} из ${n.Total.CPU} CPU, ${mib(n.Paused ? 0 : n.Free.MiB)} из ${mib(n.Total.MiB)}</div></div>`,
               )
               .join('')}</div>`
-          : '<p class="quiet">В настоящее время для пользователей не открыто ни одно устройство. Задачи будут ожидать в очереди.</p>'
+          : '<p class="quiet">Устройства, открытые для пользователей, отсутствуют. Задачи ожидают в очереди.</p>'
       }</div>`
     : ''
 }
-<p class="legend" ${accessOf().length ? '' : 'hidden'}>Лимиты устанавливает администратор кластера. При исчерпании лимита новые задачи ожидают в очереди, а создание проектов отклоняется с указанием причины.</p>`,
+<p class="legend" ${accessOf().length ? '' : 'hidden'}>При исчерпании лимита новые задачи ожидают в очереди, создание проектов отклоняется.</p>`,
   );
 }
 
@@ -251,7 +252,7 @@ ${
 function invite() {
   modal(
     'Пригласить пользователя',
-    `<form id="invForm" class="grid"><label>Описание<input id="invNote" maxlength="200" placeholder="Например: лаборатория анализа данных"></label>${may('roles.manage') ? `<section class="qgroup"><h4>Роли</h4>${allRoles().length ? `<div class="rolePicks">${rolePicker()}</div><p class="hint">Права в кластере. Если пользователь выполняет только функции управления, разделы ниже не требуются: собственные ресурсы не выделяются.</p>` : '<p class="hint">Для приглашения администратора предварительно создайте роль на вкладке «Роли».</p>'}</section>` : ''}${quotaForm({})}
+    `<form id="invForm" class="grid"><label>Описание<input id="invNote" maxlength="200" placeholder="Например: лаборатория анализа данных"></label>${may('roles.manage') ? `<section class="qgroup"><h4>Роли</h4>${allRoles().length ? `<div class="rolePicks">${rolePicker()}</div><p class="hint">Для пользователя с управляющей ролью разделы ниже необязательны.</p>` : '<p class="hint">Для приглашения администратора предварительно создайте роль на вкладке «Роли».</p>'}</section>` : ''}${quotaForm({})}
 <div class="cols"><label>Действует, дней<input id="invDays" type="number" min="1" max="365" value="7"></label><label>Регистраций по ссылке<input id="invUses" type="number" min="1" max="1000" value="1"></label></div>
 <div class="actions"><button class="primary">Создать ссылку</button></div></form>`,
   );

@@ -33,6 +33,10 @@ type request struct {
 	// HasBinary stands for the program in a check, which does not send it.
 	HasBinary bool `json:",omitempty"`
 	Force     bool `json:",omitempty"`
+	// Brief asks for a large group in pieces, with the parts From..To whole
+	// (parts.go).
+	Brief    bool `json:",omitempty"`
+	From, To int  `json:",omitempty"`
 	Plan
 	Task
 	ID, Action string
@@ -41,8 +45,12 @@ type request struct {
 	Split      bool
 	// Reuse takes the code of an earlier task instead of a new upload.
 	Reuse string `json:",omitempty"`
+	// Redo names parts of a group to run again in their places.
+	Redo []string `json:",omitempty"`
 	// AttachIDs are files and folders of the storage to place next to runs.
 	AttachIDs []string `json:",omitempty"`
+	// StreamIDs are files the program reads in ranges.
+	StreamIDs []string `json:",omitempty"`
 	sources   []*source
 	lostMesh  bool // "repeat" by Main itself, spends one retry
 	dry       bool // only check: nothing is stored
@@ -62,6 +70,11 @@ type request struct {
 	doc       string
 	origin    string
 	lineage   []string
+	parts     []partPlan // of a manifest
+	eachPart  partEach   // of a part that names none
+	variants  []manifestVariant
+	// partsAtOnce bounds the parts of a manifest that run together, 0: all.
+	partsAtOnce int
 }
 
 const maxWait = 20 * time.Second
@@ -101,8 +114,8 @@ func (q *queue) submit(a request, now time.Time) (any, error) {
 		if a.dry && a.HasBinary {
 			a.Binary = []byte("\x00asm\x01\x00\x00\x00")
 		}
-		if len(a.Binary) < 8 || len(a.Binary) > maxModule || string(a.Binary[:4]) != "\x00asm" {
-			return nil, bad("Требуется файл .wasm размером до 8 МиБ")
+		if len(a.Binary) < 8 || len(a.Binary) > maxInline || string(a.Binary[:4]) != "\x00asm" {
+			return nil, bad("Требуется файл .wasm")
 		}
 		t.Module = digest(a.Binary)
 	}
@@ -110,8 +123,8 @@ func (q *queue) submit(a request, now time.Time) (any, error) {
 		if a.dry && a.HasBinary {
 			a.Binary = []byte{0}
 		}
-		if len(a.Binary) == 0 || len(a.Binary) > maxCode {
-			return nil, badAt("Binary", "Загрузите программу или zip-архив проекта до 32 МиБ")
+		if len(a.Binary) == 0 || len(a.Binary) > maxInline {
+			return nil, badAt("Binary", "Загрузите программу или zip-архив проекта; больше 32 МиБ передаются частями: через панель, SDK или cluster run")
 		}
 		t.File = cleanFile(t.File)
 		if t.Command == "" && !runnable(t.File) {
@@ -122,8 +135,11 @@ func (q *queue) submit(a request, now time.Time) (any, error) {
 	if a.Mode != "" && a.Mode != "auto" && a.Mode != "single" && a.Mode != "distributed" && a.Mode != "parallel" {
 		return nil, bad("Неизвестный режим")
 	}
-	if t.Blob != "" {
+	if t.Blob != "" || t.Slice != nil {
 		return nil, bad("Кусок файла задаётся только через файл хранилища")
+	}
+	if q.readOnly(t.Owner, t.OutputDir) && t.OutputDir != "" || slices.ContainsFunc(t.Mounts, func(m MountSpec) bool { return m.Write && q.readOnly(t.Owner, m.Folder) }) {
+		return nil, bad("Папка подключена из S3 только для чтения. Выберите для результатов другую папку")
 	}
 	// Only Main resolves files: a client names them in AttachIDs.
 	t.Attach = nil
@@ -132,8 +148,27 @@ func (q *queue) submit(a request, now time.Time) (any, error) {
 			return nil, bad("Файлы можно приложить к программе, контейнеру или программе устройства")
 		}
 		var err error
-		if t.Attach, err = q.attachments(a.AttachIDs, t.Owner); err != nil {
+		if t.Attach, err = q.attachmentsAt(a.AttachIDs, t.Owner, t.Chain != ""); err != nil {
 			return nil, err
+		}
+	}
+	if len(a.StreamIDs) > 0 {
+		if t.Kind != "program" && t.Kind != "image" && t.Kind != "local" {
+			return nil, bad("Потоковое чтение файлов есть у программ, контейнеров и программ устройств")
+		}
+		list, err := q.attachmentsAt(a.StreamIDs, t.Owner, t.Chain != "")
+		if err != nil {
+			return nil, err
+		}
+		for _, x := range list {
+			if t.Chain == "" && slices.ContainsFunc(t.Attach, func(y Attachment) bool { return y.Name == x.Name }) {
+				return nil, bad("Имена приложенных файлов совпадают: " + x.Name)
+			}
+			x.Stream = true
+			t.Attach = append(t.Attach, x)
+		}
+		if t.Chain != "" {
+			t.Attach = q.apart(t.Attach)
 		}
 	}
 	distributed := t.Dataset != "" || a.Mode == "distributed" || a.Mode == "auto" && (len(a.Batch) > 1 || t.Kind == "pi" && t.CPU >= 2 && t.MiB >= 256 && !q.canRunWhole(t))
@@ -155,9 +190,6 @@ func (q *queue) submit(a request, now time.Time) (any, error) {
 	}
 	if len(a.Batch) == 0 {
 		a.Batch = []string{t.Input}
-	}
-	if len(a.Batch) > 500 {
-		return nil, bad("Допускается до 500 задач за один раз")
 	}
 	if err := q.roomFor(len(a.Batch)); err != nil {
 		return nil, err
@@ -348,7 +380,8 @@ func (q *queue) action(a request, now time.Time) (any, error) {
 			return q.whyWaits(j, now), nil
 		}
 	}
-	for i, j := range q.Jobs {
+	for i := range q.Jobs {
+		j := q.Jobs[i]
 		if j.ID != a.ID || j.Parent != "" {
 			continue
 		}
@@ -458,7 +491,8 @@ func (q *queue) removeUnusedModule(module string) {
 // purge deletes every finished task with its parts and files.
 func (q *queue) purge() (any, error) {
 	finished, kept := map[string]bool{}, q.neededRuns()
-	for _, j := range q.Jobs {
+	for at := range q.Jobs {
+		j := &q.Jobs[at]
 		if j.Parent == "" && j.State != "pending" && !kept[j.ID] {
 			finished[j.ID] = true
 		}
@@ -474,11 +508,12 @@ func (q *queue) purgeSet(finished map[string]bool) (any, error) {
 	db := q.database
 	db.Jobs = []Job{}
 	var removed []Job
-	for _, j := range q.Jobs {
+	for at := range q.Jobs {
+		j := &q.Jobs[at]
 		if finished[j.ID] || finished[j.Parent] {
-			removed = append(removed, j)
+			removed = append(removed, *j)
 		} else {
-			db.Jobs = append(db.Jobs, j)
+			db.Jobs = append(db.Jobs, *j)
 		}
 	}
 	if err := q.save(db); err != nil {

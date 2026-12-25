@@ -3,13 +3,9 @@ package main
 import (
 	"crypto/rand"
 	_ "embed"
-	"encoding/csv"
-	"encoding/json"
 	"fmt"
-	"math"
 	"slices"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 )
@@ -17,8 +13,8 @@ import (
 //go:embed kernels/pi.wasm
 var piKernel []byte
 
-// maxParts bounds the runs of one task, maxChunks the parts of one file.
-const maxParts, maxChunks = 2000, 512
+// rangesAtMost chooses how large ranges of files in a bucket are.
+const rangesAtMost = 10000
 
 type Plan struct {
 	Mode           string
@@ -44,6 +40,8 @@ type Progress struct {
 	// MeshVia is the device that leads the exchange; MeshGone: it is away.
 	MeshVia  string `json:",omitempty"`
 	MeshGone bool   `json:",omitempty"`
+	// Share of the work that is done, when the parts have weights.
+	Share *float64 `json:",omitempty"`
 }
 type PartView struct {
 	Index         int
@@ -61,11 +59,23 @@ type PartView struct {
 	Started       int64              `json:",omitempty"`
 	Checkpoint    string             `json:",omitempty"`
 	Why           string             `json:",omitempty"`
+	// ID, Weight and Input of a part made by a splitter.
+	ID     string       `json:",omitempty"`
+	Weight float64      `json:",omitempty"`
+	Input  string       `json:",omitempty"`
+	Files  []OutputFile `json:",omitempty"`
 }
 type GroupView struct {
 	Job
 	Progress
 	Items []PartView
+	// Of a large group instead of all Items (briefView).
+	Pieces      []partPiece            `json:",omitempty"`
+	ByWorker    map[string]workerParts `json:",omitempty"`
+	Again       int                    `json:",omitempty"` // repeated attempts
+	OutputCount int                    `json:",omitempty"`
+	// ChainMovedMiB went over the network for the whole chain of the task.
+	ChainMovedMiB float64 `json:",omitempty"`
 	// Inputs of the runs, when small, so the task can be edited and repeated.
 	Inputs []string `json:",omitempty"`
 }
@@ -77,7 +87,8 @@ func (q *queue) canRunWhole(t Task) bool {
 			free[id] = p.Resources
 		}
 	}
-	for _, j := range q.Jobs {
+	for at := range q.Jobs {
+		j := &q.Jobs[at]
 		if l, ok := q.leases[j.ID]; ok {
 			r := free[l.Owner]
 			r.CPU -= j.CPU
@@ -112,11 +123,18 @@ func (q *queue) submitGroup(a request, now time.Time) (Job, error) {
 	if !t.Resources.valid() || len(t.Name) > 160 || t.Timeout < 1 || t.Timeout > maxTimeout {
 		return Job{}, bad("Проверьте параметры задачи")
 	}
-	if p.Parts < 0 || p.Parts > maxParts {
-		return Job{}, bad(fmt.Sprintf("Можно создать до %d частей", maxParts))
+	if p.Parts < 0 {
+		return Job{}, bad("Число частей не может быть отрицательным")
+	}
+	if err := q.roomFor(p.Parts); err != nil {
+		return Job{}, err
 	}
 	inputs := a.Batch
+	for _, x := range a.parts {
+		inputs = append(inputs, x.input)
+	}
 	var chunks []string
+	var ranges []*FileSlice // beside chunks: the parts of files in a bucket
 	var perFile []Attachment
 	if t.PerFile {
 		if t.Dataset == "" || t.Kind != "local" && t.Kind != "program" && t.Kind != "image" {
@@ -141,9 +159,23 @@ func (q *queue) submitGroup(a request, now time.Time) (Job, error) {
 		if t.Kind != "local" && t.Kind != "wasm" && t.Kind != "program" && t.Kind != "grep" && t.Kind != "image" {
 			return Job{}, bad("Файл обрабатывают программы, образы контейнеров, профили, модули WebAssembly и поиск текста")
 		}
+		var far int64
+		room := rangesAtMost
+		for _, f := range files {
+			if room -= len(f.Chunks); f.Remote != nil {
+				far += f.Size
+				room-- // the last part of a file is a short one
+			}
+		}
+		piece := max(chunkSize(far, 0), far/int64(max(1, room))+1)
 		for _, f := range files {
 			for _, c := range f.Chunks {
-				chunks = append(chunks, c)
+				chunks, ranges = append(chunks, c), append(ranges, nil)
+			}
+			if f.Remote != nil {
+				for _, r := range slicesOf(f, piece) {
+					chunks, ranges = append(chunks, ""), append(ranges, r)
+				}
 			}
 		}
 		if len(chunks) == 0 {
@@ -169,7 +201,7 @@ func (q *queue) submitGroup(a request, now time.Time) (Job, error) {
 					cpus += n.Resources.CPU
 				}
 			}
-			p.Parts = min(int(t.Steps), maxParts, max(2, 2*min(t.CPU, t.MiB/p.PartMiB, max(1, cpus))))
+			p.Parts = min(int(t.Steps), max(2, 2*min(t.CPU, t.MiB/p.PartMiB, max(1, cpus))))
 		}
 		if p.Parts < 2 || int64(p.Parts) > t.Steps {
 			return Job{}, bad("Количество частей должно быть от 2 до числа шагов")
@@ -190,7 +222,7 @@ func (q *queue) submitGroup(a request, now time.Time) (Job, error) {
 		if p.Merge == "" {
 			p.Merge = "json"
 		}
-		if p.Merge != "json" && p.Merge != "lines" && p.Merge != "sum" && p.Merge != "table" {
+		if p.Merge != "json" && p.Merge != "lines" && p.Merge != "sum" && p.Merge != "table" && p.Merge != "parts" {
 			return Job{}, bad("Неизвестный способ объединения")
 		}
 		if len(inputs) == 0 && chunks == nil {
@@ -207,17 +239,17 @@ func (q *queue) submitGroup(a request, now time.Time) (Job, error) {
 			i := a.only - 1
 			inputs = inputs[i : i+1]
 			if chunks != nil {
-				chunks = chunks[i : i+1]
+				chunks, ranges = chunks[i:i+1], ranges[i:i+1]
 			}
 			if perFile != nil {
 				perFile = perFile[i : i+1]
 			}
+			if a.parts != nil {
+				a.parts = a.parts[i : i+1]
+			}
 			p.Parts = 1
-		} else if chunks == nil && (len(inputs) < 2 && !t.PerFile || len(inputs) > maxParts) {
-			return Job{}, bad(fmt.Sprintf("Нужно от 2 до %d запусков, получилось %d", maxParts, len(inputs)))
-		}
-		if len(inputs) > maxParts {
-			return Job{}, bad(fmt.Sprintf("Получится больше %d запусков: выберите папку поменьше", maxParts))
+		} else if chunks == nil && (len(inputs) < 2 && !t.PerFile && a.parts == nil) {
+			return Job{}, bad(fmt.Sprintf("Для распределения нужно не меньше двух запусков, получилось %d", len(inputs)))
 		}
 		p.Parts = len(inputs)
 	}
@@ -243,14 +275,24 @@ func (q *queue) submitGroup(a request, now time.Time) (Job, error) {
 		part.Kind = "wasm"
 		part.Module = digest(piKernel)
 	}
+	base := part
+	if a.parts != nil {
+		base.Resources = Resources{max(1, a.eachPart.CPU), a.eachPart.MiB}
+		base.DiskMiB, base.Timeout = a.eachPart.disk, a.eachPart.timeout
+	}
 	for i, input := range inputs {
+		if a.parts != nil {
+			part = a.parts[i].task(base)
+		}
 		a.assignInput(&part, i, input)
 		if i < len(a.vars) {
 			part.Vars, part.Env = a.vars[i], withVars(t.Env, a.vars[i])
 		}
 		if chunks != nil {
 			part.Input, part.Stream, part.Blob = "", nil, chunks[i]
-			q.partCipher(&part, chunks[i]) // the key of this chunk only
+			if part.Slice = ranges[i]; part.Slice == nil {
+				q.partCipher(&part, chunks[i]) // the key of this chunk only
+			}
 		}
 		if perFile != nil {
 			part.Attach = perFile[i : i+1 : i+1]
@@ -269,29 +311,41 @@ func (q *queue) submitGroup(a request, now time.Time) (Job, error) {
 	return root, q.saveNew(&db, &a, keep)
 }
 
-func (q *queue) groupView(root Job, parts []Job, full bool) GroupView {
+func (q *queue) groupView(root Job, parts []*Job, full bool) GroupView {
 	view := GroupView{Job: root}
 	view.MeshToken = ""
 	if s := root.MeshSite; s != nil && s.Name != "" {
 		view.MeshVia, view.MeshGone = s.Name, root.State == "pending" && !q.meshOnline(root)
 	}
-	names := map[string]bool{}
-	for _, p := range parts {
-		if l, ok := q.leases[p.ID]; ok && p.State == "pending" {
-			p.Worker = q.nodes[l.Owner].Name
-			p.State = "running"
-			view.Running++
+	view.Share = q.workShare(parts)
+	files := map[int][]OutputFile{}
+	for _, o := range root.Outputs {
+		if full {
+			files[o.Part] = append(files[o.Part], o)
 		}
-		if p.State == "done" {
+	}
+	names := map[string]bool{}
+	last := ""
+	for _, x := range parts {
+		worker, state := x.Worker, x.State
+		if state == "pending" {
+			if l, ok := q.leases[x.ID]; ok {
+				worker, state = q.nodes[l.Owner].Name, "running"
+				view.Running++
+			}
+		}
+		if state == "done" {
 			view.Completed++
 		}
-		if p.State == "failed" {
+		if state == "failed" {
 			view.Failed++
 		}
-		if p.Worker != "" {
-			names[p.Worker] = true
+		if worker != "" && worker != last {
+			names[worker], last = true, worker
 		}
 		if full {
+			p := *x
+			p.Worker, p.State = worker, state
 			msg := p.Error
 			if msg == "" {
 				msg = p.LastError
@@ -299,7 +353,7 @@ func (q *queue) groupView(root Job, parts []Job, full bool) GroupView {
 			if len(msg) > 300 {
 				msg = strings.ToValidUTF8(msg[:300], "")
 			}
-			item := PartView{Index: p.Index, State: p.State, Worker: p.Worker, DurationMS: p.DurationMS, Attempts: p.Attempts, Error: msg, Vars: p.Vars, Metrics: p.Metrics, Fail: p.Fail, Use: p.Use, Tries: p.Tries}
+			item := PartView{Index: p.Index, State: p.State, Worker: p.Worker, DurationMS: p.DurationMS, Attempts: p.Attempts, Error: msg, Vars: p.Vars, Metrics: p.Metrics, Fail: p.Fail, Use: p.Use, Tries: p.Tries, Step: p.Step}
 			if len(item.Tries) > 5 && len(parts) > 100 {
 				item.Tries = item.Tries[len(item.Tries)-5:]
 			}
@@ -307,6 +361,15 @@ func (q *queue) groupView(root Job, parts []Job, full bool) GroupView {
 				item.Started, item.Why = l.Started.Unix(), l.Why
 				if x, ok := q.live[p.ID]; ok {
 					item.Progress, item.Step, item.Metrics = x.Progress, x.Step, x.Metrics
+					if use := x.Use; use != (runUse{}) {
+						item.Use = &use
+					}
+				}
+			}
+			if p.PartID != "" {
+				item.ID, item.Weight, item.Files = p.PartID, p.Weight, files[p.Index]
+				if item.Input = p.Input; len(item.Input) > 4<<10 {
+					item.Input = ""
 				}
 			}
 			if p.Checkpoint != nil {
@@ -323,124 +386,101 @@ func (q *queue) groupView(root Job, parts []Job, full bool) GroupView {
 	if root.State == "pending" && view.Running > 0 {
 		view.State = "running"
 	}
+	if m := q.merging[root.ID]; m != nil && root.State == "pending" {
+		view.Step = "Объединение результатов частей"
+	}
 	return view
 }
 
-// resultTable is a CSV with the values of every run next to its result, so
-// nothing has to be matched by hand; failed runs keep their rows.
-func resultTable(root Job, parts []Job, text func(Job) string) string {
-	var b strings.Builder
-	w := csv.NewWriter(&b)
-	head := append([]string{"run"}, root.Plan.Columns...)
-	if len(root.Plan.Columns) == 0 {
-		head = append(head, "input")
-	}
-	w.Write(append(head, "state", "output"))
-	for _, p := range parts {
-		row := []string{strconv.Itoa(p.Index)}
-		if len(root.Plan.Columns) == 0 {
-			row = append(row, p.Input)
-		}
-		for _, c := range root.Plan.Columns {
-			row = append(row, p.Vars[c])
-		}
-		out := strings.TrimSpace(text(p))
-		if p.State == "failed" {
-			out = p.Error
-		}
-		w.Write(append(row, p.State, out))
-	}
-	w.Flush()
-	return b.String()
-}
+func byGroup(jobs []Job) map[string][]Job { return partsFor(jobs, nil) }
 
-func byGroup(jobs []Job) map[string][]Job {
+// partsFor collects the parts of some groups, of all with nil.
+func partsFor(jobs []Job, want map[string]bool) map[string][]Job {
 	out := map[string][]Job{}
-	for _, j := range jobs {
-		if j.Parent != "" && j.Spec == "" { // copies of slow parts are not parts
-			out[j.Parent] = append(out[j.Parent], j)
+	for i := range jobs {
+		j := &jobs[i]
+		if j.Parent != "" && j.Spec == "" && (want == nil || want[j.Parent]) { // copies of slow parts are not parts
+			out[j.Parent] = append(out[j.Parent], *j)
 		}
 	}
 	return out
 }
 
-func mergeParts(root Job, parts []Job, text func(Job) string) (Result, error) {
-	var r Result
-	var sum, compensation float64
-	var total int64
-	var outputs []string
-	for _, p := range parts {
-		if root.Plan.Merge == "table" {
-			continue
-		}
-		if p.State == "failed" {
-			if root.Plan.Merge == "json" {
-				outputs = append(outputs, "") // keeps the places of the others
-			}
-			continue
-		}
-		p.Output = text(p)
-		if strings.HasSuffix(p.Output, "\n[output truncated]") {
-			return r, fmt.Errorf("Часть %d превысила лимит вывода", p.Index)
-		}
-		v := strings.TrimSpace(p.Output)
-		switch root.Plan.Merge {
-		case "pi":
-			x, err := strconv.ParseInt(v, 10, 64)
-			if err != nil || x <= 0 || x > 400000000000000000-total {
-				return r, fmt.Errorf("Некорректный вклад части %d", p.Index)
-			}
-			total += x
-		case "sum":
-			x, err := strconv.ParseFloat(v, 64)
-			if err != nil || math.IsNaN(x) || math.IsInf(x, 0) {
-				return r, fmt.Errorf("Часть %d должна вернуть одно число", p.Index)
-			}
-			y := x - compensation
-			next := sum + y
-			compensation = (next - sum) - y
-			sum = next
-		case "lines":
-			outputs = append(outputs, strings.TrimRight(p.Output, "\r\n"))
-		default:
-			outputs = append(outputs, p.Output)
-		}
-	}
-	switch root.Plan.Merge {
-	case "table":
-		r.Output = resultTable(root, parts, text)
-	case "pi":
-		r.Pi = float64(total) / 1e17
-		if r.Pi < 3 || r.Pi > 4 {
-			return r, fmt.Errorf("Сумма частей π вне диапазона")
-		}
-		r.Output = fmt.Sprintf("%.15f", r.Pi)
-	case "sum":
-		if math.IsNaN(sum) || math.IsInf(sum, 0) {
-			return r, fmt.Errorf("Переполнение суммы")
-		}
-		r.Output = strconv.FormatFloat(sum, 'g', -1, 64)
-	case "lines":
-		r.Output = strings.Join(outputs, "\n")
-	default:
-		b, _ := json.Marshal(outputs)
-		r.Output = string(b)
-	}
-	if len(r.Output) > 4<<20 {
-		return Result{}, fmt.Errorf("Результат больше 4 МиБ. Используйте несколько групп.")
-	}
-	return r, nil
-}
-
 // Commit the parent in the very same snapshot as the last accepted part.
 // The input order in the queue is immutable even when devices finish out of order.
 func (q *queue) finishGroups(db *database, now time.Time) {
-	groups := byGroup(db.Jobs)
-	for i, root := range db.Jobs {
-		if root.Plan == nil || root.State != "pending" {
+	// Most results finish no group: counting tells which ones to look at.
+	settled, due := map[string]int{}, map[string]bool{}
+	if db.edit != nil {
+		q.finishTouched(db, now)
+		return
+	}
+	for i := range db.Jobs {
+		if j := &db.Jobs[i]; j.Parent != "" && j.Spec == "" && (j.State == "done" || j.State == "failed") {
+			settled[j.Parent]++
+			due[j.Parent] = due[j.Parent] || j.State == "failed"
+		}
+	}
+	for i := range db.Jobs {
+		if j := &db.Jobs[i]; j.Plan != nil {
+			due[j.ID] = j.State == "pending" && (settled[j.ID] >= j.Plan.Parts || due[j.ID] && !j.Plan.KeepGoing)
+		}
+	}
+	groups := partsFor(db.Jobs, due)
+	for i := range db.Jobs {
+		if db.Jobs[i].Plan == nil || !due[db.Jobs[i].ID] {
 			continue
 		}
-		parts := groups[root.ID]
+		q.finishGroup(db, i, groups[db.Jobs[i].ID], now)
+	}
+}
+
+// finishTouched looks only at the groups whose parts have just changed.
+func (q *queue) finishTouched(db *database, now time.Time) {
+	x := q.index()
+	type tally struct{ done, failed int }
+	roots := map[string]*tally{}
+	for i, was := range db.edit.was {
+		j := &db.Jobs[i]
+		if j.Parent == "" || j.Spec != "" || was.State == j.State {
+			continue
+		}
+		t := roots[j.Parent]
+		if t == nil {
+			t = &tally{}
+			if g := x.parts[j.Parent]; g != nil {
+				t.done, t.failed = g.done, g.failed
+			}
+			roots[j.Parent] = t
+		}
+		for state, n := range map[string]int{was.State: -1, j.State: 1} {
+			switch state {
+			case "done":
+				t.done += n
+			case "failed":
+				t.failed += n
+			}
+		}
+	}
+	for id, t := range roots {
+		i := q.position(id)
+		if i < 0 || db.Jobs[i].Plan == nil || db.Jobs[i].State != "pending" ||
+			t.done+t.failed < db.Jobs[i].Plan.Parts && (t.failed == 0 || db.Jobs[i].Plan.KeepGoing) {
+			continue
+		}
+		parts := make([]Job, 0, len(x.parts[id].at))
+		for _, k := range x.parts[id].at {
+			parts = append(parts, db.Jobs[k])
+		}
+		db.touch(i)
+		q.finishGroup(db, i, parts, now)
+	}
+}
+
+// finishGroup ends a group whose parts are all done, or one of which failed.
+func (q *queue) finishGroup(db *database, i int, parts []Job, now time.Time) {
+	root := db.Jobs[i]
+	{
 		count, failed := 0, 0
 		first := ""
 		for _, p := range parts {
@@ -460,7 +500,7 @@ func (q *queue) finishGroups(db *database, now time.Time) {
 		}
 		if root.Error == "" {
 			if count+failed != root.Plan.Parts {
-				continue
+				return
 			}
 			if failed > 0 {
 				root.FailedParts = failed
@@ -471,7 +511,10 @@ func (q *queue) finishGroups(db *database, now time.Time) {
 			}
 		}
 		if root.Error == "" {
-			result, e := mergeParts(root, parts, q.output)
+			result, ready, e := q.mergeGroup(root, parts)
+			if !ready {
+				return // finishMerge comes back here
+			}
 			root.Result = result
 			if e != nil {
 				root.Error = e.Error()
@@ -482,7 +525,7 @@ func (q *queue) finishGroups(db *database, now time.Time) {
 		root.State = "done"
 		if root.Error != "" {
 			root.State = "failed"
-			cancelParts(db.Jobs, root.ID, now)
+			q.cancelParts(db, root.ID, now)
 		}
 		q.tellFailed(root)
 		q.storeOutput(&root)
@@ -490,11 +533,11 @@ func (q *queue) finishGroups(db *database, now time.Time) {
 	}
 }
 
-func cancelParts(jobs []Job, id string, now time.Time) {
-	for i, p := range jobs {
-		if p.Parent == id && p.State == "pending" {
-			jobs[i].State = "cancelled"
-			jobs[i].Finished = now.Unix()
+func (q *queue) cancelParts(db *database, id string, now time.Time) {
+	for i := range db.Jobs {
+		if p := &db.Jobs[i]; p.Parent == id && p.State == "pending" {
+			p = db.touch(i)
+			p.State, p.Finished = "cancelled", now.Unix()
 		}
 	}
 }
@@ -518,29 +561,46 @@ func (q *queue) cloneGroup(db *database, root Job, parts []Job, now time.Time, l
 	return c
 }
 
+// groupDetail describes a group and its parts. Called with q locked.
+func (q *queue) groupDetail(root Job, a request) GroupView {
+	parts := q.partsOf(root.ID)
+	root.Output = q.output(root)
+	root.Doc = ""
+	var view GroupView
+	if a.Brief && len(parts) > manyParts {
+		view = q.briefView(root, parts, a.From, a.To)
+	} else {
+		view = q.groupView(root, parts, true)
+	}
+	if root.Chain != "" {
+		for i := range q.Jobs {
+			if j := &q.Jobs[i]; j.Chain == root.Chain && j.Parent == "" {
+				view.ChainMovedMiB += j.MovedMiB
+			}
+		}
+	}
+	if root.Dataset == "" && root.Kind != "pi" {
+		size := 0
+		for _, p := range parts {
+			if size += len(p.Input); p.Stream != nil || size > 256<<10 {
+				return view
+			}
+		}
+		for _, p := range parts {
+			view.Inputs = append(view.Inputs, p.Input)
+		}
+	}
+	return view
+}
+
 func (q *queue) changeGroup(root Job, a request, now time.Time) (any, error) {
+	if a.Action == "detail" {
+		return q.groupDetail(root, a), nil
+	}
 	parts := byGroup(q.Jobs)[root.ID]
 	db := q.database
 	db.Jobs = slices.Clone(q.Jobs)
 	switch a.Action {
-	case "detail":
-		root.Output = q.output(root)
-		root.Doc = ""
-		view := q.groupView(root, parts, true)
-		if root.Dataset == "" && root.Kind != "pi" {
-			size := 0
-			for _, p := range parts {
-				size += len(p.Input)
-				if p.Stream != nil {
-					size = 1 << 30
-				}
-				view.Inputs = append(view.Inputs, p.Input)
-			}
-			if size > 256<<10 {
-				view.Inputs = nil
-			}
-		}
-		return view, nil
 	case "hold", "release":
 		if root.State != "pending" {
 			return nil, bad("Задача уже завершена")
@@ -566,6 +626,21 @@ func (q *queue) changeGroup(root Job, a request, now time.Time) (any, error) {
 				db.Jobs[i].Priority = a.Priority
 			}
 		}
+	case "redo":
+		// In their places, unlike repeat-failed; a stage of a chain goes on
+		// through chain-redo.
+		if root.Chain != "" && q.chain(root.Chain) != nil {
+			return nil, bad("Задача является этапом цепочки: повторите его части на странице запуска цепочки")
+		}
+		n, after, err := q.redoParts(&db, root.ID, a.Redo, "Повтор по запросу", now)
+		if err != nil {
+			return nil, err
+		}
+		if err := q.save(db); err != nil {
+			return nil, err
+		}
+		after()
+		return map[string]int{"Parts": n}, nil
 	case "repeat":
 		if err := q.roomFor(len(parts) + 1); err != nil {
 			return nil, err
@@ -608,7 +683,7 @@ func (q *queue) changeGroup(root Job, a request, now time.Time) (any, error) {
 				db.Jobs[i].Finished = now.Unix()
 			}
 		}
-		cancelParts(db.Jobs, root.ID, now)
+		q.cancelParts(&db, root.ID, now)
 	case "delete":
 		if err := q.removable(root.ID); err != nil {
 			return nil, err
@@ -641,6 +716,36 @@ func (q *queue) changeGroup(root Job, a request, now time.Time) (any, error) {
 	return true, nil
 }
 
+// folderFiles lists a folder of one owner. Several people may have a folder
+// of the same name, and what the administrator sees of all of them must not
+// become one input: a connected bucket comes first, then the viewer's own
+// folder, then the only one that somebody else has. Called with q locked.
+func (q *queue) folderFiles(p string, viewer *string) ([]StoredFile, error) {
+	me := ""
+	if viewer != nil {
+		me = *viewer
+	}
+	by := map[string][]StoredFile{}
+	for i := range q.Files {
+		if f := &q.Files[i]; f.live() && under(f.Name, p) && q.visible(*f, viewer) {
+			by[f.Owner] = append(by[f.Owner], *f)
+		}
+	}
+	if _, ok := q.bucketAt("", p); ok && (viewer == nil || q.granted("", p, me, false)) {
+		return by[""], nil
+	}
+	if len(by[me]) > 0 || slices.ContainsFunc(q.Folders, func(f Folder) bool { return f.Owner == me && f.Path == p }) {
+		return by[me], nil
+	}
+	if len(by) > 1 {
+		return nil, bad("Папка «" + p + "» есть у нескольких владельцев. Выберите нужные файлы по отдельности")
+	}
+	for _, list := range by {
+		return list, nil
+	}
+	return nil, nil
+}
+
 // datasetFiles resolves the input of a task over storage: a file, or a
 // folder written as "folder:PATH" with every file under it in path order.
 // Called with q locked.
@@ -669,11 +774,9 @@ func (q *queue) datasetFiles(id, owner string) ([]StoredFile, error) {
 		if !ok {
 			return nil, bad("Некорректная папка")
 		}
-		var out []StoredFile
-		for _, f := range q.Files {
-			if f.live() && under(f.Name, p) && q.visible(f, viewer) {
-				out = append(out, f)
-			}
+		out, err := q.folderFiles(p, viewer)
+		if err != nil {
+			return nil, err
 		}
 		sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 		return out, nil

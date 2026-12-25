@@ -41,11 +41,13 @@ func runBuild(ctx context.Context, m *cachedModule, j Job, out io.Writer, base, 
 	}
 	defer os.RemoveAll(work)
 	src := filepath.Join(work, "src")
-	r, err := zip.NewReader(bytes.NewReader(m.binary), int64(len(m.binary)))
+	r, err := zip.OpenReader(m.path)
 	if err != nil {
 		return fmt.Errorf("исходный архив: %w", err)
 	}
-	if err := extractFiles(r.File, src, true); err != nil {
+	err = extractFiles(r.File, src, true, j.caps().UnpackMiB)
+	r.Close()
+	if err != nil {
 		return err
 	}
 	dir := filepath.Join(src, filepath.FromSlash(j.Root))
@@ -84,7 +86,7 @@ func runBuild(ctx context.Context, m *cachedModule, j Job, out io.Writer, base, 
 		return fmt.Errorf("папка результата %q не найдена после сборки", j.ArtifactDir)
 	}
 	packed := filepath.Join(work, "artifact.zip")
-	size, err := packDir(art, packed)
+	size, err := packDir(art, packed, bytesOf(j.caps().BuildMiB))
 	if err != nil {
 		return err
 	}
@@ -98,7 +100,7 @@ func runBuild(ctx context.Context, m *cachedModule, j Job, out io.Writer, base, 
 }
 
 // packDir zips a folder, skipping .git, keeping symbolic links as links.
-func packDir(dir, dest string) (int64, error) {
+func packDir(dir, dest string, most int64) (int64, error) {
 	f, err := os.Create(dest)
 	if err != nil {
 		return 0, err
@@ -145,7 +147,7 @@ func packDir(dir, dest string) (int64, error) {
 			return nil
 		}
 		total += info.Size()
-		if total > 2*maxArtifact {
+		if total > 4*most {
 			return errors.New("результат сборки слишком большой")
 		}
 		h.Method = zip.Deflate
@@ -174,8 +176,8 @@ func packDir(dir, dest string) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
-	if info.Size() > maxArtifact {
-		return 0, fmt.Errorf("результат сборки %d МиБ, допустимо до %d МиБ", info.Size()>>20, maxArtifact>>20)
+	if info.Size() > most {
+		return 0, fmt.Errorf("результат сборки %d МиБ, допустимо до %d МиБ", info.Size()>>20, most>>20)
 	}
 	return info.Size(), nil
 }
@@ -254,7 +256,7 @@ func fetchToFile(ctx context.Context, req *http.Request, dest, want string) erro
 		return err
 	}
 	h := sha256.New()
-	_, err = io.Copy(io.MultiWriter(f, h), io.LimitReader(resp.Body, maxArtifact+1))
+	_, err = io.Copy(io.MultiWriter(f, h), resp.Body) // the digest proves it
 	if e := f.Close(); err == nil {
 		err = e
 	}

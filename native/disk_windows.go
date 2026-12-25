@@ -1,6 +1,14 @@
 package main
 
-import "golang.org/x/sys/windows"
+import (
+	"errors"
+
+	"golang.org/x/sys/windows"
+)
+
+func isDiskFull(err error) bool {
+	return errors.Is(err, windows.ERROR_DISK_FULL) || errors.Is(err, windows.ERROR_HANDLE_DISK_FULL)
+}
 
 func diskSpace(path string) (free, total uint64, err error) {
 	p, err := windows.UTF16PtrFromString(path)

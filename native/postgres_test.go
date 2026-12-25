@@ -336,7 +336,7 @@ func TestPostgresTasksTable(t *testing.T) {
 	if _, err := conn.Exec(t.Context(), "UPDATE orbita_state SET version=1, payload=$1", payload); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := conn.Exec(t.Context(), "DROP TABLE orbita_jobs"); err != nil {
+	if _, err := conn.Exec(t.Context(), "DROP TABLE orbita_outputs, orbita_jobs"); err != nil {
 		t.Fatal(err)
 	}
 	conn.Close(t.Context())
@@ -350,5 +350,40 @@ func TestPostgresTasksTable(t *testing.T) {
 			t.Fatalf("the state changed on migration: %.200s instead of %.200s", got[i:], want[i:])
 		}
 		q.pg.close()
+	}
+}
+
+// Files of a connected bucket keep their place in it; a database made before
+// they existed gets the column.
+func TestPostgresSource(t *testing.T) {
+	dsn, file := postgresTestURL(t), filepath.Join(t.TempDir(), "jobs.json")
+	q, err := openQueueWithDatabase(file, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := q.pg.conn.Exec(t.Context(), "ALTER TABLE orbita_files DROP COLUMN remote"); err != nil {
+		t.Fatal(err)
+	}
+	q.pg.close()
+	if q, err = openQueueWithDatabase(file, dsn); err != nil {
+		t.Fatal(err)
+	}
+	s := S3Target{ID: "s", Read: true, NoStore: true, Folder: "Архив", Endpoint: "https://s3.example.com", Bucket: "b"}
+	q.Lock()
+	db := q.database
+	db.S3Targets = []S3Target{s}
+	q.listSource(&db, s, []s3Object{{Key: "x/y.bin", ETag: `"e"`, Size: 7}}, nil, true, time.Now())
+	err = q.save(db)
+	q.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	q.pg.close()
+	if q, err = openQueueWithDatabase(file, dsn); err != nil {
+		t.Fatal(err)
+	}
+	defer q.pg.close()
+	if len(q.Files) != 1 || q.Files[0].Name != "Архив/x/y.bin" || q.Files[0].Remote == nil || *q.Files[0].Remote != (RemoteObject{"s", "x/y.bin", "e"}) || len(q.S3Targets) != 1 {
+		t.Fatal(q.Files, q.S3Targets)
 	}
 }

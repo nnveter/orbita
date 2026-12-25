@@ -169,7 +169,7 @@ func (q *queue) syncTopologyLocked(now time.Time) {
 			next[h] = deviceState{session: id, online: true, machine: machines[h], drain: q.Agents[h].Drain, rest: q.resting(h), paused: q.Paused[h], shared: q.Shared[h]}
 		}
 	}
-	for _, t := range q.S3Targets {
+	for _, t := range q.chunkBuckets() {
 		h := t.holder()
 		next[h] = deviceState{online: true, machine: "device:" + h, drain: t.Drain, rest: q.resting(h), shared: t.Shared}
 	}
@@ -311,7 +311,7 @@ func (q *queue) planLocked(d string, now time.Time) repairPlan {
 			if need.owner != "" {
 				targets = r.targets[1]
 			}
-			// At most maxCopies machines are already occupied. Avoid
+			// Few machines are already occupied. Avoid
 			// trying the same impossible transfer once per chunk per minute.
 			if len(targets) <= len(machines) {
 				available := false
@@ -666,6 +666,7 @@ func (q *queue) runStorage(ctx context.Context) {
 			q.Lock()
 			q.syncTopologyLocked(now) // maintenance and disconnect deadlines
 			q.Unlock()
+			q.runS3Ops(now)
 		case now := <-minute.C:
 			q.Lock()
 			q.expireStorage(now)
@@ -682,6 +683,8 @@ func (q *queue) runStorage(ctx context.Context) {
 			}
 			every, copies := q.scrubEvery(), q.scrubCopies()
 			q.Unlock()
+			q.refreshSources(now)
+			q.dropPrograms(now)
 			if every > 0 && rounds%every == 0 {
 				go q.scrub(now, copies)
 			}

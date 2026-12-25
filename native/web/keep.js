@@ -12,14 +12,14 @@ function keepStateHTML(x) {
   const s = x.State || {};
   if (x.Op) return `<span class="state running">${x.Op.MoveTo ? `переносится на ${esc(x.Op.MoveTo)}` : keepOps[x.Op.Kind]}</span>`;
   if (!x.Online) return '<span class="state paused">устройство не в сети</span>';
-  if (x.Stopped) return '<span class="state cancelled">остановлена</span>';
-  if (s.State === 'error' || x.Error) return '<span class="state failed">ошибка</span>';
-  if (s.State === 'starting') return `<span class="state running">${esc(s.Working || 'запускается')}</span>`;
-  if (!s.State) return '<span class="state pending">готовится</span>';
-  return `<span class="state done">${x.Engine ? 'работает' : 'готов'}</span>`;
+  if (x.Stopped) return '<span class="state cancelled">Остановлена</span>';
+  if (s.State === 'error' || x.Error) return '<span class="state failed">Ошибка</span>';
+  if (s.State === 'starting') return `<span class="state running">${esc(s.Working || 'Запускается')}</span>`;
+  if (!s.State) return '<span class="state pending">Готовится</span>';
+  return `<span class="state done">${x.Engine ? 'Работает' : 'Готов'}</span>`;
 }
 const bindText = (d) => (d.Bind === 'device' ? 'доступна на самом устройстве' : d.Bind === 'bridge' ? 'доступна контейнерам устройства' : `доступна по адресу ${esc(d.Bind)}`);
-const planText = (b) => (b?.Cron ? `копии: ${(taskPresets.find(([v]) => v === b.Cron)?.[1] || b.Cron).toLowerCase()}` : 'копии только вручную');
+const planText = (b) => (b?.Cron ? `Резервные копии: ${(taskPresets.find(([v]) => v === b.Cron)?.[1] || b.Cron).toLowerCase()}` : 'Резервные копии: вручную');
 function keepCard(x) {
   const db = !!x.Engine,
     s = x.State || {},
@@ -27,27 +27,27 @@ function keepCard(x) {
     last = x.Copies?.at(-1);
   const users = db ? x.Projects || [] : x.Project ? [x.Project] : [];
   const over = s.UsedMiB > total;
-  return `<div class="autoCard" data-keepid="${x.ID}"><div>${keepStateHTML(x)}<b>${esc(x.Name)}</b><small>${db ? `${engines[x.Engine]} ${esc(x.Version)}, ` : ''}${esc(x.Device)}</small>
+  return `<div class="autoCard" data-keepid="${x.ID}"><div><b>${esc(x.Name)}</b>${keepStateHTML(x)}<small>${db ? `${engines[x.Engine]} ${esc(x.Version)}, устройство ` : 'Устройство '}${esc(x.Device)}</small>
 <small class="${over ? 'badText' : ''}">Занято ${mib(s.UsedMiB || 0)} из ${mib(total)}${over ? ': лимит превышен' : ''}</small>
 ${db ? `<small>${bindText(x)}, порт ${x.Port}. Адрес в секрете <code>${esc(x.SecretName)}</code></small>` : ''}
 <small>${users.length ? `Используют: ${users.map(esc).join(', ')}` : db ? 'Проекты не подключены' : 'Не подключён к проекту'}</small>
 <small>${planText(x.Backup)}${last ? `, последняя ${ago(last.At)}` : ''}</small>
 ${s.Error || x.Error ? `<small class="badText">${esc(s.Error || x.Error)}</small>` : ''}</div>
-<div class="ops"><button class="ghost" data-keep="backup" ${x.Op || !x.Online ? 'disabled' : ''}>Создать копию</button><button class="ghost" data-keep="copies">Копии${x.Copies?.length ? ` (${x.Copies.length})` : ''}</button><button class="ghost" data-keep="edit">Настроить</button>${db ? `<button class="ghost" data-keep="${x.Stopped ? 'start' : 'stop'}">${x.Stopped ? 'Запустить' : 'Остановить'}</button>${s.Log ? '<button class="ghost" data-keep="log">Журнал</button>' : ''}` : '<button class="ghost" data-keep="move">Перенести</button>'}${x.Op && !x.Online ? '<button class="ghost" data-keep="cancel">Отменить операцию</button>' : ''}<button class="ghost danger" data-keep="delete">Удалить</button></div></div>`;
+<div class="ops"><button class="ghost" data-keep="backup" ${x.Op || !x.Online ? 'disabled' : ''}>Копировать</button><button class="ghost" data-keep="copies">Копии${x.Copies?.length ? ` (${x.Copies.length})` : ''}</button><button class="ghost" data-keep="edit">Настроить</button>${db ? `<button class="ghost" data-keep="${x.Stopped ? 'start' : 'stop'}">${x.Stopped ? 'Запустить' : 'Остановить'}</button>${s.Log ? '<button class="ghost" data-keep="log">Журнал</button>' : ''}` : '<button class="ghost" data-keep="move">Перенести</button>'}${x.Op && !x.Online ? '<button class="ghost" data-keep="cancel">Отменить операцию</button>' : ''}<button class="ghost danger icon" data-keep="delete" aria-label="Удалить" title="Удалить">${icon('trash', 16)}</button></div></div>`;
 }
 function keepTab() {
   const { Disks, DBs } = kept();
-  return `<div class="block"><div class="head"><h2>Базы данных</h2><button class="ghost" data-keepnew="db">${icon('plus', 16)}Создать базу</button></div>
-${DBs.length ? `<div class="cards2">${DBs.map(keepCard).join('')}</div>` : '<p class="quiet">PostgreSQL, MySQL и Redis запускаются в Docker на выбранном устройстве. Адрес с паролем сохраняется в секрете, который подключается к проекту или задаче.</p>'}</div>
-<div class="block"><div class="head"><h2>Постоянные диски</h2><button class="ghost" data-keepnew="disk">${icon('plus', 16)}Создать диск</button></div>
-${Disks.length ? `<div class="cards2">${Disks.map(keepCard).join('')}</div>` : '<p class="quiet">Диск сохраняет файлы проекта между версиями и перезапусками. Подключается в разделе проекта «Диски и секреты».</p>'}</div>`;
+  return `<div class="block"><div class="head"><h2>Базы данных</h2><button data-keepnew="db">${icon('plus', 16)}Создать базу</button></div>
+${DBs.length ? `<div class="cards2">${DBs.map(keepCard).join('')}</div>` : '<p class="quiet">Базы данных отсутствуют. Доступны PostgreSQL, MySQL и Redis.</p>'}</div>
+<div class="block"><div class="head"><h2>Постоянные диски</h2><button data-keepnew="disk">${icon('plus', 16)}Создать диск</button></div>
+${Disks.length ? `<div class="cards2">${Disks.map(keepCard).join('')}</div>` : '<p class="quiet">Диски отсутствуют. Диск сохраняет файлы проекта между версиями и перезапусками.</p>'}</div>`;
 }
 
 /* Dialogs */
 const keepDevices = (docker) => (hs().Hosts || []).filter((h) => h.Name && (!docker || h.Builders?.length));
-const deviceSelect = (id, cur, docker) => `<select id="${id}" required><option value="">Выберите устройство</option>${keepDevices(docker).map((h) => opt(h.Name, h.Name, cur)).join('')}</select>`;
+const deviceSelect = (id, cur, docker) => `<select id="${id}" required><option value="">Выберите</option>${keepDevices(docker).map((h) => opt(h.Name, h.Name, cur)).join('')}</select>`;
 const backupFields = (b = {}, live) => `<div class="cols"><label>Резервные копии<select id="kpCron"><option value="">Только вручную</option>${taskPresets.map(([v, t]) => opt(v, t, b.Cron || '')).join('')}${b.Cron && !taskPresets.some(([v]) => v === b.Cron) ? opt(b.Cron, b.Cron, b.Cron) : ''}</select></label><label>Хранить копий<input id="kpKeep" type="number" min="1" max="100" value="${b.Keep || 7}"></label></div>
-${live ? `<label class="check"><input type="checkbox" id="kpLive" ${b.Live ? 'checked' : ''}>Копировать без остановки проекта</label><p class="hint">Файлы, меняющиеся во время копирования, могут попасть в копию не полностью. Без этой отметки проект на время копирования останавливается.</p>` : ''}`;
+${live ? `<label class="check"><input type="checkbox" id="kpLive" ${b.Live ? 'checked' : ''}>Копировать без остановки проекта</label><p class="hint">Файлы, изменяемые во время копирования, могут быть сохранены не полностью.</p>` : ''}`;
 const readBackup = () => ({ Cron: $('kpCron').value, Zone: $('kpCron').value ? Intl.DateTimeFormat().resolvedOptions().timeZone : '', Keep: +$('kpKeep').value || 7, Live: !!$('kpLive')?.checked });
 const sum = (box, text) => `<details class="more"><summary>${text}</summary><div class="grid">${box}</div></details>`;
 
@@ -80,7 +80,7 @@ function dbDialog(from) {
   const usual = { postgres: 256, mysql: 768, redis: 128 };
   formModal(
     from ? 'Новая база из копии' : 'Новая база',
-    `<form class="grid">${from ? `<p class="hint">Данные берутся из копии «${esc(from.Name)}» от ${stamp(from.At)}. Исходная база не меняется.</p>` : ''}
+    `<form class="grid">${from ? `<p class="hint">Используются данные копии «${esc(from.Name)}» от ${stamp(from.At)}. Исходная база не изменяется.</p>` : ''}
 <div class="cols"><label>Тип<select id="kpEngine" ${from ? 'disabled' : ''}>${Object.entries(engines).map(([k, t]) => opt(k, t, engine)).join('')}</select></label><label>Версия<select id="kpVersion"></select></label></div>
 <label>Имя<input id="kpName" required maxlength="40" ${serviceNameHint} placeholder="Например: shop-db"></label><label>Устройство${deviceSelect('kpDevice', keepDevices(true)[0]?.Name, true)}</label>
 <div class="cols"><label>Память, МиБ<input id="kpMiB" type="number" min="64" required></label><label>Диск, ГиБ<input id="kpSize" type="number" min="0.25" step="0.25" value="1" required></label><label>CPU<input id="kpCPU" type="number" min="0" max="64" value="0" title="0 — без ограничения"></label></div>
@@ -100,7 +100,7 @@ ${sum(`<div class="cols" id="kpNames"><label>Пользователь<input id="
   );
   const engineChanged = () => {
     const e = $('kpEngine').value;
-    $('kpVersion').innerHTML = (vers[e] || []).map((v) => opt(v, v, vers[e][0])).join('');
+    put($('kpVersion'), (vers[e] || []).map((v) => opt(v, v, vers[e][0])).join(''), true);
     $('kpMiB').value = usual[e];
     $('kpNames').hidden = e === 'redis';
   };
@@ -144,7 +144,7 @@ function copiesDialog(x) {
     x.Copies?.length
       ? `<ul class="plainList copyList">${x.Copies.toReversed()
           .map((c) => `<li><span><b>${stamp(c.At)}</b><small>${size(c.Size)}${c.Auto ? ', по расписанию' : ''}${c.Note ? ', ' + esc(c.Note) : ''}</small></span><button class="ghost" data-copyop="restore" data-file="${c.File}">Восстановить</button>${x.Engine ? `<button class="ghost" data-copyop="new" data-file="${c.File}">Новая база</button>` : ''}<button class="ghost icon" data-copyop="get" data-file="${c.File}" aria-label="Скачать" title="Скачать">${icon('download', 16)}</button><button class="ghost danger icon" data-copyop="del" data-file="${c.File}" aria-label="Удалить копию" title="Удалить копию">${icon('trash', 16)}</button></li>`)
-          .join('')}</ul><p class="hint">Копии хранятся в хранилище кластера. Повреждённая копия не заменяет данные: содержимое проверяется до восстановления.</p>`
+          .join('')}</ul><p class="hint">Целостность копии проверяется до восстановления.</p>`
       : '<p>Копии отсутствуют.</p>',
   );
   $('modalBody').onclick = async (e) => {
@@ -218,12 +218,12 @@ volumes:
   files:
 `;
 let cps = null;
-const composeBody = (Action) => ({ Action, Text: $('cpText').value, Name: $('cpName').value.trim(), Device: $('cpDevice').value, DiskMiB: Math.round((+$('cpDisk').value || 1) * 1024), Values: cps.values, Env: cps.env, Secrets: cps.secrets, Databases: cps.dbs, Binary: cps.binary, Repo: $('cpRepo').value.trim(), Branch: $('cpBranch').value.trim(), Token: $('cpToken').value });
+const composeBody = (Action) => ({ Action, Text: $('cpText').value, Name: $('cpName').value.trim(), Device: $('cpDevice').value, DiskMiB: Math.round((+$('cpDisk').value || 1) * 1024), Values: cps.values, Env: cps.env, Secrets: cps.secrets, Databases: cps.dbs, Module: cps.module, Repo: $('cpRepo').value.trim(), Branch: $('cpBranch').value.trim(), Token: $('cpToken').value });
 function composeDialog() {
   cps = { values: {}, env: {}, secrets: {}, dbs: [], plan: null };
   sheet(
     'Набор из Docker Compose',
-    `<form id="cpForm" class="grid" novalidate><p class="hint">Каждый сервис становится отдельным проектом. Общая сеть и имена сервисов не создаются: адреса баз и сервисов укажите переменными или секретами.</p>
+    `<form id="cpForm" class="grid" novalidate><p class="hint">Каждый сервис создаётся отдельным проектом без общей сети. Адреса сервисов задаются переменными или секретами.</p>
 <div class="row"><label class="button ghost">${icon('upload', 16)}Открыть файл<input type="file" hidden id="cpFile" accept=".yml,.yaml"></label></div>
 <label>Файл Compose<textarea id="cpText" class="code" rows="14" spellcheck="false" wrap="off">${esc(composeStart)}</textarea></label>
 <div class="cols"><label>Имя набора<input id="cpName" maxlength="32" ${serviceNameHint} placeholder="Из файла"></label><label>Устройство${deviceSelect('cpDevice', keepDevices(true)[0]?.Name, true)}</label><label>Каждый диск, ГиБ<input id="cpDisk" type="number" min="0.1" step="0.1" value="1"></label></div>
@@ -236,7 +236,14 @@ function composeDialog() {
   for (const id of ['cpText', 'cpName', 'cpRepo', 'cpBranch', 'cpToken', 'cpDisk']) $(id).oninput = later;
   $('cpDevice').onchange = later;
   $('cpFile').onchange = async (e) => (($('cpText').value = await e.target.files[0].text()), composeCheck());
-  $('cpZip').onchange = async (e) => ((cps.binary = e.target.files[0] ? await base64(e.target.files[0]) : undefined), composeCheck());
+  $('cpZip').onchange = async (e) => {
+    try {
+      cps.module = e.target.files[0] ? (await sendProgram(e.target.files[0])).Module : undefined;
+      composeCheck();
+    } catch (err) {
+      fail(err);
+    }
+  };
   $('cpPlan').onchange = (e) => {
     const d = e.target.dataset,
       v = e.target.value.trim();
@@ -274,7 +281,7 @@ async function composeCheck() {
   }
   if (own !== cps || !$('cpPlan')) return;
   const line = (x) => `<li>${x.Line ? `строка ${x.Line}, ` : ''}${x.Service ? `<b>${esc(x.Service)}</b>${x.Field ? ` (${esc(x.Field)})` : ''}: ` : ''}${esc(x.Text)}</li>`;
-  $('cpPlan').innerHTML = `${p.Values?.length ? `<h3>Значения из файла</h3><div class="grid">${p.Values.map((v) => `<label>${esc(v)}<input data-cpvalue="${esc(v)}" value="${esc(cps.values[v] || '')}"></label>`).join('')}</div>` : ''}
+  put($('cpPlan'), `${p.Values?.length ? `<h3>Значения из файла</h3><div class="grid">${p.Values.map((v) => `<label>${esc(v)}<input data-cpvalue="${esc(v)}" value="${esc(cps.values[v] || '')}"></label>`).join('')}</div>` : ''}
 ${p.Services?.length ? `<h3>Создаваемые объекты</h3><ul class="plainList">${p.Services.map(
     (s) => `<li class="peRow"><b>${esc(s.Project)}</b><small class="muted">${s.Kind === 'database' ? `База ${engines[s.Engine]} ${esc(s.Version)}` : s.Worker ? 'Фоновый процесс' : 'Приложение'}${s.Image ? `, ${esc(s.Image)}` : s.Build ? `, сборка из ${esc(s.Build)}` : ''}${s.Port ? `, порт ${s.Port}` : ''}, ${mib(s.MiB)}${s.Replicas > 1 ? `, копий ${s.Replicas}` : ''}${s.Disks?.length ? `, диски: ${s.Disks.map((d) => `${esc(d.Disk)} → ${esc(d.Path)}`).join(', ')}` : ''}</small>
 ${s.CanDatabase || s.Kind === 'database' ? `<label class="check"><input type="checkbox" data-cpdb="${esc(s.Name)}" ${cps.dbs.includes(s.Name) ? 'checked' : ''}>Создать как управляемую базу с резервными копиями</label>` : ''}
@@ -282,9 +289,9 @@ ${(s.Secrets || []).map((k) => `<label>${esc(k)}<select data-cpsecret="${esc(s.N
 ${(s.Notes || []).map((n) => `<small class="muted">${esc(n)}</small>`).join('')}</li>`,
   ).join('')}</ul>` : ''}
 ${p.Errors?.length ? `<h3>Требуется исправить</h3><ul class="errList">${p.Errors.map(line).join('')}</ul>` : ''}
-${p.Notes?.length ? `<h3>Примечания</h3><ul class="plainList muted">${p.Notes.map(line).join('')}</ul>` : ''}`;
+${p.Notes?.length ? `<h3>Примечания</h3><ul class="plainList muted">${p.Notes.map(line).join('')}</ul>` : ''}`, true);
   $('cpSrc').hidden = !p.Services?.some((s) => s.Build);
-  if (!$('cpSrc').hidden && !cps.binary && !$('cpRepo').value) $('cpSrc').open = true;
+  if (!$('cpSrc').hidden && !cps.module && !$('cpRepo').value) $('cpSrc').open = true;
   $('cpGo').disabled = !p.Services?.length || !!p.Errors?.length;
 }
 
@@ -329,7 +336,7 @@ ${
   c
     ? `<p class="hint">${c.Auto ? `Следующий шаг выполнится через ${p.Rollout.StepMinutes} мин после предыдущего, если показатели в норме.` : 'Доля меняется вручную.'}</p><div class="row"><label class="inl">Доля, %<input id="roShare" type="number" min="1" max="100" value="${c.Percent}" style="width:90px"></label><button data-canary="set">Изменить</button><button class="primary" data-canary="finish">Опубликовать полностью</button><button class="danger" data-canary="abort">Вернуть прежнюю</button></div>`
     : single
-      ? '<p class="hint">Проект пишет на постоянный диск, поэтому две версии одновременно не работают: новая публикуется целиком.</p>'
+      ? '<p class="hint">Проект использует постоянный диск, поэтому новая версия публикуется целиком.</p>'
       : ready.length && p.Production
         ? `<div class="row"><select id="roDep" aria-label="Версия">${ready.map((d) => `<option value="${d.ID}">${esc((d.Message || 'Без описания').slice(0, 60))}, ${ago(d.Created)}</option>`).join('')}</select><label class="inl">Доля, %<input id="roShare" type="number" min="1" max="100" value="5" style="width:90px"></label><button data-canary="start">Направить часть запросов</button></div>`
         : ''
@@ -339,7 +346,7 @@ ${p.RolloutLog?.length ? `<section class="block"><div class="head"><h2>Исто�
 function rolloutForm(p) {
   const r = p.Rollout || {},
     g = r.Guard || {};
-  return `<form id="rolloutForm" class="grid"><section class="setSection"><header><h2>Публикация новых версий</h2><p>Новая версия сначала получает малую долю запросов; доля растёт по шагам.</p></header><div class="setRows">
+  return `<form id="rolloutForm" class="grid"><section class="setSection"><header><h2>Публикация новых версий</h2><p>Доля запросов к новой версии увеличивается по шагам.</p></header><div class="setRows">
 ${setRow('Публиковать постепенно', 'При выключении новая версия сразу получает все запросы.', toggle('roOn', r.On, 'Публиковать постепенно'), 'roOn')}
 ${setRow('Шаги, %', 'По возрастанию, последний — 100.', `<input id="roSteps" value="${(r.Steps?.length ? r.Steps : [5, 25, 50, 100]).join(', ')}">`, 'roSteps')}
 ${setRow('Минут на шаг', '0: каждый шаг подтверждается вручную.', `<input id="roMin" type="number" min="0" max="10080" value="${r.StepMinutes ?? 0}">`, 'roMin')}
@@ -356,7 +363,7 @@ ${setRow('Период оценки, мин', '', `<input id="roWin" type="numbe
 const readRollout = () => ({ On: $('roOn').checked, Steps: listOf($('roSteps').value).map(Number), StepMinutes: +$('roMin').value || 0, Guard: { On: $('roGuard').checked, ErrorPct: +$('roErr').value || 0, P95MS: +$('roP95').value || 0, HealthFails: +$('roFails').value || 0, MinRequests: +$('roReq').value || 20, WindowMin: +$('roWin').value || 5 } });
 function drawRollout(p, body) {
   if (!$('roLive')) {
-    body.innerHTML = `<div id="roLive"></div>${rolloutForm(p)}`;
+    put(body, `<div id="roLive"></div>${rolloutForm(p)}`, true);
     $('rolloutForm').onsubmit = async (e) => {
       e.preventDefault();
       try {
@@ -381,7 +388,7 @@ document.addEventListener('click', async (e) => {
     else {
       const p = currentProject(),
         what = b.dataset.canary;
-      if (what === 'abort' && !(await ask('Вернуть прежнюю версию?', 'Все запросы снова получит прежняя версия.', 'Вернуть'))) return;
+      if (what === 'abort' && !(await ask('Вернуть прежнюю версию?', 'Все запросы будут направлены прежней версии.', 'Вернуть'))) return;
       await projectApi({ Action: 'canary-' + what, ID: p.ID, Percent: +($('roShare')?.value || 0), Deployment: $('roDep')?.value || '' });
       b.blur();
       document.activeElement?.blur();

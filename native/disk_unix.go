@@ -2,7 +2,14 @@
 
 package main
 
-import "syscall"
+import (
+	"errors"
+	"syscall"
+)
+
+func isDiskFull(err error) bool {
+	return errors.Is(err, syscall.ENOSPC) || errors.Is(err, syscall.EDQUOT)
+}
 
 func diskSpace(path string) (free, total uint64, err error) {
 	var s syscall.Statfs_t

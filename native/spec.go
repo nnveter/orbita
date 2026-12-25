@@ -22,8 +22,6 @@ import (
 const (
 	specVersion = 1
 	maxSpec     = 512 << 10
-	maxParams   = 50
-	maxStages   = 100
 )
 
 // Spec describes a task (Task) or a chain (Stages).
@@ -69,7 +67,11 @@ type Param struct {
 	Step     *float64 `json:"step,omitempty"`
 	Integer  bool     `json:"integer,omitempty"`
 	Options  []string `json:"options,omitempty"`
-	Hint     string   `json:"hint,omitempty"`
+	// Labels are what people read instead of the options, in their order.
+	Labels []string `json:"labels,omitempty"`
+	// More puts the question among the additional ones.
+	More bool   `json:"more,omitempty"`
+	Hint string `json:"hint,omitempty"`
 }
 
 type TaskSpec struct {
@@ -138,6 +140,9 @@ type InputSpec struct {
 	Files   []string `json:"files,omitempty"`
 	PerFile bool     `json:"per_file,omitempty"`
 	From    string   `json:"from,omitempty"` // the result of a task
+	// Manifest names what a splitter wrote: a task with manifest.json among
+	// its files or in its output, or a file of the storage (parts.go).
+	Manifest string `json:"manifest,omitempty"`
 }
 
 type RangeSpec struct {
@@ -149,7 +154,7 @@ type RangeSpec struct {
 type SplitSpec struct {
 	// Mode: "" by the input, single, parts or separate.
 	Mode      string `json:"mode,omitempty"`
-	Merge     string `json:"merge,omitempty"` // sum, lines, json, table
+	Merge     string `json:"merge,omitempty"` // sum, lines, json, table, parts
 	Parallel  int    `json:"parallel,omitempty"`
 	KeepGoing bool   `json:"keep_going,omitempty"`
 	NoCopies  bool   `json:"no_copies,omitempty"` // do not double slow runs
@@ -165,6 +170,9 @@ type EnvSpec struct {
 	Env     map[string]string `json:"env,omitempty"`
 	Secrets map[string]string `json:"secrets,omitempty"`
 	Files   []string          `json:"files,omitempty"` // next to the program
+	// Streams are files a program reads in ranges over HTTP from its own
+	// device (stream.go), without waiting for the whole.
+	Streams []string `json:"streams,omitempty"`
 	// Mounts are folders of the storage opened inside the run.
 	Mounts []MountSpec `json:"mounts,omitempty"`
 }
@@ -417,6 +425,19 @@ func fill(n *yaml.Node, v reflect.Value, path string, errs *specErrors) {
 			fail("ожидается список")
 			return
 		}
+		if list := n.Content; v.Type().Elem().Kind() == reflect.String && slices.ContainsFunc(list, func(c *yaml.Node) bool { return c.Kind == yaml.SequenceNode }) {
+			// A placeholder in a list may stand for a list: files of a stage.
+			flat := *n
+			flat.Content = nil
+			for _, c := range list {
+				if c.Kind == yaml.SequenceNode {
+					flat.Content = append(flat.Content, c.Content...)
+				} else {
+					flat.Content = append(flat.Content, c)
+				}
+			}
+			n = &flat
+		}
 		out := reflect.MakeSlice(v.Type(), len(n.Content), len(n.Content))
 		for i, c := range n.Content {
 			fill(c, out.Index(i), fmt.Sprintf("%s[%d]", path, i), errs)
@@ -519,9 +540,6 @@ func (s Spec) check(n *yaml.Node) specErrors {
 	if s.Task == nil && len(s.Stages) == 0 {
 		add("task", "опишите задачу (task) или этапы цепочки (stages)")
 	}
-	if len(s.Params) > maxParams {
-		add("params", fmt.Sprintf("параметров — до %d", maxParams))
-	}
 	names := map[string]bool{}
 	for i, p := range s.Params {
 		at := fmt.Sprintf("params[%d]", i)
@@ -537,6 +555,9 @@ func (s Spec) check(n *yaml.Node) specErrors {
 		}
 		if p.Min != nil && p.Max != nil && *p.Min > *p.Max {
 			add(at+".min", "нижняя граница больше верхней")
+		}
+		if n := len(p.Labels); n > 0 && n != len(p.Options) {
+			add(at+".labels", "подписей должно быть столько же, сколько значений options")
 		}
 		if p.Type == "secret" && p.Default != nil {
 			add(at+".default", "у секрета не бывает значения по умолчанию")
@@ -584,13 +605,13 @@ func (t TaskSpec) check(at string, add func(field, text string)) {
 	}
 	in := t.Input
 	kinds := 0
-	for _, set := range []bool{in.Text != "", len(in.Values) > 0, in.Range != nil, in.Matrix != nil, in.Rows != nil, len(in.Files) > 0, in.From != ""} {
+	for _, set := range []bool{in.Text != "", len(in.Values) > 0, in.Range != nil, in.Matrix != nil, in.Rows != nil, len(in.Files) > 0, in.From != "", in.Manifest != ""} {
 		if set {
 			kinds++
 		}
 	}
 	if kinds > 1 {
-		add(at+".input", "укажите один вид входных данных: text, values, range, matrix, rows, files или from")
+		add(at+".input", "укажите один вид входных данных: text, values, range, matrix, rows, files, from или manifest")
 	}
 	if in.PerFile && len(in.Files) == 0 {
 		add(at+".input.per_file", "укажите файлы или папки в files")
@@ -599,11 +620,14 @@ func (t TaskSpec) check(at string, add func(field, text string)) {
 	if !slices.Contains([]string{"", "single", "parts", "separate"}, d.Mode) {
 		add(at+".distribute.mode", "режим — single, parts или separate")
 	}
-	if !slices.Contains([]string{"", "sum", "lines", "json", "table"}, d.Merge) {
-		add(at+".distribute.merge", "объединение — sum, lines, json или table")
+	if in.Manifest != "" && (d.Mode == "single" || d.Mode == "separate" || d.Exchange) {
+		add(at+".distribute.mode", "части манифеста выполняются в режиме parts и не обмениваются данными")
 	}
-	if d.Parallel < 0 || d.Parallel > maxParts {
-		add(at+".distribute.parallel", fmt.Sprintf("одновременных запусков — от 1 до %d", maxParts))
+	if !slices.Contains([]string{"", "sum", "lines", "json", "table", "parts"}, d.Merge) {
+		add(at+".distribute.merge", "объединение — sum, lines, json, table или parts")
+	}
+	if d.Parallel < 0 || d.Parallel > maxCount {
+		add(at+".distribute.parallel", "одновременных запусков — от 1")
 	}
 	if s := t.Result.Stdout; s != "" && s != "data" && s != "all" {
 		add(at+".result.stdout", "вывод — all или data")

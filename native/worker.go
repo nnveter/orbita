@@ -2,9 +2,11 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"net/http"
 	"slices"
 	"time"
@@ -93,6 +95,7 @@ func run(a *agent) {
 			node.Edge = &s
 		}
 		node.FreeDiskMiB, _ = freeDiskMiB(workRoot)
+		node.TellsFiles, node.KeptFiles = true, keptFiles()
 		if node.GPUFound != "" {
 			refreshCards(&node, gpuUse.read())
 		}
@@ -115,6 +118,10 @@ func run(a *agent) {
 		for id := range active {
 			ids = append(ids, id)
 		}
+		// Results of many short tasks may not fit into one request; those that
+		// wait for the next one still count as this device's work.
+		batch, rest := splitResults(results, 6<<20)
+		ids = append(ids, rest...)
 		slices.Sort(ids)
 		ms := int(wait / time.Millisecond)
 		if len(results) > 0 {
@@ -133,7 +140,7 @@ func run(a *agent) {
 		}
 		started := time.Now()
 		var jobs []Job
-		err := send(ctx, poller, base, "poll", secret, Poll{Node: node, Results: results, Active: ids, Cards: cards, WaitMS: ms}, &jobs)
+		err := send(ctx, poller, base, "poll", secret, Poll{Node: node, Results: batch, Active: ids, Cards: cards, WaitMS: ms}, &jobs)
 		interrupted := ctx.Err() != nil
 		close(stop)
 		cancel()
@@ -167,15 +174,16 @@ func run(a *agent) {
 			connected = true
 		}
 		last = time.Now()
-		for id := range results {
+		for id := range batch {
 			log.Print("finished ", id)
+			delete(results, id)
 		}
-		clear(results)
 		wanted := map[string]bool{}
 		free := node.Resources
 		var fresh []Job
 		for _, j := range jobs {
-			if _, running := active[j.ID]; !running {
+			_, waits := results[j.ID]
+			if _, running := active[j.ID]; !running && !waits {
 				if e := check(j, node, free, wanted); e != nil {
 					log.Printf("rejecting %s: %v", j.ID, e)
 					results[j.ID] = Result{Error: e.Error()}
@@ -216,4 +224,20 @@ func run(a *agent) {
 			}
 		}
 	}
+}
+
+// splitResults takes results up to a size, at least one, and names the rest.
+func splitResults(all map[string]Result, limit int) (map[string]Result, []string) {
+	batch, size := map[string]Result{}, 0
+	var rest []string
+	for _, id := range slices.Sorted(maps.Keys(all)) {
+		b, _ := json.Marshal(all[id])
+		if len(batch) > 0 && size+len(b) > limit {
+			rest = append(rest, id)
+			continue
+		}
+		batch[id] = all[id]
+		size += len(b)
+	}
+	return batch, rest
 }

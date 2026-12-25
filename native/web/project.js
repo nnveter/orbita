@@ -8,7 +8,7 @@ const projectSections = [
   ['domains', 'globe', 'Домены'],
   ['env', 'key', 'Переменные'],
   ['data', 'storage', 'Диски и секреты'],
-  ['rollout', 'chart', 'Постепенная публикация'],
+  ['rollout', 'repeat', 'Развёртывание'],
   ['rules', 'shield', 'Доступ и правила'],
   ['cron', 'clock', 'По расписанию'],
   ['git', 'git', 'Публикация'],
@@ -47,9 +47,9 @@ function renderProjectPage() {
     siteStats = null;
     box.dataset.frame = frame;
     box._html = null;
-    box.innerHTML = `<header id="pHead" class="pHead"></header><div class="fs"><nav class="fsnav" aria-label="Разделы проекта">${projectSections
+    put(box, `<header id="pHead" class="pHead"></header><div class="fs"><nav class="fsnav" aria-label="Разделы проекта">${projectSections
       .map(([k, ic, t]) => `<a href="#hosting/${id}${k === 'overview' ? '' : '/' + k}" ${k === projectTab ? 'aria-current="page"' : ''}>${icon(ic, 16)}<span>${t}</span></a>`)
-      .join('')}</nav><div class="fsmain" id="pBody"></div></div>`;
+      .join('')}</nav><div class="fsmain" id="pBody"></div></div>`, true);
     startSection(p);
     // On a phone the sections scroll sideways: bring the current one in view.
     const cur = box.querySelector('.fsnav [aria-current]');
@@ -65,7 +65,7 @@ function drawSection(p, force = false) {
   if (formTabs.has(projectTab)) {
     if (body.dataset.done && !force) return;
     body.dataset.done = 1;
-    body.innerHTML = { env: envTab, data: dataTab, rules: rulesTab, cron: cronTab, git: gitTab, settings: projectSettings }[projectTab](p);
+    put(body, { env: envTab, data: dataTab, rules: rulesTab, cron: cronTab, git: gitTab, settings: projectSettings }[projectTab](p), true);
     bindSection(p);
     return;
   }
@@ -73,7 +73,7 @@ function drawSection(p, force = false) {
   if (projectTab === 'domains') {
     // The list is live, the form below keeps its input.
     if (!$('domLive')) {
-      body.innerHTML = `<div id="domLive"></div>${domainForm()}`;
+      put(body, `<div id="domLive"></div>${domainForm()}`, true);
       bindDomainForm(p);
     }
     return put($('domLive'), domainList(p));
@@ -160,18 +160,18 @@ function barList(title, list, empty) {
 }
 function analyticsTab() {
   const st = siteStats;
-  if (!st) return '<p class="quiet">Загрузка…</p>';
-  return `<div class="figures">${figure('Запросы', nf(st.Requests, 0))}${figure('Посетители', nf(st.Visitors, 0))}${figure('Передано', size(st.Bytes))}${figure('Половина ответов быстрее', st.Requests ? ms(st.P50) : '—')}${figure('95% ответов быстрее', st.Requests ? ms(st.P95) : '—')}${figure('Доступность', st.Uptime < 0 ? '—' : nf(st.Uptime, 2) + '%')}</div>
+  if (!st) return loading;
+  return `<div class="figures">${figure('Запросы', nf(st.Requests, 0))}${figure(`Посетители ${tip('Определяются по адресу и браузеру без файлов cookie. Адреса хранятся только в виде отпечатков.')}`, nf(st.Visitors, 0))}${figure('Передано', size(st.Bytes))}${figure('Медиана ответа', st.Requests ? ms(st.P50) : '—')}${figure('95-й процентиль', st.Requests ? ms(st.P95) : '—')}${figure('Доступность', st.Uptime < 0 ? '—' : nf(st.Uptime, 2) + '%')}</div>
 ${requestChart(st)}
 <div class="figures small">${figure('Не найдено и отказы (4xx)', nf(st.ClientErrors, 0))}${figure('Ошибки сервера (5xx)', nf(st.ServerErrors, 0), st.ServerErrors ? 'badText' : '')}${figure('Перенаправления', nf(st.Redirects, 0))}</div>
-<div class="split even">${barList('Популярные страницы сегодня', st.Paths || [], 'Посещения отсутствуют.')}${barList('Откуда приходят', st.Referrers || [], 'Переходы отсутствуют.')}</div>
-<p class="legend">Посетители считаются по адресу и браузеру без файлов cookie. Адреса хранятся только в виде отпечатков, журнал последних запросов доступен в разделе «Журналы».</p>`;
+<div class="split even">${barList('Популярные страницы сегодня', st.Paths || [], 'Посещения отсутствуют.')}${barList('Источники переходов', st.Referrers || [], 'Переходы отсутствуют.')}</div>
+`;
 }
 
 /* Logs */
 let logData = null;
 function drawLogs(p) {
-  $('pBody').innerHTML = `<div class="toolbar">${tabsRow('logKind', [['app', 'Вывод программы'], ['req', 'Запросы']], logView.kind, 'Журнал')}<span class="grow"></span><label class="field search"><span data-icon="search">${icon('search', 16)}</span><input type="search" id="logQ" placeholder="Фильтр" value="${esc(logView.query)}" aria-label="Фильтр журнала"></label></div><div id="logTop"></div><div id="logBox"></div>`;
+  put($('pBody'), `<div class="toolbar">${tabsRow('logKind', [['app', 'Вывод программы'], ['req', 'Запросы']], logView.kind, 'Журнал')}<span class="grow"></span><label class="field search"><span data-icon="search">${icon('search', 16)}</span><input type="search" id="logQ" placeholder="Фильтр" value="${esc(logView.query)}" aria-label="Фильтр журнала"></label></div><div id="logTop"></div><div id="logBox"></div>`, true);
   $('pBody').oninput = (e) => {
     if (e.target.name === 'logKind') (logView.kind = e.target.value), (logData = null), loadLogs(p.ID);
     if (e.target.id === 'logQ') logView.query = e.target.value;
@@ -187,7 +187,7 @@ async function loadLogs(id) {
     const r = await projectApi({ Action: kind === 'app' ? 'runtime-logs' : 'requests', ID: id });
     if (logView.kind === kind) logData = r || [];
   } catch (e) {
-    if ($('logTop')) $('logTop').innerHTML = `<p class="badText">${esc(e.message)}</p>`;
+    if ($('logTop')) put($('logTop'), `<p class="badText">${esc(e.message)}</p>`, true);
     return;
   }
   paintLogs();
@@ -195,7 +195,7 @@ async function loadLogs(id) {
 function paintLogs() {
   if (!$('logBox')) return;
   const q = logView.query.trim().toLowerCase();
-  if (!logData) return put($('logBox'), '<p class="quiet">Загрузка…</p>');
+  if (!logData) return put($('logBox'), loading);
   if (logView.kind === 'req') {
     put($('logTop'), '');
     const list = logData.filter((x) => !q || `${x.Method} ${x.Path} ${x.Code} ${x.IP} ${x.Agent}`.toLowerCase().includes(q)).slice(-300).reverse();
@@ -217,7 +217,7 @@ function paintLogs() {
   let pre = $('logPre');
   if (!pre) {
     $('logBox')._html = null;
-    $('logBox').innerHTML = '<pre id="logPre" class="log tall" tabindex="0"></pre>';
+    put($('logBox'), '<pre id="logPre" class="log tall" tabindex="0"></pre>', true);
     pre = $('logPre');
     pre.dataset.end = 1;
     pre.onscroll = () => (pre.dataset.end = pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 24 ? 1 : '');
@@ -233,7 +233,7 @@ const envRow = (k = '', v = '') =>
 const envBlock = (id, title, hint, env) =>
   `<section class="block"><div class="head"><h2>${title}</h2></div><p class="hint">${hint}</p><div id="${id}" class="kvs">${Object.entries(env || {}).map(([k, v]) => envRow(k, v)).join('')}</div><button type="button" class="ghost" data-kvadd="${id}">${icon('plus', 16)}Добавить</button></section>`;
 function envTab(p) {
-  return `<form id="envForm" class="grid">${envBlock('envAll', 'Для всех версий', 'Доступны при сборке и во время работы. Можно вставить сразу весь файл .env в поле имени.', p.Env)}${envBlock('envPre', 'Только для предпросмотра', 'Заменяют одноимённые значения в версиях для предпросмотра: например, другой адрес базы данных.', p.PreviewEnv)}
+  return `<form id="envForm" class="grid">${envBlock('envAll', 'Для всех версий', 'Доступны при сборке и во время работы. Содержимое файла .env вставляется в поле имени целиком.', p.Env)}${envBlock('envPre', 'Только для предпросмотра', 'Заменяют одноимённые значения в версиях для предпросмотра.', p.PreviewEnv)}
 <div class="actions"><button class="primary">Сохранить и перезапустить</button></div><p class="hint">Приложение перезапускается с новыми значениями. Для статического сайта требуется повторная сборка.</p></form>`;
 }
 const readKV = (id) => {
@@ -249,23 +249,23 @@ const readKV = (id) => {
 const ruleRow = (r = {}) =>
   `<div class="rule"><input class="from" value="${esc(r.From || '')}" placeholder="/старый-путь/*" aria-label="Откуда" spellcheck="false"><select class="code" aria-label="Действие">${[[308, 'навсегда ведёт на'], [307, 'временно ведёт на'], [200, 'показывает'], ...(r.Code === 301 || r.Code === 302 ? [[r.Code, `код ${r.Code}, ведёт на`]] : [])].map(([v, t]) => opt(v, t, r.Code || 308)).join('')}</select><input class="to" value="${esc(r.To || '')}" placeholder="/новый-путь/*" aria-label="Куда" spellcheck="false"><button type="button" class="ghost icon danger" data-rowdel aria-label="Удалить правило">${icon('trash', 16)}</button></div>`;
 const headRow = (h = {}) =>
-  `<div class="rule"><input class="path" value="${esc(h.Path || '/*')}" aria-label="Путь" spellcheck="false"><input class="name" value="${esc(h.Name || '')}" placeholder="X-Frame-Options" aria-label="Заголовок" list="headNames" spellcheck="false"><input class="value" value="${esc(h.Value || '')}" placeholder="Пусто: убрать заголовок" aria-label="Значение" spellcheck="false"><button type="button" class="ghost icon danger" data-rowdel aria-label="Удалить заголовок">${icon('trash', 16)}</button></div>`;
+  `<div class="rule"><input class="path" value="${esc(h.Path || '/*')}" aria-label="Путь" spellcheck="false"><input class="name" value="${esc(h.Name || '')}" placeholder="X-Frame-Options" aria-label="Заголовок" list="headNames" spellcheck="false"><input class="value" value="${esc(h.Value || '')}" placeholder="Пустое значение удаляет заголовок" aria-label="Значение" spellcheck="false"><button type="button" class="ghost icon danger" data-rowdel aria-label="Удалить заголовок">${icon('trash', 16)}</button></div>`;
 function rulesTab(p) {
   const e = p.Edge || {};
   return `<form id="rulesForm" class="grid">
 <section class="setSection"><header><h2>Доступ</h2></header><div class="setRows">
 ${setRow('Пароль', 'Посетители увидят страницу входа. Скрипты передают пароль в заголовке X-Orbita-Password.', `<span class="pair"><select id="eProtect">${opt('', 'Без пароля', e.Protect)}${opt('preview', 'Только предпросмотр', e.Protect)}${opt('all', 'Весь проект', e.Protect)}</select><input id="ePass" type="password" placeholder="${e.Password ? 'Сохранён; новое значение заменит текущее' : 'Пароль'}" autocomplete="new-password" aria-label="Пароль"></span>`, 'eProtect')}
-${setRow('Разрешённые адреса', 'IP-адреса или сети через запятую. Пусто: доступ для всех.', `<input id="eAllow" value="${esc((e.Allow || []).join(', '))}" placeholder="203.0.113.7, 10.0.0.0/8" autocomplete="off">`, 'eAllow')}
-${setRow('Ограничение частоты', 'Ограничивает число запросов с одного адреса.', unitInput('eRPM', e.RPM || '', 'запросов в минуту с адреса', 'min="0" placeholder="∞"'), 'eRPM')}
-${setRow('Размер запроса', 'Максимальный размер тела запроса.', unitInput('eBody', e.MaxBody || '', 'МиБ', 'min="0" placeholder="∞"'), 'eBody')}
+${setRow('Разрешённые адреса', 'IP-адреса или сети через запятую. При пустом поле доступ открыт для всех.', `<input id="eAllow" value="${esc((e.Allow || []).join(', '))}" placeholder="203.0.113.7, 10.0.0.0/8" autocomplete="off">`, 'eAllow')}
+${setRow('Ограничение частоты', 'Наибольшее число запросов с одного адреса.', unitInput('eRPM', e.RPM || '', 'в минуту', 'min="0" placeholder="∞"'), 'eRPM')}
+${setRow('Размер запроса', 'Наибольший размер тела запроса.', unitInput('eBody', e.MaxBody || '', 'МиБ', 'min="0" placeholder="∞"'), 'eBody')}
 </div></section>
 <section class="setSection"><header><h2>Технические работы</h2></header><div class="setRows">
 ${setRow('Закрыть сайт', 'Вместо сайта показывается сообщение. Предпросмотр и запросы по расписанию продолжают работать.', toggle('eMaint', e.Maintenance, 'Закрыть сайт'), 'eMaint')}
-${setRow('Сообщение', '', `<input id="eNotice" maxlength="1000" value="${esc(e.Notice || '')}" placeholder="Мы скоро вернёмся.">`, 'eNotice')}
+${setRow('Сообщение', '', `<input id="eNotice" maxlength="1000" value="${esc(e.Notice || '')}" placeholder="Проводятся технические работы.">`, 'eNotice')}
 </div></section>
-<section class="block"><div class="head"><h2>Перенаправления</h2></div><p class="hint">Звёздочка в конце пути означает «всё, что дальше», и подставляется справа. «Показывает» оставляет адрес прежним и отдаёт другую страницу. Срабатывает первое подходящее правило.</p><div id="eRules" class="rules">${(e.Rules || []).map(ruleRow).join('')}</div><button type="button" class="ghost" data-rowadd="rule">${icon('plus', 16)}Добавить правило</button></section>
+<section class="block"><div class="head"><h2>Перенаправления ${tip('Знак «*» в конце пути обозначает произвольное продолжение и подставляется в адрес назначения. Применяется первое подходящее правило.')}</h2></div><div id="eRules" class="rules">${(e.Rules || []).map(ruleRow).join('')}</div><button type="button" class="ghost" data-rowadd="rule">${icon('plus', 16)}Добавить правило</button></section>
 <section class="block"><div class="head"><h2>Заголовки ответов</h2></div><div id="eHeads" class="rules heads">${(e.Headers || []).map(headRow).join('')}</div><div class="row"><button type="button" class="ghost" data-rowadd="head">${icon('plus', 16)}Добавить заголовок</button><button type="button" class="ghost" data-rowadd="secure">${icon('shield', 16)}Добавить защитные</button></div><datalist id="headNames">${['Cache-Control', 'X-Frame-Options', 'Content-Security-Policy', 'Strict-Transport-Security', 'Referrer-Policy', 'Permissions-Policy', 'Access-Control-Allow-Origin'].map((x) => `<option value="${x}">`).join('')}</datalist></section>
-<div class="actions"><button class="primary">Сохранить</button></div><p class="hint">Правила применяются без повторной публикации.</p></form>`;
+<div class="actions"><button class="primary">Сохранить</button></div></form>`;
 }
 function readRules() {
   const rows = (id) => [...$(id).querySelectorAll('.rule')];
@@ -287,11 +287,10 @@ const cronPresets = [['*/5 * * * *', 'каждые 5 минут'], ['*/15 * * * 
 const cronRow = (c = {}, run) =>
   `<div class="rule cron"><input class="path" value="${esc(c.Path || '')}" placeholder="/api/cron" aria-label="Путь" spellcheck="false"><input class="when" value="${esc(c.Cron || '0 3 * * *')}" list="cronList" aria-label="Расписание" spellcheck="false"><label class="check"><input type="checkbox" class="on" ${c.Paused ? '' : 'checked'}>Включено</label><small class="muted">${run?.Last ? `${run.Error ? `<span class="badText">${esc(run.Error)}</span>` : `ответ <b class="${run.Code >= 400 || !run.Code ? 'badText' : 'okText'}">${run.Code || 'не получен'}</b> за ${ms(run.MS)}`}, ${ago(run.Last)}` : run?.Next ? 'следующий запрос ' + stamp(run.Next) : ''}</small><button type="button" class="ghost icon danger" data-rowdel aria-label="Удалить">${icon('trash', 16)}</button></div>`;
 function cronTab(p) {
-  return `<form id="cronForm" class="grid"><p class="prose">Запросы к страницам проекта выполняются по расписанию с заголовком <code>X-Orbita-Cron</code>; посетители подделать его не могут.</p>
+  return `<form id="cronForm" class="grid"><p class="hint">Запросы к страницам проекта отправляются с заголовком <code>X-Orbita-Cron</code>, недоступным посетителям. Формат расписания: минута, час, день месяца, месяц, день недели. Время серверное.</p>
 <div id="cronRows" class="rules">${(p.Crons || []).map((c, i) => cronRow(c, p.CronRuns?.[i])).join('') || cronRow()}</div>
 <datalist id="cronList">${cronPresets.map(([v, t]) => `<option value="${v}">${t}</option>`).join('')}</datalist>
 <button type="button" class="ghost" data-rowadd="cron">${icon('plus', 16)}Добавить</button>
-<p class="hint">Расписание: минута, час, день месяца, месяц, день недели. Время серверное.</p>
 <div class="actions"><button class="primary">Сохранить</button></div></form>`;
 }
 
@@ -304,13 +303,13 @@ function gitTab(p) {
 ${setRow('Основная ветка', 'Изменения ветки публикуются на сайте.', `<input id="gBranch" value="${esc(p.Branch)}" list="gBranches" autocomplete="off"><datalist id="gBranches"></datalist>`, 'gBranch')}
 ${setRow('Публиковать автоматически', 'При отключении публикация выполняется вручную.', toggle('gAuto', !p.NoAutoDeploy, 'Публиковать автоматически'), 'gAuto')}
 ${setRow('Предпросмотр веток', 'Каждая ветка и запрос на слияние получают свой адрес.', toggle('gPreviews', !p.NoPreviews, 'Предпросмотр веток'), 'gPreviews')}
-${setRow('Следить за папками', 'Для репозитория с несколькими проектами: публикация только при изменениях здесь. Через запятую, пусто: любые изменения.', `<input id="gWatch" value="${esc((p.WatchPaths || []).join(', '))}" placeholder="apps/web, packages/ui" autocomplete="off">`, 'gWatch')}
+${setRow('Отслеживаемые папки', 'Публикация выполняется только при изменениях в указанных папках. Перечисляются через запятую; пустое поле — любые изменения.', `<input id="gWatch" value="${esc((p.WatchPaths || []).join(', '))}" placeholder="apps/web, packages/ui" autocomplete="off">`, 'gWatch')}
 ${setRow('Токен GitHub', '', `<input id="gToken" type="password" placeholder="${p.HasToken ? 'Сохранён; новое значение заменит текущее' : 'Не задан'}" autocomplete="off">`, 'gToken')}
 </div></section>
 <section class="block"><div class="head"><h2>Предпросмотр любой ветки</h2></div><div class="addline"><input id="gPreview" list="gBranches" placeholder="Название ветки" autocomplete="off" aria-label="Ветка"><button type="button" data-gpreview>${icon('rocket', 16)}Собрать</button></div></section>`
       : ''
   }
-<section class="setSection"><header><h2>Уведомления</h2><p>О публикациях, неудачных сборках и недоступности сайта.</p></header><div class="setRows">
+<section class="setSection"><header><h2>Уведомления</h2><p>Публикации, ошибки сборки и недоступность сайта.</p></header><div class="setRows">
 ${setRow('Куда сообщать', 'Входящий адрес Slack, Discord или Mattermost. Для Telegram: <code>https://api.telegram.org/bot…/sendMessage?chat_id=…</code>', `<input id="gNotify" type="url" value="${esc(p.Notify || '')}" placeholder="https://…" autocomplete="off">`, 'gNotify')}
 </div>${p.Notify ? '<div class="row"><button type="button" class="ghost" data-paction="notify-test">Отправить проверочное</button></div>' : ''}</section>
 <div class="actions"><button class="primary">Сохранить</button></div></form>
@@ -344,6 +343,11 @@ function bindSection(p) {
     loadSecrets()
       .then(() => projectTab === 'data' && secretList.length && drawSection(p, true))
       .catch(() => {});
+  if ($('rulesForm')) {
+    const pass = () => ($('ePass').hidden = !$('eProtect').value);
+    $('eProtect').addEventListener('change', pass);
+    pass();
+  }
   on('rulesForm', () => patchProject(p.ID, { Edge: readRules(), EdgePassword: $('ePass').value }), 'Правила действуют');
   on('cronForm', () => patchProject(p.ID, { Crons: [...$('cronRows').querySelectorAll('.rule')].map((r) => ({ Path: r.querySelector('.path').value.trim(), Cron: r.querySelector('.when').value.trim(), Paused: !r.querySelector('.on').checked })).filter((c) => c.Path) }), 'Расписание сохранено');
   on(
@@ -358,9 +362,9 @@ function bindSection(p) {
   }
   if ($('gBranches'))
     projectApi({ Action: 'branches', ID: p.ID })
-      .then((list) => $('gBranches') && ($('gBranches').innerHTML = list.map((b) => `<option value="${esc(b)}">`).join('')))
+      .then((list) => $('gBranches') && (put($('gBranches'), list.map((b) => `<option value="${esc(b)}">`).join(''), true)))
       .catch(() => {});
-  $('envForm')?.addEventListener('paste', (e) => {
+  listen($('envForm'), 'paste', (e) => {
     const text = e.clipboardData.getData('text');
     if (!e.target.matches('.k') || !/^\s*(export\s+)?[\w.]+\s*=/m.test(text)) return;
     e.preventDefault();
@@ -383,7 +387,7 @@ document.addEventListener('click', async (e) => {
   if (d.kvshow !== undefined) {
     const i = b.closest('.kv').querySelector('.v');
     i.type = i.type === 'password' ? 'text' : 'password';
-    b.innerHTML = icon(i.type === 'password' ? 'eye' : 'hide', 16);
+    put(b, icon(i.type === 'password' ? 'eye' : 'hide', 16), true);
   }
   if (d.rowdel !== undefined) b.closest('.rule').remove();
   if (d.rowadd) {
@@ -414,10 +418,10 @@ document.addEventListener('click', async (e) => {
 /* Ready-made applications */
 const hostTemplates = [
   ['Nginx', 'nginx', 'nginx:1.27-alpine', 80, 64, '', 'Веб-сервер для проверки хостинга', {}],
-  ['Uptime Kuma', 'uptime-kuma', 'louislam/uptime-kuma:1', 3001, 256, '/app/data', 'Следит за доступностью сайтов и присылает уведомления', {}],
+  ['Uptime Kuma', 'uptime-kuma', 'louislam/uptime-kuma:1', 3001, 256, '/app/data', 'Контроль доступности сайтов с уведомлениями', {}],
   ['Vaultwarden', 'vaultwarden', 'vaultwarden/server:latest', 80, 128, '/data', 'Менеджер паролей, совместимый с Bitwarden', {}],
   ['n8n', 'n8n', 'n8nio/n8n:latest', 5678, 512, '/home/node/.n8n', 'Автоматизация без программирования', { N8N_SECURE_COOKIE: 'false' }],
-  ['Gitea', 'gitea', 'gitea/gitea:1', 3000, 256, '/data', 'Свой Git-сервер с задачами и вики', {}],
+  ['Gitea', 'gitea', 'gitea/gitea:1', 3000, 256, '/data', 'Git-сервер с задачами и вики', {}],
   ['Ghost', 'ghost', 'ghost:5-alpine', 2368, 512, '/var/lib/ghost/content', 'Блог и рассылки', { NODE_ENV: 'development' }],
   ['Grafana', 'grafana', 'grafana/grafana-oss:latest', 3000, 256, '/var/lib/grafana', 'Графики и панели мониторинга', {}],
   ['Metabase', 'metabase', 'metabase/metabase:latest', 3000, 1536, '/metabase-data', 'Отчёты по базам данных', { MB_DB_FILE: '/metabase-data/metabase.db' }],

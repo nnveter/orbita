@@ -29,7 +29,9 @@ func TestProjectIsPackedWithoutSecrets(t *testing.T) {
 		".env": "KEY=1", ".env.example": "KEY=", "deploy/prod.env": "S=1", "certs/site.pem": "no", "allowed.key": "public", ".orbitaignore": "!allowed.key\ndocs/**/draft?.md\n",
 		"docs/a/draft1.md": "no", "docs/draft2.md": "no", "docs/ok.md": "yes", ".git/config": "no", "venv/bin/python": "no", "node_modules/x/index.js": "no", "src/__pycache__/lib.pyc": "no", "данные/файл.txt": "yes",
 	})
-	data, secrets, err := packProject(dir)
+	var packed bytes.Buffer
+	secrets, err := packProject(dir, &packed)
+	data := packed.Bytes()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -48,7 +50,8 @@ func TestProjectIsPackedWithoutSecrets(t *testing.T) {
 	if slices.Sort(secrets); !slices.Equal(secrets, []string{".env", "certs/site.pem", "deploy/prod.env"}) {
 		t.Error("secrets:", secrets)
 	}
-	if again, _, _ := packProject(dir); !bytes.Equal(again, data) {
+	var again bytes.Buffer
+	if packProject(dir, &again); !bytes.Equal(again.Bytes(), data) {
 		t.Error("the same project makes another archive")
 	}
 }
@@ -110,7 +113,9 @@ func TestRunFromCommandLine(t *testing.T) {
 
 // The files in examples are valid.
 func TestExamples(t *testing.T) {
-	_, url := newMain(t)
+	q, url := newMain(t)
+	putFile(t, q, "a.txt", "x")
+	putFile(t, q, "Архив/a.txt", "x")
 	c := runClient{url, "admin"}
 	files, _ := filepath.Glob("examples/*.yaml")
 	if len(files) < 3 {
@@ -120,6 +125,12 @@ func TestExamples(t *testing.T) {
 		req := workRequest{Action: "launch", Check: true, Params: map[string]any{"text": "a b"}}
 		if !strings.Contains(f, "chain") {
 			req.Params = nil
+		}
+		if strings.Contains(f, "split") {
+			req.Params = map[string]any{"file": "a.txt"}
+		}
+		if strings.Contains(f, "s3") {
+			req.Params = map[string]any{"source": "folder:Архив", "result": "Готово"}
 		}
 		var p taskPlan
 		err := c.prepare(&req, f, "")

@@ -161,6 +161,7 @@ const audits = {
   'storage-code-delete': 'Удаление кода и сборок',
   'storage-away-forget': 'Отказ от ожидания устройства',
   'storage-unknown-delete': 'Удаление неучтённых данных устройства',
+  'storage-s3-target': 'Подключение хранилища S3',
   'storage-upload': 'Загрузка файла',
   'storage-mkdir': 'Создание папки',
   'storage-folder-settings': 'Настройки папки',
@@ -213,6 +214,12 @@ const ago = (t) => {
   return new Date(t * 1000).toLocaleDateString('ru-RU', { day: 'numeric', month: 'short' });
 };
 const stamp = (t) => (t ? new Date(t * 1000).toLocaleString('ru-RU', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', second: '2-digit' }) : '—');
+// A stage is called by its own name; that of its chain stands beside it.
+const chainOf = (j) => (j.Chain ? (data.Chains || []).find((c) => c.ID === j.Chain)?.Name || '' : '');
+const stageName = (j) => {
+  const c = chainOf(j);
+  return c && j.Name?.startsWith(c + ': ') ? j.Name.slice(c.length + 2) : jobName(j);
+};
 const jobName = (j) => j.Name || j.File || j.Image || j.Profile || kinds[j.Kind] || j.ID;
 const kindIcon = (j) => (j.GPU ? 'gpu' : j.Kind === 'program' ? 'upload' : j.Kind === 'grep' ? 'search' : j.Kind === 'image' ? 'docker' : j.Kind || 'pi');
 // Duration text. Running tasks tick every second through data-since.
@@ -307,10 +314,13 @@ $('sheet').addEventListener('close', () => {
   markSelected();
 });
 $('modal').addEventListener('close', () => $('modalBody').replaceChildren());
-function show(el, title, html) {
+function show(el, title, html, again = false) {
   el.removeAttribute('data-closing');
-  el.querySelector('h2').textContent = title;
-  el.querySelector('.body').innerHTML = html;
+  const head = el.querySelector('h2'),
+    body = el.querySelector('.body');
+  if (head.textContent !== title) head.textContent = title;
+  if (!again || !el.open) body.replaceChildren(), (body._html = undefined);
+  put(body, html);
   el.querySelector('.error').textContent = '';
   if (!el.open) {
     el.showModal();
@@ -320,8 +330,10 @@ function show(el, title, html) {
 }
 const sheet = (title, html, state) => {
   if (state?.type !== 'job') $('sheet').classList.remove('foreign');
+  // The same card with new figures is brought up to date in its place.
+  const again = !!state && sheetState?.type === state.type && sheetState?.id === state.id && sheetState?.tab === state.tab;
   sheetState = state;
-  show($('sheet'), title, html);
+  show($('sheet'), title, html, again);
   markSelected();
 };
 const modal = (title, html) => show($('modal'), title, html);
@@ -344,9 +356,28 @@ function toast(text) {
 }
 function fail(err) {
   const open = [$('modal'), $('sheet')].find((d) => d.open);
-  if (open) open.querySelector('.error').textContent = err.message;
+  if (open) tellError(open.querySelector('.error'), err);
   else toast(err.message);
 }
+// tellError shows a refusal, and the technical reason for those who unfold it.
+function tellError(el, err) {
+  el.textContent = err.message;
+  if (!err.detail) return;
+  const more = document.createElement('details'),
+    head = document.createElement('summary'),
+    text = document.createElement('code');
+  head.textContent = 'Техническая причина';
+  text.textContent = err.detail;
+  more.append(head, text);
+  el.append(more);
+}
+const refusalOf = async (res, most = 300) => {
+  let detail = '';
+  try {
+    detail = decodeURIComponent((res.headers.get('X-Orbita-Detail') || '').replaceAll('+', ' '));
+  } catch {}
+  return Object.assign(Error((await res.text()).trim().slice(0, most) || 'Ошибка Main'), { detail });
+};
 
 /* Main API */
 async function api(path, body = {}, raw = false) {
@@ -360,14 +391,14 @@ async function api(path, body = {}, raw = false) {
       signal: AbortSignal.timeout(30000),
     });
   } catch {
-    throw Error('Main не отвечает. Проверьте сетевое подключение.');
+    throw Object.assign(Error('Main не отвечает. Проверьте сетевое подключение.'), { offline: true });
   }
   if (current !== key) throw Error('Сеанс завершён');
   if (res.status === 401) {
     logout();
     throw Error('Ключ не принят. Укажите значение, следующее за знаком «=».');
   }
-  if (!res.ok) throw Error((await res.text()).slice(0, 300) || 'Ошибка Main');
+  if (!res.ok) throw await refusalOf(res);
   return raw ? res : res.json();
 }
 const act = (Action, props = {}) => api('action', { Action, ...props });
@@ -416,7 +447,12 @@ async function connect() {
           buf = buf.slice(cut + 2);
           if (chunk.startsWith('data: ')) {
             const d = JSON.parse(chunk.slice(6));
-            apply(d.Delta ? merge(data, d.Delta) : d, !d.Delta || !!d.Delta.Set?.Now);
+            const next = d.Delta ? merge(data, d.Delta) : d;
+            try {
+              apply(next, !d.Delta || !!d.Delta.Set?.Now);
+            } catch (e) {
+              console.error(e); // a fault of the page is not a lost connection
+            }
             delay = 1000;
           }
         }
@@ -436,7 +472,6 @@ let rightsKey = '';
 function merge(old, d) {
   const next = { ...old, ...d.Set };
   for (const k of d.Gone || []) delete next[k];
-  if (next.Storage) next.Storage = { ...next.Storage, Files: d.Files || old.Storage?.Files || [] };
   if (d.AllJobs) next.Jobs = d.AllJobs;
   else if (d.Jobs || d.JobsGone) {
     const jobs = new Map(old.Jobs.map((j) => [j.ID, j]));
@@ -551,6 +586,7 @@ function logout() {
   codeStep(false);
   seen = null;
   stream?.abort();
+  stopUploads();
   stopTenant();
   role = 'admin';
   document.body.classList.remove('tenant');
@@ -565,6 +601,14 @@ $('logout').onclick = logout;
 document.querySelectorAll('.host').forEach((n) => (n.textContent = location.host));
 
 /* Navigation */
+// On a phone the bar holds four sections; the rest unfold above it.
+const foldNav = (open) => {
+  document.querySelector('.rail').classList.toggle('open', open);
+  $('navMore').ariaExpanded = open;
+};
+$('navMore').onclick = () => foldNav(!document.querySelector('.rail').classList.contains('open'));
+document.addEventListener('click', (e) => !e.target.closest('#navMore') && foldNav(false));
+document.addEventListener('keydown', (e) => e.key === 'Escape' && foldNav(false));
 let settingsDirty = false;
 const titles = { new: 'Новая задача', home: 'Обзор', jobs: 'Задачи', hosting: 'Хостинг', storage: 'Хранилище', nodes: 'Устройства', users: 'Пользователи', log: 'Журнал', account: 'Мой доступ', network: 'Сеть', settings: 'Настройки' };
 // views returns the sections the current role may open.
@@ -591,7 +635,11 @@ function route() {
   // A section may have pages of its own: #hosting/ID/tab, #new/files.
   if (location.hash === '#settings/network') return void location.replace('#network');
   view = location.hash.slice(1).split('/')[0];
-  if (!allowed.includes(view)) view = allowed[0];
+  if (!allowed.includes(view)) {
+    // The address names the section that is really open.
+    if (seen && view) history.replaceState(null, '', '#' + allowed[0]);
+    view = allowed[0];
+  }
   // Each section offers its own main action.
   const inner = location.hash.includes('/') && !['#hosting/devices', '#hosting/data'].includes(location.hash);
   $('new').hidden = !(view === 'home' || view === 'jobs') || (role === 'tenant' && !can('compute'));
@@ -625,13 +673,35 @@ function go(name) {
 }
 
 /* Rendering */
-function put(el, html) {
-  if (el._html === html) return;
-  const focused = el.contains(document.activeElement) ? document.activeElement.dataset.focus : null;
-  el.innerHTML = html;
+// put brings a block to the given markup and touches only what differs.
+function put(el, html, reset = false) {
+  if (el._html === html && !reset) return;
+  morph(el, html, reset);
   el._html = html;
-  if (focused) el.querySelector(`[data-focus="${CSS.escape(focused)}"]`)?.focus({ preventScroll: true });
 }
+// tip folds an explanation into one button beside its heading.
+const tip = (text) => {
+  let n = 0;
+  for (const c of text) n = (n * 31 + c.codePointAt(0)) >>> 0;
+  const id = 'tip' + n.toString(36);
+  return `<button type="button" class="tip" popovertarget="${id}" aria-label="Пояснение">?</button><span id="${id}" class="tipBox" popover>${text}</span>`;
+};
+// A click is heard before the box opens: it is given its place here.
+document.addEventListener(
+  'click',
+  (e) => {
+    const b = e.target.closest?.('.tip');
+    const box = b && document.getElementById(b.getAttribute('popovertarget'));
+    if (!box) return;
+    const at = b.getBoundingClientRect(),
+      w = Math.min(340, innerWidth - 24),
+      up = at.bottom > innerHeight * 0.65;
+    Object.assign(box.style, { width: w + 'px', left: Math.max(12, Math.min(at.left - 12, innerWidth - w - 12)) + 'px', top: up ? 'auto' : at.bottom + 8 + 'px', bottom: up ? innerHeight - at.top + 8 + 'px' : 'auto' });
+  },
+  true,
+);
+// Shown only when the answer takes a while: a quick one must not blink.
+const loading = '<p class="quiet loading" role="status">Загрузка…</p>';
 const totals = () => {
   const ns = data.Nodes;
   const sum = (f) => ns.reduce((s, n) => s + f(n), 0);
@@ -669,22 +739,21 @@ function lede() {
   if (view === 'account') return accountLede();
   if (view === 'network') return networkLede();
   if (view === 'settings') return settingsLede();
-  if (view === 'new') return { chain: 'Сборка цепочки из этапов.', templates: 'Готовые описания с параметрами.', config: 'Описание задачи или цепочки в YAML и JSON.' }[location.hash.split('/')[1]] || (location.hash.includes('/') ? 'Main проверяет план по мере заполнения.' : 'Выбор типа задачи.');
+  if (view === 'new') return '';
   if (view === 'jobs') {
-    const base = `${count(data.Jobs.length, 'задача', 'задачи', 'задач')} в истории.`;
-    if (role !== 'tenant' || !data.Account) return base;
+    if (role !== 'tenant' || !data.Account) return '';
     const q = data.Account.Quota,
       u = data.Account.Usage;
-    return `${base} Пул: ${u.PoolCPU} из ${lim(q.CPU)} CPU, ${mib(u.PoolMiB)} из ${lim(q.MiB, mib)}; CPU-часов за 24 часа ${nf(u.ComputeHours)} из ${lim(q.CPUHours)}.`;
+    return `Пул: ${u.PoolCPU} из ${lim(q.CPU)} CPU, ${mib(u.PoolMiB)} из ${lim(q.MiB, mib)}; CPU-часов за 24 часа ${nf(u.ComputeHours)} из ${lim(q.CPUHours)}.`;
   }
-  return 'Действия администраторов, события кластера и отклонённые попытки входа.';
+  return '';
 }
 function render() {
   if (!seen) return;
   if (role === 'tenant') {
     const c = tally();
     $('navJobs').textContent = c.running + c.pending || '';
-    $('lede').innerHTML = lede();
+    put($('lede'), lede());
     if (view === 'jobs') renderJobs(c);
     if (view === 'new') renderNew();
     if (view === 'hosting') renderHosting();
@@ -702,7 +771,7 @@ function render() {
   const c = tally();
   $('navJobs').textContent = c.running + c.pending || '';
   $('navNodes').textContent = data.Nodes.length || '';
-  $('lede').innerHTML = lede();
+  put($('lede'), lede());
   if (view === 'home') renderHome(c);
   if (view === 'jobs') renderJobs(c);
   if (view === 'new') renderNew();
@@ -764,7 +833,7 @@ function chips(c, home) {
   return list
     .map((s) => {
       const n = s ? c[s] : data.Jobs.length;
-      if (home && !n && s !== 'running' && s !== 'pending') return '';
+      if (!n && s && filter !== s) return ''; // an empty filter leads nowhere
       return `<button data-status="${s}" data-focus="st-${s}" aria-pressed="${!home && filter === s}"><span>${s ? states[s] : 'Все'}</span><b>${n}</b></button>`;
     })
     .join('');
@@ -856,7 +925,7 @@ function kpis(c) {
     tile('mem', 'Память', mv, `${mu} из ${mib(t.mem)}`, t.mem ? `загрузка ${Math.round((100 * memUsed) / t.mem)}%` : 'нет данных', spark(pts('mem'), peak('mem'), 'mem')),
     tile('disk', 'Диск', dv, `${du} из ${gib(diskTotal)}`, diskNote, spark(pts('disk'), peak('disk'), 'disk')),
     ...(video ? [tile('gpu', 'Видеопамять', vv, `${vu} из ${mib(video)}`, count(cards.length, 'видеокарта', 'видеокарты', 'видеокарт'), spark(pts('gpu'), peak('gpu'), 'gpu'))] : []),
-    tile('run', 'Задачи', String(c.running), plural(c.running, 'выполняется', 'выполняются', 'выполняются'), `${c.pending ? `в очереди ${c.pending}, ` : ''}за час завершено ${done}${failed ? `, <span class="badText">с ошибкой ${failed}</span>` : ''}`, spark(pts('run'), 1, 'run')),
+    tile('run', 'Задачи', String(c.running), plural(c.running, 'выполняется', 'выполняются', 'выполняются'), `${c.pending ? `в очереди ${c.pending}, ` : ''}за час ${done}${failed ? `, <span class="badText">ошибок ${failed}</span>` : ''}`, spark(pts('run'), 1, 'run')),
   ].join('');
 }
 // The probe shows the value under the pointer and survives live re-renders.
@@ -926,10 +995,13 @@ function attentionItems() {
   }
   for (const n of rest(pausedGroups).filter((n) => n.Paused))
     add('warn', `${n.Name} приостановлено`, 'Новые задачи не назначаются.', `data-do="resume" data-name="${esc(n.Name)}"`, 'Возобновить');
-  for (const n of data.Nodes.filter((x) => outdated(x) && !autoUpdates(x)))
-    add('info', `Агент ${n.Name} устарел`, `Часть возможностей недоступна. Требуется повторный запуск установщика на устройстве.`, `data-node="${esc(n.Name)}"`, 'Подробнее');
-  for (const k of data.Keys.filter((k) => !data.Nodes.some((n) => n.Name === k)))
-    add('info', `${k} не в сети`, 'Устройство отключено или недоступно.', 'data-go="nodes"', 'Устройства');
+  // The same message about several devices is one line.
+  const some = (names, one, many, text, attrs) => {
+    if (names.length === 1) add('info', one(names[0]), text, attrs(names[0]), 'Подробнее');
+    else if (names.length) add('info', many(names.length), names.slice(0, 6).join(', ') + (names.length > 6 ? ` и ещё ${names.length - 6}` : ''), 'data-go="nodes"', 'Устройства');
+  };
+  some(data.Nodes.filter((x) => outdated(x) && !autoUpdates(x)).map((n) => n.Name), (n) => `Требуется обновление агента: ${n}`, (k) => `Требуется обновление агентов: ${k}`, 'Повторно запустите установщик на устройстве.', (n) => `data-node="${esc(n)}"`);
+  some(data.Keys.filter((k) => !data.Nodes.some((n) => n.Name === k)), (n) => `${n}: нет связи`, (k) => `Устройств без связи: ${k}`, '', () => 'data-go="nodes"');
   return items;
 }
 const alertRow = (i) =>
@@ -941,6 +1013,9 @@ document.addEventListener('click', (e) => {
     $('attnFull').addEventListener('click', (ev) => ev.target.closest('button') && closeLayer($('modal')), { capture: true });
   }
 });
+// groupPct is the share of the work of a group that is done, by the weights
+// of its parts when it has them.
+const groupPct = (j) => Math.floor(100 * Math.min(1, j.Share ?? (j.Completed + (j.Live?.Progress || 0)) / j.Plan.Parts) + 1e-9);
 function eta(j) {
   if (!j.Plan || j.Completed < 3 || j.Completed >= j.Plan.Parts) return '';
   const spent = now() / 1000 - j.Created;
@@ -948,7 +1023,7 @@ function eta(j) {
   return left < 60 ? 'меньше минуты' : 'около ' + span(Math.round(left / 60) * 60);
 }
 function feedRow(j, live) {
-  const pct = j.Plan ? Math.floor((100 * j.Completed) / j.Plan.Parts) : null;
+  const pct = j.Plan ? groupPct(j) : null;
   const kind = live ? `<span class="kind tint" style="--h:${hue(j.ID)}">` : '<span class="kind">';
   const right = live
     ? `<span class="t">${elapsed(j)}</span>${eta(j) ? `<small>осталось ${eta(j)}</small>` : ''}`
@@ -959,7 +1034,7 @@ function feedRow(j, live) {
       : `<small>${jobSize(j)}</small>`;
   return `<div class="item" data-open="${j.ID}" role="button" tabindex="0" data-focus="f-${j.ID}">
   ${kind}${icon(kindIcon(j), 16)}</span>
-  <div class="what"><b>${esc(jobName(j))}${j.Priority ? ` <span class="prio ${j.Priority > 0 ? 'up' : 'low'}" title="Приоритет">${j.Priority > 0 ? '+' : '−'}${Math.abs(j.Priority)}</span>` : ''}</b><small>${live ? '' : `<span class="state ${j.State}">${states[j.State]}</span> `}${where(j)}</small></div>
+  <div class="what"><b>${esc(stageName(j))}${j.Priority ? ` <span class="prio ${j.Priority > 0 ? 'up' : 'low'}" title="Приоритет">${j.Priority > 0 ? '+' : '−'}${Math.abs(j.Priority)}</span>` : ''}</b><small>${live ? '' : `<span class="state ${j.State}">${states[j.State]}</span> `}${where(j)}</small></div>
   <div class="how">${progress}</div>
   <div class="when">${right}</div>
 </div>`;
@@ -1011,7 +1086,7 @@ function where(j) {
 function stateCell(j) {
   let html = `<span class="state ${j.State}">${states[j.State]}</span>`;
   if (j.Plan) {
-    const pct = (100 * j.Completed) / j.Plan.Parts;
+    const pct = groupPct(j);
     html += `<span class="progress" aria-hidden="true"><i style="width:${pct}%"></i></span><span class="sub">${j.Completed} из ${j.Plan.Parts}${j.Running ? `, в работе ${j.Running}` : ''}</span>`;
   } else if (j.Attempts && (j.State === 'pending' || j.State === 'running'))
     html += `<span class="sub">Попытка ${j.Attempts + 1} из ${j.Retries + 1}</span>`;
@@ -1041,11 +1116,11 @@ function rows(list, full) {
       const running = j.State === 'running';
       const fresh = seen && !seen.has(j.ID) ? ' fresh' : '';
       return `<tr data-job="${j.ID}" class="${fresh}" tabindex="0" data-focus="job-${j.ID}">
-<td><div class="task"><span class="kind${running ? ' tint' : ''}" ${running ? `style="--h:${hue(j.ID)};color:#fff"` : ''}>${icon(kindIcon(j), 16)}</span><div><b>${esc(jobName(j))}</b><small>${j.Trial ? '<span class="ownerTag">проба</span> ' : ''}${j.Chain ? '<span class="ownerTag">цепочка</span> ' : ''}${j.Owner && j.Owner !== me().ID && may('tasks.view') ? `<span class="ownerTag">${esc(ownerName(j.Owner))}</span> ` : ''}${esc(j.Profile || kinds[j.Kind] || '')}${j.Plan ? ', ' + count(j.Plan.Parts, 'часть', 'части', 'частей') : ''}</small></div></div></td>
+<td><div class="task"><span class="kind${running ? ' tint' : ''}" ${running ? `style="--h:${hue(j.ID)};color:#fff"` : ''}>${icon(kindIcon(j), 16)}</span><div><b title="${esc(jobName(j))}">${esc(stageName(j))}</b><small>${j.Trial ? '<span class="ownerTag">проба</span> ' : ''}${j.Chain ? `<a class="ownerTag" href="#jobs/chains/${j.Chain}">${esc(chainOf(j) || 'цепочка')}</a> ` : ''}${j.Owner && j.Owner !== me().ID && may('tasks.view') ? `<span class="ownerTag">${esc(ownerName(j.Owner))}</span> ` : ''}${esc(j.Profile || kinds[j.Kind] || '')}${j.Plan ? ', ' + count(j.Plan.Parts, 'часть', 'части', 'частей') : ''}</small></div></div></td>
 <td>${stateCell(j)}</td>
 <td data-label="Устройство:">${where(j)}</td>
 <td data-label="Ресурсы:">${jobSize(j)}${j.DiskMiB ? ', диск ' + gib(j.DiskMiB) : ''}</td>
-${full ? `<td data-label="Приоритет:">${prio(j.Priority || 0)}</td><td data-label="Создана:" title="${stamp(j.Created)}">${ago(j.Created)}</td>` : ''}
+${full ? `<td class="prioCol" data-label="Приоритет:">${prio(j.Priority || 0)}</td><td data-label="Создана:" title="${stamp(j.Created)}">${ago(j.Created)}</td>` : ''}
 <td data-label="Время:">${elapsed(j)}</td></tr>`;
     })
     .join('');
@@ -1064,6 +1139,8 @@ function renderJobs(c) {
   const size = 25,
     pages = Math.max(1, Math.ceil(list.length / size));
   page = Math.min(page, pages - 1);
+  $('jobsMain').querySelector('.toolbar').hidden = !data.Jobs.length;
+  $('jobList').closest('table').classList.toggle('noPrio', !data.Jobs.some((j) => j.Priority));
   put($('jobList'), rows(list.slice(page * size, page * size + size), true));
   put(
     $('pager'),
@@ -1228,7 +1305,7 @@ const auditDetail = (s) => s.replace(/^(pi|wasm|local|program|grep|image)\b/, (k
 // auditTarget shows a name; an identifier only when there is nothing else.
 const auditTarget = (e) => {
   const id = e.Target || '';
-  const name = e.Name || ownerName0(id) || data.Jobs.find((j) => j.ID === id)?.Name || hs().Projects?.find((p) => p.ID === id)?.Name || data.Storage?.Files?.find((f) => f.ID === id)?.Name;
+  const name = e.Name || ownerName0(id) || data.Jobs.find((j) => j.ID === id)?.Name || hs().Projects?.find((p) => p.ID === id)?.Name || storedItem(id)?.Name;
   return name ? `<span title="${esc(id)}">${esc(name)}</span>` : /^[A-Z0-9]{26}$/.test(id) ? `<span class="muted" title="${esc(id)}">${id.slice(0, 8)}…</span>` : esc(id);
 };
 async function loadAudit() {
@@ -1314,14 +1391,18 @@ const gpuFits = (j, n) => {
 const gpuWants = (j) => (j.GPUVendors || []).filter((v) => v !== 'any').map((v) => gpuMakers[v] || v).join(' или ');
 const gpuText = (j) => `, видеокарта ${gpuWants(j) ? gpuWants(j) + ' ' : ''}${j.GPUMiB ? mib(j.GPUMiB) : 'целиком'}`;
 let detailBusy = false;
+// The group of parts unfolded in the card of a large task.
+let piece = null;
 async function openJob(id, keep = false) {
   const summary = data.Jobs.find((j) => j.ID === id);
   if (detailBusy && keep) return;
   detailBusy = true;
+  if (!keep || piece?.job !== id) piece = null;
+  const range = piece;
   try {
-    const j = await act('detail', { ID: id });
+    const j = await act('detail', { ID: id, Brief: true, ...(range && { From: range.from, To: range.to }) });
     const wait = j.State === 'pending' && summary?.State !== 'running' ? await act('why', { ID: id }).catch(() => null) : null;
-    if (keep && sheetState?.id !== id) return;
+    if (keep && (sheetState?.id !== id || piece !== range)) return;
     // Someone else's task with a role that only lets look.
     $('sheet').classList.toggle('foreign', role === 'tenant' && j.Owner !== me().ID && !may('tasks.manage'));
     const s = summary || j;
@@ -1331,9 +1412,11 @@ async function openJob(id, keep = false) {
     let html = `<div class="sheetHead"><span class="state ${state}">${states[state]}</span><span>${where(s)}</span><span>${elapsed(s)}</span></div>`;
     if (j.Plan) {
       const items = j.Items || [];
-      const pct = Math.floor((100 * j.Completed) / j.Plan.Parts);
+      const pct = groupPct({ ...j, Live: s.Live });
+      const cells = range ? items.filter((p) => p.Index >= range.from && p.Index <= range.to) : partBuckets(j) || items;
       const per = new Map();
-      for (const p of items) {
+      for (const [w, v] of Object.entries(j.ByWorker || {})) per.set(w, { done: v.Done, running: v.Running });
+      for (const p of j.Pieces ? [] : items) {
         if (!p.Worker) continue;
         const v = per.get(p.Worker) || { done: 0, running: 0 };
         if (p.State === 'done') v.done++;
@@ -1342,7 +1425,14 @@ async function openJob(id, keep = false) {
       }
       html += `<div class="bigProgress ${state}"><div class="line"><strong>${pct}%</strong><span class="muted">${j.Completed} из ${j.Plan.Parts} готово${j.Failed ? `, <b class="badText">не удалось ${j.Failed}</b>` : ''}${j.Running ? `, в работе ${j.Running}` : ''}${active && eta(s) ? `, осталось ${eta(s)}` : ''}</span></div>
 <span class="progress"><i style="width:${pct}%"></i></span>
-<div class="parts" role="group" aria-label="Состояние частей">${items.map((p) => `<i data-part="${p.Index}" class="${p.State}${p.Attempts ? ' retry' : ''}" title="Часть ${p.Index}: ${states[p.State]}${p.Worker ? ', ' + esc(p.Worker) : ''}${p.Attempts ? ', попыток ' + (p.Attempts + 1) : ''}${p.Error ? '\n' + esc(p.Error) : ''}"></i>`).join('')}</div>
+<div class="parts" id="jobParts" role="toolbar" focusgroup="toolbar wrap" aria-label="${range ? `Части ${range.from}–${range.to}` : 'Состояние частей'}">${cells
+        .map((p) => {
+          if (p.Count) return `<button type="button" data-piece="${p.From}-${p.To}" data-focus="piece-${p.From}" class="${p.State}" title="${bucketText(p)}" aria-label="${bucketText(p)}. Показать части"></button>`;
+          const name = `Часть ${p.Index}: ${states[p.State]}${p.Worker ? ', ' + p.Worker : ''}${p.Attempts ? ', попыток ' + (p.Attempts + 1) : ''}`;
+          return `<button type="button" data-part="${p.Index}" data-focus="part-${p.Index}" class="${p.State}${p.Attempts ? ' retry' : ''}" title="${esc(name + (p.Error ? '\n' + p.Error : ''))}" aria-label="${esc(name)}"></button>`;
+        })
+        .join('')}</div>
+${range ? `<button type="button" class="link" data-piece="">${icon('undo', 16)}Все части, показаны ${range.from}–${range.to}</button>` : ''}
 <div class="byWorker">${[...per].map(([w, v]) => `<div><b>${esc(w)}</b><span>готово ${v.done}${v.running ? `, в работе ${v.running}` : ''}</span></div>`).join('')}</div></div>`;
     }
     html += runLive(s, j);
@@ -1355,15 +1445,15 @@ async function openJob(id, keep = false) {
     if (j.Outputs?.length)
       html += `<h3>Файлы результата</h3><div class="tableWrap"><table class="files chunks"><tbody>${j.Outputs.slice(0, 200)
         .map((o) => `<tr data-fopen="${o.File}" tabindex="0"><td><b>${esc(o.Name)}</b>${o.Part ? `<small class="muted">часть ${o.Part}</small>` : ''}</td><td>${size(o.Size)}</td><td><div class="ops"><button class="ghost" data-fget="${o.File}" title="Скачать">${icon('download', 16)}</button></div></td></tr>`)
-        .join('')}</tbody></table></div>${j.Outputs.length > 200 ? `<p class="hint">Показаны первые 200 из ${j.Outputs.length}; все файлы доступны на вкладке «Хранилище».</p>` : ''}`;
+        .join('')}</tbody></table></div>${(j.OutputCount || j.Outputs.length) > 200 ? `<p class="hint">Показаны первые 200 из ${j.OutputCount || j.Outputs.length}; все файлы доступны на вкладке «Хранилище».</p>` : ''}`;
     const out = j.Output || (j.Pi ? String(j.Pi) : '');
     const streaming = active && ['local', 'wasm', 'program', 'image'].includes(j.Kind) && !j.Plan;
     const pre = $('output');
     const follow = !pre || pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 20;
-    if (streaming)
+    if (streaming && (out || state === 'running'))
       html += `<h3>Вывод программы</h3><pre id="output" class="log live">${esc(out.slice(-200000)) || 'Вывод отсутствует'}</pre>`;
-    else if (out || state === 'done')
-      html += `<h3>Результат</h3><pre id="output">${esc(out.slice(0, 200000)) || 'Пустой вывод'}</pre>${out.length > 200000 ? '<p class="hint">Показана начальная часть результата. Полный результат доступен для скачивания.</p>' : ''}
+    else if (!streaming && (out || state === 'done'))
+      html += `<h3>Результат</h3><pre id="output">${esc(out.replace(/\n\[output truncated\]$/, '').slice(0, 200000)) || 'Пустой вывод'}</pre>${j.Full ? `<p class="hint">Показано начало. Полный вывод, ${size(j.FullSize)}, сохранён <button class="link" data-fopen="${j.Full}">файлом в хранилище</button> и доступен для скачивания.</p>` : out.length > 200000 ? '<p class="hint">Показана начальная часть результата. Полный результат доступен для скачивания.</p>' : ''}
 <div class="row"><button data-download="${j.ID}">${icon('download', 16)}Скачать</button><button data-copy="output">${icon('copy', 16)}Скопировать</button></div>`;
     html += runDetails(j);
     if (j.Input) html += `<h3>Входные данные</h3><pre>${esc(j.Input.slice(0, 20000))}</pre>`;
@@ -1372,7 +1462,7 @@ async function openJob(id, keep = false) {
       j.Kind === 'program' ? ['Код', `<code>${esc(j.File)}</code>${j.Command ? `, команда <code>${esc(j.Command)}</code>` : ''}`] : null,
       j.Kind === 'image' ? ['Образ', `<code>${esc(j.Image)}</code>${j.Args?.length ? `, команда <code>${esc(j.Args.join(' '))}</code>` : ''}`] : null,
       j.Kind === 'grep' ? ['Поиск', `«${esc(j.Pattern)}», ${j.Count === 'matches' ? 'все вхождения' : 'строки с текстом'}`] : null,
-      j.Dataset ? ['Файл', esc(data.Storage?.Files?.find((x) => x.ID === j.Dataset)?.Name || j.Dataset)] : null,
+      j.Dataset ? ['Файл', esc(storedItem(j.Dataset)?.Name || j.Dataset)] : null,
       j.After?.length ? ['После', j.After.map((id) => `<button class="link" data-open="${id}">${esc(jobName(data.Jobs.find((x) => x.ID === id) || { ID: id }))}</button>`).join(', ') + (j.InputFrom ? ', получает её результат' : '')] : null,
       j.Labels?.length ? ['Метки устройств', esc(j.Labels.join(', '))] : null,
       j.Env && Object.keys(j.Env).length ? ['Переменные', `<code>${esc(Object.keys(j.Env).join(', '))}</code>`] : null,
@@ -1391,7 +1481,7 @@ async function openJob(id, keep = false) {
       j.Plan && j.Plan.Merge ? ['Объединение', merges[j.Plan.Merge]] : null,
       j.Attach?.length ? ['Приложенные файлы', j.Attach.map((a) => esc(a.Name)).slice(0, 10).join(', ') + (j.Attach.length > 10 ? ` и ещё ${j.Attach.length - 10}` : '')] : null,
       j.Packages?.length ? ['Библиотеки', esc(j.Packages.join(', '))] : null,
-      ['Ограничение времени', span(j.Timeout || 300) + (j.Plan ? ' на запуск' : '')],
+      ['Предел времени', span(j.Timeout || 300) + (j.Plan ? ' на запуск' : '')],
       ['Повторы', j.Retries ? `до ${j.Retries}${j.Attempts ? `, использовано ${j.Attempts}` : ''}` : 'нет'],
       [
         'Приоритет',
@@ -1416,8 +1506,9 @@ async function openJob(id, keep = false) {
             .join('')
         : `<button data-jobx="schedule" data-id="${j.ID}">${icon('clock', 16)}Повторять по расписанию</button>`
     }`;
-    html += `<div class="actions">${active ? `<button class="danger" data-do="cancel" data-job="${j.ID}">${icon('stop', 16)}Отменить</button>` : `<button class="danger" data-do="delete" data-job="${j.ID}">${icon('trash', 16)}Удалить</button>`}${!active && j.Plan && j.Kind !== 'pi' && (j.Failed || (j.Items || []).some((p) => p.State === 'cancelled')) ? `<button data-do="repeat-failed" data-job="${j.ID}">${icon('repeat', 16)}Повторить завершённые с ошибкой</button>` : ''}${jobActions(j, active)}</div>`;
+    html += `<div class="actions">${active ? `<button class="danger" data-do="cancel" data-job="${j.ID}">${icon('stop', 16)}Отменить</button>` : `<button class="danger icon" data-do="delete" data-job="${j.ID}" aria-label="Удалить задачу" title="Удалить задачу">${icon('trash', 16)}</button>`}${!active && j.Plan && j.Kind !== 'pi' && (j.Failed || (j.Items || []).some((p) => p.State === 'cancelled')) ? `<button data-do="repeat-failed" data-job="${j.ID}">${icon('repeat', 16)}Повторить завершённые с ошибкой</button>` : ''}${jobActions(j, active)}</div>`;
     sheet(jobName(j), html, { type: 'job', id, stamp: jobStamp(s), priority: j.Priority || 0, live: streaming && state === 'running' });
+    roving($('jobParts'));
     if ($('jobCharts')) loadCharts(j.ID, active);
     if (keep) $('sheet').scrollTop = scroll;
     if (streaming && follow && $('output')) $('output').scrollTop = $('output').scrollHeight;
@@ -1437,25 +1528,28 @@ function waitHTML(j, p) {
   const devs = (p.Devices || []).filter((d) => !d.Now);
   return `<p class="fit wait">${esc(p.Text)}</p>${devs.length ? `<details class="more"><summary>Почему не подходят устройства</summary><ul class="planDevs">${devs.map((d) => `<li class="${d.Max ? '' : 'off'}"><i class="dot ${d.Max ? 'busy' : 'paused'}"></i><span>${esc(d.Name)}</span><small>${esc(d.Reason || '')}</small></li>`).join('')}</ul></details>` : ''}`;
 }
-const failTitle = (j) => 'Ошибка' + (j.Fail && failNames[j.Fail] ? ': ' + failNames[j.Fail].replace(/^ошибка /, '') : '');
+const failTitle = (j) => {
+  const what = failNames[j.Fail] || '';
+  return what.startsWith('ошибка ') ? 'О' + what.slice(1) : 'Ошибка' + (what && ': ' + what);
+};
 const failAdvice = { environment: 'Проверьте библиотеки, подготовку проекта и требуемые программы.', resources: 'Увеличьте память или диск задачи.', timeout: 'Увеличьте ограничение времени.', network: 'Проверьте связь устройства с Main и повторите.', agent: 'Устройство отключилось; повтор будет выполнен на другом.' };
-const useText = (u) => (u ? [u.CPUSeconds ? `CPU ${nf(u.CPUSeconds)} с` : '', u.PeakMiB ? `память до ${mib(Math.round(u.PeakMiB))}` : '', u.GPUPeakMiB ? `видеопамять до ${mib(u.GPUPeakMiB)}` : '', u.DiskMiB >= 1 ? `диск ${mib(Math.round(u.DiskMiB))}` : '', u.PrepareMS > 1000 ? `подготовка ${ms(u.PrepareMS)}` : ''].filter(Boolean).join(', ') : '') || 'нет данных';
+const useText = (u) => (u ? [u.CPUSeconds ? `CPU ${nf(u.CPUSeconds)} с` : '', u.PeakMiB ? `память до ${mib(Math.round(u.PeakMiB))}` : '', u.GPUPeakMiB ? `видеопамять до ${mib(u.GPUPeakMiB)}` : '', u.DiskMiB >= 1 ? `диск ${mib(Math.round(u.DiskMiB))}` : '', u.NetInMiB + (u.NetOutMiB || 0) >= 1 || u.NetOutMiB >= 1 ? `сеть ${mib(Math.round((u.NetInMiB || 0) + (u.NetOutMiB || 0)))}` : '', u.PrepareMS > 1000 ? `подготовка ${ms(u.PrepareMS)}` : ''].filter(Boolean).join(', ') : '') || 'нет данных';
 const triesHTML = (list) => `<ul class="tries">${list.map((t, i) => `<li class="${t.Kind ? 'bad' : ''}"><b>${i + 1}</b><span>${esc(t.Worker || '—')}, ${stamp(t.Started)}${t.MS ? ', ' + ms(t.MS) : ''}${t.From ? `, с контрольной точки ${esc(t.From)}` : ''}${t.Kind ? `<small class="badText">${esc(failNames[t.Kind] || t.Kind)}: ${esc(t.Error || '')}</small>` : `<small>успешно; ${useText(t.Use)}</small>`}${t.Why ? `<small class="muted">Выбор устройства: ${esc(t.Why)}</small>` : ''}</span></li>`).join('')}</ul>`;
 function runDetails(j) {
   let html = '';
   if (j.Error && failAdvice[j.Fail]) html += `<p class="hint">${failAdvice[j.Fail]}</p>`;
   if (j.Metrics && Object.keys(j.Metrics).length) html += `<h3>Метрики</h3><div class="metricRow">${Object.entries(j.Metrics).map(([k, v]) => `<span><small>${esc(k)}</small><b>${esc(short(v))}</b></span>`).join('')}</div>`;
-  if (['program', 'image', 'local'].includes(j.Kind)) html += `<div id="jobCharts" data-id="${j.ID}">${chartCache.id === j.ID ? chartCache.html : ''}</div>`;
+  if (['program', 'image', 'local'].includes(j.Kind)) html += `<div id="jobCharts" data-id="${j.ID}" data-own>${chartCache.id === j.ID ? chartCache.html : ''}</div>`;
   if (j.Tries?.length) html += `<h3>Попытки</h3>${triesHTML(j.Tries)}`;
   if (j.Checkpoint) html += `<p class="hint">Последняя контрольная точка: ${esc(j.Checkpoint.Name)}, ${stamp(j.Checkpoint.At)}.</p>`;
   const wait = j.Tries?.[0]?.Started ? j.Tries[0].Started - j.Created : null;
-  if (j.Finished && !j.Plan) html += `<p class="hint">Ожидание ${wait != null ? span(wait) : 'неизвестно'}, выполнение ${ms(j.DurationMS)}. Расход: ${useText(j.Use)}.${j.Place ? ` Среда: ${esc(Object.entries(j.Place).map(([k, v]) => k + ' ' + v).join(', '))}.` : ''}</p>`;
+  if (j.Finished && !j.Plan) html += `<p class="hint">Ожидание ${wait != null ? span(wait) : 'неизвестно'}, выполнение ${ms(j.DurationMS)}. Расход: ${useText(j.Use)}.${j.Place ? ` Среда: ${esc(Object.entries(j.Place).map(([k, v]) => ({ agent: 'агент', os: 'система', image: 'образ' }[k] || k) + ' ' + v).join(', '))}.` : ''}</p>`;
   const items = (j.Items || []).filter((p) => p.Vars || p.State === 'failed' || p.State === 'running' || p.Tries?.length > 1);
   if (items.length)
     html += `<h3>Запуски</h3><ul class="plainList partsT">${items
       .slice(0, 300)
       .map((p) => `<li data-partrow="${p.Index}"><span class="muted">${p.Index}</span><span>${p.Vars ? esc(Object.entries(p.Vars).map(([k, v]) => `${k} = ${v}`).join(', ')) : ''}${p.Error ? `<small class="badText">${esc(failNames[p.Fail] ? failNames[p.Fail] + ': ' : '')}${esc(p.Error)}</small>` : ''}${p.Metrics ? `<small>${esc(Object.entries(p.Metrics).map(([k, v]) => `${k} ${short(v)}`).join(', '))}</small>` : ''}</span><span><span class="state ${p.State}">${states[p.State]}</span>${p.Progress != null ? ` ${Math.floor(100 * p.Progress)}%` : ''}<small>${esc(p.Worker || '')}</small></span><button class="ghost" data-jobx="part" data-id="${j.ID}" data-part="${p.Index}">Подробнее</button></li>`)
-      .join('')}</ul>`;
+      .join('')}</ul>${items.length > 300 ? `<p class="hint">и ещё ${items.length - 300}; полный список — в «Сравнить запуски»</p>` : ''}`;
   return html;
 }
 let chartCache = { id: '', html: '', at: 0 };
@@ -1473,9 +1567,19 @@ function jobActions(j, active) {
   const sys = ['build', 'fetch'].includes(j.Kind),
     code = ['program', 'image', 'local', 'wasm'].includes(j.Kind);
   const old = j.Git || j.Template || j.Dataset?.includes('folder:');
-  return `${code ? `<button data-jobx="logs" data-id="${j.ID}">${icon('logs', 16)}Журнал</button>` : ''}${active && j.Plan && !j.Plan.Mesh ? `<button data-jobx="${j.Held ? 'release' : 'hold'}" data-id="${j.ID}">${icon(j.Held ? 'play' : 'pause', 16)}${j.Held ? 'Продолжить выдачу' : 'Приостановить выдачу частей'}</button>` : ''}${!active && j.Checkpoint && j.State !== 'done' ? `<button data-jobx="continue" data-id="${j.ID}">${icon('play', 16)}Продолжить с контрольной точки</button>` : ''}${j.Plan || j.Series ? `<button data-jobx="compare" data-id="${j.ID}">${icon('chart', 16)}Сравнить запуски</button>` : ''}${sys ? '' : `<button data-jobx="export" data-id="${j.ID}">${icon('download', 16)}YAML</button><button data-ntedit="${j.ID}">${icon('settings', 16)}Изменить и запустить</button>`}${j.Trial ? `<button class="primary" data-ntedit="${j.ID}">${icon('play', 16)}Запустить полностью</button>` : `${old && !sys ? `<button data-jobx="latest" data-id="${j.ID}">${icon('repeat', 16)}Использовать последнюю версию</button>` : ''}${j.Series ? `<button data-jobx="series" data-id="${j.ID}">${icon('repeat', 16)}Повторить всю серию</button>` : ''}<button class="primary" data-jobx="repeat" data-id="${j.ID}">${icon('repeat', 16)}Повторить</button>`}`;
+  return `${code ? `<button data-jobx="logs" data-id="${j.ID}">${icon('logs', 16)}Журнал</button>` : ''}${active && j.Plan && !j.Plan.Mesh ? `<button data-jobx="${j.Held ? 'release' : 'hold'}" data-id="${j.ID}">${icon(j.Held ? 'play' : 'pause', 16)}${j.Held ? 'Продолжить выдачу' : 'Приостановить выдачу частей'}</button>` : ''}${!active && j.Checkpoint && j.State !== 'done' ? `<button data-jobx="continue" data-id="${j.ID}">${icon('play', 16)}Продолжить с контрольной точки</button>` : ''}${j.Plan || j.Series ? `<button data-jobx="compare" data-id="${j.ID}">${icon('chart', 16)}Сравнить запуски</button>` : ''}${sys ? '' : `<button data-jobx="export" data-id="${j.ID}">${icon('download', 16)}YAML</button><button data-ntedit="${j.ID}">${icon('settings', 16)}Изменить</button>`}${j.Trial ? `<button class="primary" data-ntedit="${j.ID}">${icon('play', 16)}Запустить полностью</button>` : `${old && !sys ? `<button data-jobx="latest" data-id="${j.ID}" title="Повторить с последними версиями кода, шаблона и файлов">${icon('repeat', 16)}С новыми версиями</button>` : ''}${j.Series ? `<button data-jobx="series" data-id="${j.ID}">${icon('repeat', 16)}Повторить всю серию</button>` : ''}<button class="primary" data-jobx="repeat" data-id="${j.ID}">${icon('repeat', 16)}Повторить</button>`}`;
 }
 document.addEventListener('click', async (e) => {
+  const group = e.target.closest('[data-piece]');
+  if (group && sheetState?.type === 'job') {
+    const [from, to] = group.dataset.piece.split('-').map(Number);
+    piece = to ? { job: sheetState.id, from, to } : null;
+    const now = piece;
+    while (detailBusy) await new Promise((r) => setTimeout(r, 50)); // an update is being drawn
+    if (piece !== now || sheetState?.type !== 'job') return;
+    await openJob(sheetState.id, true).catch(fail);
+    return $('jobParts')?.querySelector('button')?.focus();
+  }
   const dot = e.target.closest('.parts [data-part]');
   if (dot && sheetState?.type === 'job') return openPart(sheetState.id, +dot.dataset.part);
   const b = e.target.closest('[data-jobx]');
@@ -1528,7 +1632,7 @@ document.addEventListener('click', async (e) => {
   }
 });
 async function openPart(id, n) {
-  const j = await act('detail', { ID: id }),
+  const j = await act('detail', { ID: id, Brief: true, From: n, To: n }),
     p = (j.Items || []).find((x) => x.Index === n);
   if (!p) return;
   modal(
@@ -1570,16 +1674,40 @@ const triSwitch = (id, cur, can, usual = 'Как при запуске') =>
     .join('')}</span>`;
 
 /* New task */
-async function base64(file) {
-  const bytes = new Uint8Array(await file.arrayBuffer());
-  let bin = '';
-  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-  return btoa(bin);
+// sendProgram puts a program or an archive of any size on Main in parts; the
+// answer names the module descriptions and projects refer to.
+const programLimit = () => data.ProgramMiB || 1024;
+const programTooLarge = (file) => (file.size > programLimit() * 1048576 ? `Размер файла — ${size(file.size)}, предел — ${mib(programLimit())}. ${may('settings') ? 'Предел изменяется в «Настройки → Пределы»' : 'Предел изменяет администратор'}` : '');
+async function sendProgram(file, tell = () => {}) {
+  const large = programTooLarge(file);
+  if (large) throw Error(large);
+  const part = 16 << 20;
+  let at = 0,
+    upload = '',
+    fails = 0;
+  for (;;) {
+    const piece = file.slice(at, at + part),
+      last = at + piece.size >= file.size;
+    try {
+      const v = new URLSearchParams({ offset: at, file: file.name, ...(upload && { upload }), ...(last && { done: 1 }) });
+      const res = await fetch('/work/program?' + v, { method: 'POST', headers: { Authorization: 'Bearer ' + key }, body: piece, signal: AbortSignal.timeout(900000) });
+      if (!res.ok) throw Object.assign(Error((await res.text()).trim().slice(0, 300) || 'Ошибка загрузки'), { final: res.status < 500 });
+      const kept = await res.json();
+      if (last) return kept;
+      upload = kept.Upload;
+      at = kept.Committed;
+      fails = 0;
+      tell(at / file.size);
+    } catch (e) {
+      if (e.final || ++fails > 5) throw e.final ? e : Error('Соединение прервано, программа не загружена');
+      await new Promise((r) => setTimeout(r, 1000 * fails));
+    }
+  }
 }
 /* Pairing a device: issue a key and hand out ready-to-run commands */
 // pairSteps marks the step of the pairing dialog.
 const pairSteps = (n) =>
-  `<ol class="steps">${['Ресурсы', 'Запуск'].map((t, i) => `<li class="${i + 1 < n ? 'done' : i + 1 === n ? 'now' : ''}"><span>${i + 1 < n ? icon('check', 14) : i + 1}</span>${t}</li>`).join('')}</ol>`;
+  `<ol class="steps">${['Ресурсы', 'Запуск'].map((t, i) => `<li class="${i + 1 < n ? 'done' : i + 1 === n ? 'now' : ''}"><span>${i + 1 < n ? icon('check', 14) : i + 1}</span><b>${t}</b></li>`).join('')}</ol>`;
 
 const pairPlatforms = {
   windows: ['Windows', 'windows', '10, 11, Server'],
@@ -1695,7 +1823,7 @@ function connectLink(o, key, base) {
 // removeCommand undoes what the connecting command did.
 const removeCommand = (os, name) =>
   os === 'windows' ? `powershell -ExecutionPolicy Bypass -Command "& (Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) OrbitaAgent\\uninstall.ps1)"` : os === 'docker' ? `docker rm -f ${containerName(name)}` : 'sh ~/.orbita-agent/uninstall.sh';
-const removeNote = (os) => (os === 'docker' ? 'Данные остаются в томе Docker.' : os === 'windows' ? 'Для cmd и PowerShell. Останавливает агент, убирает автозапуск, программу и ключ.' : 'Останавливает агент, убирает автозапуск, программу и ключ.');
+const removeNote = (os) => (os === 'docker' ? 'Данные остаются в томе Docker.' : os === 'windows' ? 'Для cmd и PowerShell. Останавливает агент, удаляет автозапуск, программу и ключ.' : 'Останавливает агент, удаляет автозапуск, программу и ключ.');
 // containerName: Docker takes Latin letters only, other names get a number.
 function containerName(name) {
   const low = name.toLowerCase(),
@@ -1762,7 +1890,7 @@ ${others('sh', block('unixOnce', 'Однократный запуск, без а
         ? `<ol class="todo"><li><b>Откройте страницу подключения</b>. На ней доступны загрузка приложения и передача ключа.<div class="row"><a class="button primary" href="${esc(link)}" target="_blank" rel="noopener">Открыть</a></div></li></ol>
 <p class="hint">Android 8 и новее, 64-битный процессор ARM.</p>`
         : `<div class="tfaPair"><div class="qr" id="appQR" role="img" aria-label="QR-код страницы подключения"></div>
-<ol class="tfaSteps"><li><b>Отсканируйте код камерой телефона</b><span>Откроется страница Main. Код содержит ключ: не показывайте его посторонним.</span></li>
+<ol class="tfaSteps"><li><b>Отсканируйте код камерой телефона</b><span>Откроется страница Main. Код содержит ключ: не передавайте его третьим лицам.</span></li>
 <li><b>Скачайте и установите приложение</b><span>Android попросит разрешить установку из браузера, а Play Защита может предупредить о неизвестном приложении.</span></li>
 <li><b>Нажмите «Подключить» на той же странице</b><span>и разрешите приложению работать в фоне.</span></li></ol></div>
 <p class="hint">Android 8 и новее, 64-битный процессор ARM. Агент работает в фоне, запускается вместе с телефоном и обновляется автоматически.</p>
@@ -1789,7 +1917,7 @@ ${removal('docker')}`;
     browser: () => `<ol class="todo"><li><b>Скачайте расширение</b> и распакуйте архив в постоянную папку<div class="row"><button type="button" class="primary" data-file="ext">${icon('download', 16)}Скачать расширение</button></div></li>
 <li><b>Откройте страницу расширений</b><div class="cmdbox"><pre id="extPage" class="cmd">chrome://extensions</pre><button type="button" class="ghost icon" data-copy="extPage" aria-label="Скопировать" title="Скопировать">${icon('copy', 16)}</button></div></li>
 <li><b>Включите «Режим разработчика»</b>, нажмите «Загрузить распакованное расширение» и выберите папку.</li></ol>
-<p class="hint">Подходят Chrome, Edge, Яндекс Браузер, Opera и Brave на компьютере. Агент работает при открытом браузере и выполняет модули WebAssembly, поиск текста и расчёт π; остальные задачи получают другие устройства. Включить и выключить агент можно по щелчку на значке расширения, лимиты меняются здесь, в настройках устройства.</p>`,
+<p class="hint">Поддерживаются Chrome, Edge, Яндекс Браузер, Opera и Brave. Агент работает при открытом браузере и выполняет модули WebAssembly, поиск текста и расчёт π.</p>`,
   }[o.os]();
   const other = c.local && o.os === 'android';
   modal(
@@ -1882,9 +2010,9 @@ ${c.local ? `<p class="fit wait">Панель открыта по локальн
 function help() {
   modal(
     'Справка',
-    `<h3 style="margin-top:0">Клавиши</h3><dl class="facts"><dt><kbd>N</kbd></dt><dd>Новая задача</dd><dt><kbd>/</kbd></dt><dd>Поиск по задачам</dd><dt><kbd>1</kbd>–<kbd>9</kbd></dt><dd>Разделы</dd><dt><kbd>Esc</kbd></dt><dd>Закрыть панель</dd></dl>
-<h3>Обновление данных</h3><p>Main передаёт состояние кластера при каждом изменении и не реже одного раза в две секунды. Агент считается отключённым после 30 секунд без связи; его задачи возвращаются в очередь.</p>
-<h3>Дорожки устройств</h3><p>Каждая ячейка соответствует одному CPU устройства; цветом обозначены занимающие его задачи. Тонкая линия под ячейками отражает фактическую нагрузку, отдельная полоса — использование памяти.</p>
+    `<h3 style="margin-top:0">Клавиши</h3><dl class="facts keyList"><dt><kbd>N</kbd></dt><dd>Новая задача</dd><dt><kbd>/</kbd></dt><dd>Поиск по задачам</dd><dt><kbd>1</kbd>–<kbd>9</kbd></dt><dd>Разделы</dd><dt><kbd>Esc</kbd></dt><dd>Закрыть окно</dd></dl>
+<h3>Обновление данных</h3><p>Состояние обновляется при каждом изменении. Через 30 секунд без связи устройство считается отключённым, его задачи возвращаются в очередь.</p>
+<h3>Дорожки устройств</h3><p>Ячейка соответствует одному CPU, цвет — занимающей его задаче. Линии под ячейками показывают фактическую нагрузку и использование памяти.</p>
 <h3>Мониторинг</h3><p>Метрики Prometheus доступны по адресу <code>/metrics</code> с заголовком <code>Authorization: Bearer</code> и ключом администратора; при включённом входе с кодом — с токеном доступа.</p>
 <p class="hint">Main ${esc(data.Version || '')}, ${esc(location.host)}</p>`,
   );

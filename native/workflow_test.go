@@ -259,7 +259,7 @@ func TestSpeculativeCopy(t *testing.T) {
 	if r.State != "done" || o.State != "done" || o.Output != "fast" || c.State != "cancelled" {
 		t.Fatal("the copy's result counts", r.State, o.State, o.Output, c.State)
 	}
-	if v := q.groupView(r, byGroup(q.Jobs)[r.ID], true); len(v.Items) != 4 || v.Completed != 4 {
+	if v := q.groupView(r, q.partsOf(r.ID), true); len(v.Items) != 4 || v.Completed != 4 {
 		t.Fatal("a copy is not a part", len(v.Items), v.Completed)
 	}
 }

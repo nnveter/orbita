@@ -8,7 +8,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"maps"
 	"net/http"
 	"slices"
 	"time"
@@ -17,9 +16,8 @@ import (
 // panelView is the last state sent to panels of one viewer, in pieces that
 // are compared and sent separately. It is never changed after it is built.
 type panelView struct {
-	// sections by name, without the tasks and the list of files.
+	// sections by name, without the tasks.
 	sections map[string]json.RawMessage
-	files    json.RawMessage // Storage.Files, nil without storage
 	jobs     map[string]json.RawMessage
 	order    []string // IDs of jobs
 	changed  chan struct{}
@@ -40,15 +38,6 @@ func newPanelView(state map[string]any) (*panelView, error) {
 				v.order = append(v.order, x[i].ID)
 			}
 			continue
-		case map[string]any:
-			if name == "Storage" {
-				if v.files, err = json.Marshal(x["Files"]); err != nil {
-					return nil, err
-				}
-				x = maps.Clone(x)
-				delete(x, "Files")
-				part = x
-			}
 		}
 		if v.sections[name], err = json.Marshal(part); err != nil {
 			return nil, err
@@ -72,14 +61,6 @@ func (v *panelView) whole() ([]byte, error) {
 		out[name] = part
 	}
 	out["Jobs"] = v.jobList(v.order)
-	if v.files != nil {
-		storage := map[string]json.RawMessage{}
-		if err := json.Unmarshal(v.sections["Storage"], &storage); err != nil {
-			return nil, err
-		}
-		storage["Files"] = v.files
-		out["Storage"] = storage
-	}
 	return json.Marshal(out)
 }
 
@@ -87,8 +68,6 @@ func (v *panelView) whole() ([]byte, error) {
 type panelDelta struct {
 	Set  map[string]json.RawMessage `json:",omitempty"`
 	Gone []string                   `json:",omitempty"`
-	// Files replace Storage.Files, which Set leaves out.
-	Files json.RawMessage `json:",omitempty"`
 	// Jobs replace those with the same IDs, new ones go to the end. AllJobs
 	// replace the list.
 	Jobs     []json.RawMessage  `json:",omitempty"`
@@ -111,9 +90,6 @@ func (v *panelView) since(old *panelView) panelDelta {
 		if _, ok := v.sections[name]; !ok {
 			d.Gone = append(d.Gone, name)
 		}
-	}
-	if !bytes.Equal(v.files, old.files) {
-		d.Files = v.files
 	}
 	var kept, added, changed []string
 	for _, id := range old.order {

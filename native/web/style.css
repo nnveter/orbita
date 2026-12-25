@@ -1217,7 +1217,7 @@ form > .actions {
   grid-template-columns: repeat(auto-fill, minmax(14px, 1fr));
   gap: 3px;
   margin-top: 12px;
-  & i {
+  & :is(i, button) {
     aspect-ratio: 1;
     border-radius: 3px;
     background: var(--well);
@@ -1989,7 +1989,7 @@ details.more {
   gap: 2px;
   max-height: 168px;
   overflow-y: auto;
-  & i {
+  & :is(i, button) {
     border-radius: 2px;
   }
 }
@@ -2025,7 +2025,7 @@ details.more {
 }
 
 /* A file input looks like the other fields: a box with a button inside. */
-input[type='file'] {
+input[type='file']:not(.sr) {
   display: block;
   width: 100%;
   min-height: 36px;
@@ -3131,77 +3131,6 @@ table.files .fname b {
     color: var(--ink);
   }
 }
-.uploadbox {
-  position: fixed;
-  right: 20px;
-  bottom: 20px;
-  z-index: 40;
-  display: grid;
-  gap: 8px;
-  width: min(400px, calc(100vw - 40px));
-  padding: 12px 14px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
-  background: var(--surface);
-  box-shadow: 0 12px 40px rgb(0 0 0 / 0.16);
-  & header {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    & .muted {
-      margin-left: auto;
-      font-size: 13px;
-    }
-  }
-  & .progress {
-    width: 100%;
-    margin: 0;
-  }
-  & .ulist {
-    display: grid;
-    max-height: 220px;
-    overflow: auto;
-  }
-  & .uitem {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) auto;
-    align-items: center;
-    column-gap: 8px;
-    padding: 5px 0;
-    border-top: 1px solid var(--line);
-    font-size: 13px;
-    & span {
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-    }
-    & small {
-      grid-column: 1;
-      color: var(--muted);
-    }
-    & button {
-      grid-row: 1 / span 2;
-      grid-column: 2;
-    }
-    &.done small {
-      color: var(--ok);
-    }
-  }
-  & footer {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    font-size: 13px;
-    color: var(--muted);
-    & input[type='number'] {
-      width: 110px;
-      min-height: 30px;
-      margin-left: 6px;
-    }
-  }
-}
 .fpview {
   margin-bottom: 16px;
   & .fpreview {
@@ -3319,6 +3248,7 @@ table.csvtable {
 }
 .cols > label {
   grid-template-columns: minmax(0, 1fr);
+  align-content: end; /* a caption of two lines keeps the fields level */
   min-width: 0;
   & > select {
     max-width: 100%;
@@ -6290,7 +6220,7 @@ html {
   margin-bottom: 20px;
   border-bottom: 1px solid var(--line);
   & .tabLink {
-    padding: 10px 14px;
+    padding: 10px 0;
     border-bottom: 2px solid transparent;
     border-radius: 0;
     &:hover {
@@ -6580,7 +6510,7 @@ html {
 }
 /* Direct exchange is a rail along the devices; a device without a way in
    hangs on it by a dashed line. */
-.mapBox.devs {
+.mapBox.devs:has(.open, .shut) {
   padding-right: 34px;
 }
 .mapNode.dev {
@@ -7180,6 +7110,7 @@ a:is(.tplCard, .autoCard):hover {
   border-color: var(--accent);
 }
 .tplCard {
+  grid-template-rows: auto auto 1fr auto; /* tags of a row share a line */
   & .ic {
     display: grid;
     place-items: center;
@@ -7694,8 +7625,45 @@ tr[data-chainrow] {
     overflow-wrap: anywhere;
   }
 }
-.parts i[data-part] {
-  cursor: pointer;
+.parts button {
+  min-width: 0;
+  min-height: 0;
+  height: auto;
+  padding: 0;
+  border: 0;
+  transition: none;
+  &:hover {
+    filter: brightness(1.15);
+  }
+  &:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 1px;
+  }
+}
+.parts + .link {
+  margin-top: 8px;
+}
+/* On a phone the names go under the numbers: all the steps are in sight. */
+@media (width < 560px) {
+  .steps li {
+    flex: 1 1 auto;
+    flex-direction: column;
+    gap: 4px;
+    font-size: 12px;
+  }
+}
+.steps b {
+  font-weight: inherit;
+}
+.error details {
+  margin-top: 6px;
+  color: var(--muted);
+  font-size: 13px;
+  & code {
+    display: block;
+    margin-top: 4px;
+    overflow-wrap: anywhere;
+  }
 }
 .partsT {
   max-height: 340px;
@@ -8053,4 +8021,1075 @@ form.grid label.button {
 }
 #ceParams > h2 {
   margin-top: 20px;
+}
+
+/* Parts of a stage on a line */
+.partsBar {
+  appearance: none;
+  display: block;
+  width: 100%;
+  height: 6px;
+  margin: 8px 0 14px;
+  border: 0 solid;
+  border-radius: 3px;
+  overflow: clip;
+  background: var(--well);
+  &::-webkit-progress-bar {
+    background: transparent;
+  }
+  &::-webkit-progress-value {
+    background: var(--accent);
+    border-radius: 3px;
+  }
+  &::-moz-progress-bar {
+    background: var(--accent);
+    border-radius: 3px;
+  }
+}
+.partFacts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 28px;
+  margin: 0 0 14px;
+  & dt {
+    color: var(--muted);
+    font-size: 12px;
+  }
+  & dd {
+    margin: 0;
+    font-weight: 600;
+  }
+}
+.timeline {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px;
+  max-height: 180px;
+  padding: 3px;
+  overflow-y: auto;
+  & button {
+    flex: 1 1 24px;
+    min-width: 24px;
+    height: 34px;
+    min-height: 24px;
+    padding: 0;
+    border: 1px solid var(--line);
+    border-radius: 4px;
+    background: var(--well);
+    &.running {
+      border-color: var(--accent);
+      background: linear-gradient(90deg, var(--accent) var(--p), var(--accent-soft) var(--p));
+    }
+    &.retry {
+      border: 2px solid var(--warn);
+      background: linear-gradient(90deg, var(--warn) var(--p), var(--well) var(--p));
+    }
+    &.done {
+      border-color: var(--ok);
+      background: var(--ok);
+    }
+    &.failed {
+      border-color: var(--bad);
+      background: var(--bad);
+    }
+    &.cancelled {
+      border-style: dashed;
+      border-color: var(--faint);
+      background: transparent;
+    }
+    &[aria-pressed='true'] {
+      box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px var(--ink);
+    }
+    &:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+    }
+  }
+  @media (pointer: coarse) {
+    & button {
+      min-width: 32px;
+      height: 40px;
+    }
+  }
+  @media (forced-colors: active) {
+    & button {
+      forced-color-adjust: none;
+    }
+  }
+}
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  margin-top: 8px;
+  color: var(--muted);
+  font-size: 12px;
+  & span {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+  & i {
+    width: 12px;
+    height: 12px;
+    border: 1px solid var(--faint);
+    border-radius: 3px;
+    background: var(--well);
+    &.running {
+      border-color: var(--accent);
+      background: var(--accent-soft);
+    }
+    &.done {
+      border-color: var(--ok);
+      background: var(--ok);
+    }
+    &.failed {
+      border-color: var(--bad);
+      background: var(--bad);
+    }
+    &.retry {
+      border: 2px solid var(--warn);
+    }
+  }
+}
+.partCard {
+  margin-top: 16px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+}
+
+/* A quick answer must not blink: the word appears only after a while. */
+.loading {
+  animation: appear 0.2s 0.35s both;
+}
+@keyframes appear {
+  from {
+    opacity: 0;
+  }
+}
+#runParts:empty {
+  display: none;
+}
+
+/* One look for every list of choices: the arrow keeps its distance. */
+select:not([multiple]) {
+  appearance: none;
+  padding-right: 32px;
+  background-image: linear-gradient(45deg, transparent 50%, var(--muted) 50%), linear-gradient(135deg, var(--muted) 50%, transparent 50%);
+  background-position: calc(100% - 16px) calc(50% + 1px), calc(100% - 11px) calc(50% + 1px);
+  background-size: 5px 5px;
+  background-repeat: no-repeat;
+  text-overflow: ellipsis;
+}
+@media (forced-colors: active) {
+  select:not([multiple]) {
+    appearance: auto;
+  }
+}
+/* The words of tabs stand on the line of the content below them. */
+.entry,
+.userTabs,
+#hostTabs:not(:empty),
+.jobTabs {
+  gap: 24px;
+}
+.entry > a,
+.userTabs .tabLink,
+#hostTabs .tabLink {
+  padding-inline: 0;
+}
+.lede:empty {
+  display: none;
+}
+/* Small tables keep their columns in a narrow card. */
+@container (width < 720px) {
+  table.files.chunks {
+    display: table;
+    & tbody {
+      display: table-row-group;
+    }
+    & tr {
+      display: table-row;
+    }
+    & td {
+      display: table-cell;
+      padding: 8px;
+      border-bottom: 1px solid var(--line);
+    }
+    & td:not(:first-child) {
+      width: 1%;
+      white-space: nowrap;
+      text-align: right;
+    }
+  }
+}
+.noPrio .prioCol {
+  display: none;
+}
+.task b {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  white-space: normal;
+}
+a.ownerTag {
+  text-decoration: none;
+  &:hover {
+    color: var(--accent);
+  }
+}
+.fname > b {
+  min-width: 0;
+}
+/* A run: the graph is as high as its stages, nothing stands empty. */
+#runCanvas {
+  height: auto;
+  max-height: 60vh;
+}
+.ceBody.alone {
+  grid-template-columns: minmax(0, 1fr);
+}
+.runFacts dl.facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 12px 28px;
+  margin-top: 12px;
+  & > div {
+    min-width: 0;
+  }
+  & dt {
+    color: var(--muted);
+    font-size: 12.5px;
+  }
+  & dd {
+    margin: 0;
+    overflow-wrap: anywhere;
+  }
+}
+/* Questions of a template in two columns; notes do not push neighbours. */
+form.grid .paramGrid,
+.paramGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(260px, 100%), 1fr));
+  gap: 18px 20px;
+  align-items: start;
+  & > .wideField {
+    grid-column: 1 / -1;
+  }
+  & > .switchField {
+    align-self: center;
+  }
+  & .pickField > button:first-of-type {
+    flex: 1;
+    justify-content: flex-start;
+  }
+}
+.wideField > .paramGrid {
+  margin-top: 16px;
+}
+#navMore {
+  display: none;
+}
+@media (width < 600px) {
+  .rail {
+    align-items: flex-end;
+  }
+  .rail nav {
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    gap: 0 2px;
+    & a,
+    & #navMore {
+      display: flex;
+      grid-row: 4;
+      min-width: 0;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 3px;
+      height: 50px;
+      padding: 0;
+      border-radius: 8px;
+      color: var(--muted);
+      font-size: 10.5px;
+      font-weight: 600;
+      & b {
+        position: static;
+        flex: none;
+        width: auto;
+        max-width: 100%;
+        height: auto;
+        overflow: hidden;
+        clip-path: none;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        font-weight: inherit;
+      }
+    }
+    & a:not(.main) {
+      display: none;
+    }
+    & #navMore {
+      grid-column: 5;
+    }
+  }
+  .rail.open nav {
+    & a:not(.main) {
+      display: flex;
+      grid-row: auto;
+      order: -1;
+    }
+    & a[hidden] {
+      display: none;
+    }
+  }
+  .railFoot {
+    display: none;
+  }
+  .rail.open {
+    flex-direction: column-reverse;
+    align-items: stretch;
+    box-shadow: 0 -12px 32px rgb(8 10 14 / 0.14);
+    & .railFoot {
+      display: flex;
+      justify-content: flex-end;
+      padding-inline: 8px;
+    }
+    & #help {
+      display: inline-flex;
+    }
+  }
+  .rail:not(.open):has(nav a[aria-current]:not(.main)) #navMore {
+    background: var(--accent-soft);
+    color: var(--accent);
+  }
+}
+.tabsBar {
+  gap: 24px;
+  & button {
+    padding-inline: 0;
+  }
+}
+.ceBody.alone > .inspector {
+  position: static;
+  max-height: none;
+}
+/* An explanation behind one button. */
+.tip {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 20px;
+  height: 20px;
+  min-height: 0;
+  padding: 0;
+  position: relative;
+  border: 1px solid var(--line);
+  border-radius: 50%;
+  background: none;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1;
+  vertical-align: 2px;
+  &::after {
+    content: '';
+    position: absolute;
+    inset: -6px;
+  }
+  &:hover,
+  &[aria-expanded='true'],
+  &:has(+ .tipBox:popover-open) {
+    border-color: var(--accent);
+    color: var(--accent);
+  }
+}
+.tipBox {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: 0 10px 30px rgb(8 10 14 / 0.18);
+  font-size: 13.5px;
+  font-weight: 400;
+  line-height: 1.5;
+  text-align: left;
+  white-space: normal;
+}
+@supports not selector(:popover-open) {
+  .tip {
+    display: none;
+  }
+  .tipBox {
+    position: static;
+    display: block;
+    box-shadow: none;
+  }
+}
+.setName {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.timeline {
+  margin-inline: -3px; /* room for the focus ring */
+}
+.timeline + .legend {
+  margin-top: 12px;
+}
+.userTabs.userTabs .tabLink,
+#hostTabs#hostTabs .tabLink {
+  padding-inline: 0;
+}
+#hostTabs#hostTabs {
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  scrollbar-width: none;
+  & .tabLink {
+    flex: none;
+  }
+}
+@container (width < 720px) {
+  table.files td:has(> .fname) {
+    flex: 1 1 150px;
+    min-width: 0;
+  }
+}
+@media (width < 600px) {
+  .fsbar .crumbs {
+    flex-basis: 100%;
+  }
+  .rail nav a,
+  .rail nav #navMore {
+    letter-spacing: -0.02em;
+  }
+  .rail nav a b {
+    font-size: 10px;
+  }
+}
+.stageFiles {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+  gap: 6px 20px;
+}
+.gnode .state {
+  margin-right: 5px;
+}
+/* In a narrow row the same actions are in its menu. */
+@container (width < 720px) {
+  .fstable .hov {
+    display: none;
+  }
+  .fstable tbody tr {
+    grid-template-columns: 28px minmax(0, 1fr) 72px auto;
+  }
+}
+/* Uploads stay in the corner while the person goes on with other work. */
+.uploadbox {
+  position: fixed;
+  right: 20px;
+  bottom: 20px;
+  z-index: 40;
+  display: grid;
+  width: min(380px, calc(100vw - 24px));
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--surface);
+  box-shadow: 0 12px 40px rgb(8 10 14 / 0.18);
+  overflow: clip;
+  transition: opacity 0.2s, translate 0.2s;
+  @starting-style {
+    opacity: 0;
+    translate: 0 12px;
+  }
+  & small {
+    display: block;
+    color: var(--muted);
+    font-size: 12.5px;
+    font-variant-numeric: tabular-nums;
+  }
+  & header {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    padding: 10px 8px 10px 16px;
+    & > div {
+      flex: 1;
+      min-width: 0;
+    }
+  }
+  & .partsBar {
+    height: 3px;
+    margin: 0;
+    border-radius: 0;
+  }
+  & .ulist {
+    max-height: min(264px, 40dvh);
+    overflow: auto;
+    overscroll-behavior: contain;
+    border-top: 1px solid var(--line);
+  }
+  & .partsBar + .ulist {
+    border-top: 0;
+  }
+  & .uitem {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-height: 54px;
+    padding: 8px 8px 8px 16px;
+    & + .uitem {
+      border-top: 1px solid var(--line);
+    }
+    & > div {
+      flex: 1;
+      min-width: 0;
+    }
+    & b {
+      display: block;
+      overflow: hidden;
+      font-size: 13.5px;
+      font-weight: 600;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    & > span {
+      display: grid;
+      place-items: center;
+      width: 36px;
+    }
+    &.error small {
+      color: var(--bad);
+      overflow-wrap: anywhere;
+    }
+    &.cancel b,
+    &.wait b {
+      color: var(--muted);
+    }
+  }
+  & .ubar {
+    display: block;
+    height: 3px;
+    margin-top: 6px;
+    border-radius: 2px;
+    background: linear-gradient(var(--accent), var(--accent)) no-repeat 0 / var(--p) 100% var(--well);
+    transition: background-size 0.3s;
+  }
+  & .hint {
+    margin: 0;
+    padding: 8px 16px;
+  }
+  & footer {
+    padding: 6px 8px;
+    border-top: 1px solid var(--line);
+  }
+}
+#toast {
+  z-index: 50;
+}
+@media (width < 600px) {
+  .uploadbox {
+    right: 12px;
+    bottom: calc(74px + env(safe-area-inset-bottom));
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .uploadbox,
+  .uploadbox .ubar {
+    transition: none;
+  }
+}
+.toolbar[hidden] {
+  display: none;
+}
+.quiet + .hint {
+  margin-top: 14px;
+}
+/* In a narrow card the controls stand under their names. */
+@media (width < 600px) {
+  .setRow.setRow:has(> .setControl > .btnRow:only-child),
+  .setRow.setRow:has(> .setControl > button:only-child) {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 10px;
+    & .setControl,
+    & .btnRow {
+      justify-content: flex-start;
+    }
+  }
+}
+.uploadbox {
+  & header small {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  & footer {
+    padding-inline: 2px;
+  }
+  & [data-ufold] svg {
+    rotate: 90deg;
+    transition: rotate 0.2s;
+  }
+  &.folded [data-ufold] svg {
+    rotate: -90deg;
+  }
+}
+/* The last rows of a page can be scrolled out from under the uploads. */
+body:has(#uploadBox:not(.folded)) .view:not([hidden]) {
+  padding-bottom: 340px;
+}
+.auth .keyline {
+  align-items: stretch;
+  & pre {
+    padding: 12px 14px;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    background: var(--surface);
+    overflow-wrap: anywhere;
+    white-space: pre-wrap;
+    user-select: all;
+  }
+  & button {
+    width: 48px;
+    height: auto;
+    padding: 0;
+    justify-content: center;
+  }
+}
+#view-storage .usage .seg {
+  background: var(--accent);
+}
+@media (width < 600px) {
+  #view-account .hostrow {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 4px;
+  }
+}
+#view-storage .usage .seg.full {
+  background: var(--warn);
+}
+/* What a bucket is used for: each use with a word about it */
+fieldset.uses {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  min-width: 0;
+  & legend {
+    padding: 0;
+    margin-bottom: 8px;
+    font-weight: 600;
+  }
+  & .check.sub {
+    margin: 0 0 4px 42px;
+    white-space: normal;
+  }
+}
+.setNote {
+  margin: 0 0 4px;
+  max-width: 68ch;
+}
+
+/* Level rows: fields, cards and columns keep to common lines */
+.addline {
+  align-items: end;
+  & > label {
+    display: grid;
+    flex: 1;
+    gap: 6px;
+    min-width: 0;
+  }
+}
+.crumbs > .muted:only-child {
+  margin-left: 0;
+}
+.byWorker div > * {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.byWorker div > span {
+  text-align: right;
+}
+.byWorker b > button.link,
+.usageTable small > button.link {
+  height: auto;
+  text-align: left;
+  white-space: normal;
+}
+.checks {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+}
+.quotaForm .accessCard > input {
+  margin-left: auto;
+}
+.accessCard > span:not(.ic) {
+  min-width: 0;
+}
+@media (width < 620px) {
+  .quotaForm .cols:has(> .accessCard) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .palette {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    & button {
+      padding-inline: 8px;
+    }
+  }
+  .fsmain .hostlist.stores .ops {
+    gap: 0;
+    margin-left: -8px;
+    & button {
+      padding-inline: 8px;
+    }
+  }
+}
+/* The journal on a phone: time and address, who and what, then the object. */
+@container (width < 720px) {
+  .audit tbody tr {
+    grid-template-columns: 88px minmax(0, 1fr) auto;
+    & td:nth-child(1) {
+      grid-column: 1 / 3;
+      color: var(--muted);
+    }
+    & td:nth-child(5) {
+      grid-area: 1 / 3;
+    }
+    & td:nth-child(2) {
+      grid-area: 2 / 1;
+    }
+    & td:nth-child(3) {
+      grid-area: 2 / 2 / auto / 4;
+    }
+    & td:nth-child(4) {
+      grid-area: 3 / 2 / auto / 4;
+      overflow-wrap: anywhere;
+    }
+    & td.empty {
+      grid-area: 1 / 1 / auto / -1;
+    }
+  }
+}
+/* Actions of a sheet keep to one line, on a phone to two equal columns. */
+#sheetBody > .actions:has(> :nth-child(5)) {
+  gap: 2px;
+  & > .ghost {
+    padding-inline: 6px;
+  }
+}
+@media (width < 620px) {
+  #sheetBody > .actions:has(> :nth-child(5)) {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+    & > .primary {
+      grid-column: 1 / -1;
+      order: -1;
+    }
+  }
+}
+@media (width < 980px) {
+  .nt .planActs:has(.planToggle) {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    &:not(:has([data-nt='trial'])) .primary {
+      grid-column: 1 / -1;
+    }
+  }
+}
+
+/* A closed explanation stays closed whatever its surroundings say of spans. */
+.tipBox:not(:popover-open) {
+  display: none !important;
+}
+.figures span:has(> .tip) {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 20px;
+}
+/* The output of a program is not the light of the connection. */
+pre.live {
+  display: block;
+  width: auto;
+  padding: 14px;
+}
+/* A button without a frame begins where the text around it does. */
+.block > .ghost[data-kvadd],
+.block > .ghost[data-rowadd],
+.fsmain form.grid > .ghost[data-rowadd],
+.row > .ghost:first-child:not(.icon),
+.rowsEdit > .ghost:not(.icon),
+.setSection .row > .ghost:first-child:not(.icon),
+.devActions > .ghost:first-child,
+label.button.ghost.fit,
+form > .ghost:first-child:not(.icon) {
+  margin-left: -14px;
+}
+/* What a section offers looks the same in every section. */
+.head > button.ghost:not(.icon) {
+  border-color: var(--line);
+  background: var(--surface);
+  &:hover {
+    background: var(--hover);
+  }
+}
+.autoCard {
+  & .ops {
+    align-items: center;
+  }
+  & .ops > .icon {
+    width: 32px;
+    margin-left: auto;
+    padding: 0;
+  }
+  & .state {
+    font-size: 13px;
+  }
+}
+.metricRow.five {
+  display: grid;
+  grid-template-columns: repeat(5, auto);
+  justify-content: space-between;
+  gap: 10px 12px;
+  & b {
+    font-size: 15px;
+    white-space: nowrap;
+  }
+}
+.checks {
+  grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
+}
+table.cmp {
+  & th button {
+    margin-left: -5px;
+  }
+}
+.start li.ok b {
+  text-decoration: none;
+}
+code {
+  &:not(pre code, .setText code) {
+    white-space: nowrap;
+  }
+}
+.setText code,
+.hint code {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.setText,
+.setText small {
+  min-width: 0;
+}
+#sheetBody > .actions:has(> :nth-child(5)) {
+  gap: 8px;
+}
+#sheetBody > .actions > .danger.icon {
+  margin-right: auto;
+}
+#ePass[hidden] {
+  display: none;
+}
+@media (width >= 1180px) {
+  .palette button {
+    padding-inline: 10px;
+    & svg {
+      display: none;
+    }
+  }
+  .palette {
+    gap: 6px;
+  }
+}
+@media (width < 620px) {
+  /* One main action of a page is as wide as the page. */
+  .top .actions > .primary {
+    flex: 1;
+  }
+  .pHead {
+    grid-template-columns: minmax(0, 1fr);
+    & .actions > * {
+      flex: 1;
+    }
+  }
+  .segmented:not(.icons) label > .i,
+  .segmented:not(.icons) label svg {
+    display: none;
+  }
+  .cols:has(> :nth-child(3):last-child) > :first-child {
+    grid-column: 1 / -1;
+  }
+  .metricRow.five {
+    grid-template-columns: repeat(3, auto);
+  }
+  .rule.cron.cron {
+    grid-template-columns: minmax(0, 1fr) 36px;
+    & .path {
+      grid-area: 1 / 1;
+    }
+    & .when {
+      grid-area: 2 / 1;
+    }
+    & > button {
+      grid-area: 1 / 2;
+    }
+    & .check {
+      grid-area: 3 / 1;
+    }
+    & small:empty {
+      display: none;
+    }
+  }
+  /* Rows of a table become cards: their columns keep to one line. */
+  table.jobs.full tbody tr {
+    & td {
+      min-width: 0;
+      white-space: normal !important;
+      overflow-wrap: anywhere;
+    }
+  }
+  .mchart svg {
+    overflow: visible;
+  }
+  .mchart .plot {
+    padding-left: 14px;
+  }
+  .ntBack > .ghost svg {
+    display: none;
+  }
+  .ceHead .row > .ghost,
+  .cfgBar .ghost,
+  .toolbar .ghost:not(.icon) {
+    margin-left: 0;
+    border-color: var(--line);
+    background: var(--surface);
+  }
+  .mchart text {
+    font-size: 24px;
+  }
+  .mchart.small text {
+    font-size: 17px;
+  }
+  dl.facts.keyList {
+    grid-template-columns: 72px 1fr;
+  }
+  dialog .devActions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    & > .grow {
+      display: none;
+    }
+    & > button {
+      flex: 1 1 100%;
+      margin-left: 0;
+    }
+    & > .primary {
+      order: -1;
+    }
+  }
+  .user .ops > .ghost:not(.icon),
+  .ntBack > .ghost,
+  .cfgTools > .ghost {
+    border-color: var(--line);
+    background: var(--surface);
+  }
+  .setControl > .btnRow,
+  .setControl:has(> .unitInput + *, > select + .unitInput) {
+    flex-wrap: wrap;
+  }
+}
+/* Five words fit into one line of a sheet, five words with signs do not. */
+@media (width >= 620px) {
+  #sheetBody > .actions:has(> [data-do='cancel']) svg {
+    display: none;
+  }
+}
+.pair > .unitInput {
+  min-width: 128px;
+}
+@media (width < 620px) {
+  .setControl > .pair {
+    flex-wrap: wrap;
+  }
+}
+/* The columns of a row that became a card are the same in every row. */
+table.jobs.full tbody tr {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+}
+/* Deletion keeps to the corner of a card, the other actions to one line. */
+.autoCard {
+  position: relative;
+  &:has(> .ops > .danger.icon) > div:first-child > b {
+    padding-right: 32px;
+  }
+  & .ops > .danger.icon {
+    position: absolute;
+    top: 12px;
+    right: 12px;
+  }
+}
+@media (width < 1180px) {
+  .user > header {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 10px 16px;
+    & > .ops {
+      grid-column: 1 / -1;
+      justify-content: flex-start;
+    }
+  }
+}
+.setControl > .pair > select {
+  flex: 1 1 120px;
+  min-width: 0;
+}
+@media (width < 620px) {
+  .user > header {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .setControl > .pair > .unitInput {
+    flex: 1 1 128px;
+  }
+  .ceHead .row > .ghost.ghost:first-child {
+    margin-left: 0;
+  }
+  .ntBack {
+    gap: 8px;
+    & > .ghost {
+      padding-inline: 8px;
+    }
+  }
+}
+.ceHead .row > .ghost.ghost:first-child {
+  margin-left: 0;
+}
+.user .who small,
+.hostrow .who small {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.autoCard .ops {
+  gap: 0;
+}
+@media (width < 620px) {
+  #sheetBody > .actions:has(> :nth-child(5)) {
+    & > button {
+      padding-inline: 6px;
+    }
+    & > .danger.icon {
+      width: 100%;
+      order: 9;
+    }
+    & > button:not(.primary, .icon) svg {
+      display: none;
+    }
+  }
 }

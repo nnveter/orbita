@@ -33,7 +33,7 @@ const mergeCards = {
   table: ['Собрать таблицу', 'параметры → результат', 'CSV: параметры и результат каждого запуска.'],
   separate: ['Оставить отдельными', 'своя задача на каждый', 'Результаты не объединяются.'],
 };
-const maxRuns = 2000;
+const maxRuns = () => data.Settings?.Limits?.Queue || 1e6; // as many as the queue holds
 
 // splitArgs splits a command line into arguments, honouring quotes.
 function splitArgs(s) {
@@ -257,7 +257,7 @@ function createJob(target = '', dataset = '') {
   if (sheetState) closeLayer($('sheet'));
   if (target || dataset) {
     setDraft({ ...freshDraft(), target, dataset });
-    if (dataset) draft.scenario = 'files';
+    if (dataset) draft.scenario = dataset.startsWith('folder:') ? 'each' : 'files';
   }
   go(draft.scenario && (target || dataset) ? 'new/' + draft.scenario : 'new');
   if (view === 'new') renderNew(true);
@@ -584,20 +584,8 @@ function draftDoc(own = draft) {
 }
 
 /* What the draft means */
-function storageInputs() {
-  const files = (data.Storage?.Files || []).filter((f) => !f.Deleted && f.Size > 0 && !f.Name.startsWith('Контрольные точки/'));
-  const folders = new Map();
-  for (const f of files)
-    for (let p = parentPath(f.Name); p; p = parentPath(p)) {
-      const v = folders.get(p) || { ID: 'folder:' + p, Name: p, folder: true, Size: 0, Chunks: 0, Files: 0 };
-      v.Size += f.Size;
-      v.Chunks += f.Chunks;
-      v.Files++;
-      folders.set(p, v);
-    }
-  return [...[...folders.values()].sort((a, b) => a.Name.localeCompare(b.Name, 'ru')), ...files.sort((a, b) => b.Created - a.Created)];
-}
-const picked = () => storageInputs().find((x) => x.ID === draft.dataset);
+// picked is the chosen file or folder, undefined until Main has told.
+const picked = () => storedItem(draft.dataset);
 const nonEmpty = (s) => String(s).split(/\r?\n/).filter((x) => x.trim());
 const rangeCount = (from, to, step) => {
   const st = +step || (+to < +from ? -1 : 1);
@@ -637,7 +625,7 @@ function runCount() {
   if (usesFiles()) return picked()?.Chunks || 0;
   if (draft.scenario === 'sweep') return sweepCount();
   if (draft.scenario === 'check' && +draft.parts) return +draft.parts;
-  if (draft.scenario === 'check') return Math.min(maxRuns, Math.max(2, 2 * data.Nodes.filter((n) => !n.Paused).reduce((s, n) => s + n.Total.CPU, 0)));
+  if (draft.scenario === 'check') return Math.min(maxRuns(), Math.max(2, 2 * data.Nodes.filter((n) => !n.Paused).reduce((s, n) => s + n.Total.CPU, 0)));
   return 1;
 }
 const hasProgram = () => ['run', 'files', 'each', 'sweep'].includes(draft.scenario);
@@ -667,7 +655,7 @@ function problem() {
   if (hasProgram()) {
     if (d.prog === 'code' && !codeText().trim()) return ['Напишите код программы', 'ntCode'];
     if (d.prog === 'upload' && !d.file && !d.module) return [d.lostFile ? `Повторно выберите файл ${d.lostFile}: содержимое файлов в черновике не сохраняется` : 'Выберите файл программы', 'ntFile'];
-    if (d.prog === 'upload' && d.file?.size > (isWasm() ? 8 : 32) << 20) return [`Файл больше ${isWasm() ? 8 : 32} МиБ`, 'ntFile'];
+    if (d.prog === 'upload' && d.file && programTooLarge(d.file)) return [programTooLarge(d.file), 'ntFile'];
     if (d.prog === 'image' && !d.image.trim()) return ['Укажите образ контейнера', 'ntImage'];
     if (d.prog === 'local' && !d.profile) return ['Выберите программу на устройстве', 'ntProfile'];
     if (d.prog === 'git' && !d.repo.trim()) return ['Укажите репозиторий', 'ntRepo'];
@@ -678,7 +666,8 @@ function problem() {
       return [e.message, 'ntImageCmd'];
     }
   }
-  if (usesFiles() && !d.dataset) return [storageInputs().length ? 'Выберите файл или папку' : 'Хранилище не содержит файлов', 'ntPick'];
+  if (usesFiles() && !d.dataset) return [hasFiles() ? 'Выберите файл или папку' : 'Хранилище не содержит файлов', 'ntPick'];
+  if (usesFiles() && picked() === undefined) return ['Загрузка сведений о данных', 'ntPick'];
   if (usesFiles() && !picked() && !isPh(d.dataset)) return ['Выбранный файл удалён или недоступен. Выберите другой', 'ntPick'];
   if (d.scenario === 'search' && !d.pattern) return ['Введите искомый текст', 'ntPattern'];
   if (d.scenario === 'search' && d.searchIn === 'text' && !d.text) return ['Вставьте текст, в котором искать', 'ntText'];
@@ -687,10 +676,9 @@ function problem() {
     const at = d.values === 'list' ? 'ntList' : d.values === 'range' ? 'ntTo' : 'ntMatrix';
     if (d.values === 'matrix' && d.matrix.some((m) => m.name && !/^[A-Za-z][A-Za-z0-9_]*$/.test(m.name))) return ['Имя параметра может содержать латинские буквы, цифры и _', at];
     if (!n) return ['Добавьте значения для перебора', at];
-    const lim = mergeOf() === 'separate' ? 500 : maxRuns;
-    if (n > lim) return [`Получится запусков: ${nf(n, 0)}, допускается до ${nf(lim, 0)}`, at];
+    if (n > maxRuns()) return [`Число запусков: ${nf(n, 0)}, предел очереди: ${nf(maxRuns(), 0)}`, at];
   }
-  if (d.scenario === 'run' && d.input === 'prev' && !d.prev) return ['Выберите задачу, результат которой взять', 'ntPrev'];
+  if (d.scenario === 'run' && d.input === 'prev' && !d.prev) return ['Выберите задачу — источник данных', 'ntPrev'];
   if (wantsGPU() && d.gpuMode === 'part' && !(+d.vram > 0) && !isPh(d.vram)) return ['Укажите требуемый объём видеопамяти', 'ntVRAM'];
   const gone = d.after.find((id) => !data.Jobs.some((j) => j.ID === id));
   if (gone) return ['Одна из предшествующих задач удалена. Исключите её из списка', 'ntAfter'];
@@ -732,7 +720,7 @@ function renderNew(force = false) {
   box.dataset.kind = kind;
   const tabs = `<div class="chips entry" role="tablist" aria-label="Способ создания">${entries().map(([k, t]) => `<a role="tab" aria-selected="${tab === k}" href="#new${k ? '/' + k : ''}">${t}</a>`).join('')}</div>`;
   if (tab && !(scenarios[s] && id)) {
-    box.innerHTML = tabs + '<div id="entryBody"></div>';
+    put(box, tabs + '<div id="entryBody"></div>', true);
     showTab(box.firstChild);
     const inner = $('entryBody');
     if (tab === 'templates' && id) {
@@ -745,14 +733,14 @@ function renderNew(force = false) {
     return;
   }
   if (!scenarios[s]) {
-    box.innerHTML = tabs + '<div id="entryBody" class="entryGrid"></div>';
+    put(box, tabs + '<div id="entryBody" class="entryGrid"></div>', true);
     return chooseScenario($('entryBody'));
   }
-  box.innerHTML = `<div class="nt"><form id="ntForm" class="ntForm" novalidate>${ntSections()}</form><aside class="ntPlan" aria-label="План выполнения"><h2>План выполнения</h2><div id="ntPlan" class="planBody"></div>
+  put(box, `<div class="nt"><form id="ntForm" class="ntForm" novalidate>${ntSections()}</form><aside class="ntPlan" aria-label="План выполнения"><h2>План выполнения</h2><div id="ntPlan" class="planBody" data-own></div>
 <label class="ntName">Название<input id="ntName" maxlength="120" value="${esc(draft.name)}" autocomplete="off"></label>
 <p id="ntState" class="ntState" role="status"></p>
 <div class="planActs"><button type="submit" form="ntForm" class="primary wide" id="ntGo">${icon('play', 16)}<span>${draft.cron ? 'Запустить по расписанию' : 'Запустить'}</span></button>
-${draft.scenario === 'check' ? '' : `<button type="button" class="wide" data-nt="trial" id="ntTrialGo">Пробный запуск</button>`}<button type="button" class="wide" data-nt="check">Проверить</button>${ownCode() ? `<button type="button" class="wide" data-nt="save">${draft.tpl ? 'Сохранить новую версию' : 'Сохранить шаблон'}</button>` : ''}<button type="button" class="ghost wide planToggle" data-nt="plan" aria-expanded="false">Показать план</button></div><p class="error" id="ntError" role="alert"></p></aside></div>`;
+${draft.scenario === 'check' ? '' : `<button type="button" class="wide" data-nt="trial" id="ntTrialGo">Пробный запуск</button>`}<button type="button" class="wide" data-nt="check">Проверить</button>${ownCode() ? `<button type="button" class="wide" data-nt="save">${draft.tpl ? 'Сохранить новую версию' : 'Сохранить шаблон'}</button>` : ''}<button type="button" class="ghost wide planToggle" data-nt="plan" aria-expanded="false">Показать план</button></div><p class="error" id="ntError" role="alert"></p></aside></div>`, true);
   bindNew();
   renderPlan();
   checkDraft();
@@ -764,8 +752,8 @@ function chooseScenario(box) {
   const recent = data.Jobs.filter((j) => j.State !== 'pending' && !['build', 'fetch'].includes(j.Kind) && !j.Chain && !j.Trial).slice(-6).reverse();
   const all = readDrafts(),
     cur = all.current;
-  box.innerHTML = `${
-    cur ? `<div class="fit wait draftNote"><span>Имеется незавершённый черновик${cur.draft.name ? ` «${esc(cur.draft.name)}»` : ''}, ${ago(cur.at / 1000)}.</span><span class="row"><a class="button" href="#new/${cur.draft.scenario}">Продолжить</a><button type="button" class="ghost" data-nt="forget">Удалить</button></span></div>` : ''
+  put(box, `${
+    cur ? `<div class="fit wait draftNote"><span>Сохранён незавершённый черновик${cur.draft.name ? ` «${esc(cur.draft.name)}»` : ''}, ${ago(cur.at / 1000)}.</span><span class="row"><a class="button" href="#new/${cur.draft.scenario}">Продолжить</a><button type="button" class="ghost" data-nt="forget">Удалить</button></span></div>` : ''
   }<div class="scen">${Object.entries(scenarios)
     .map(([k, [ic, t, text]]) => `<a class="scenCard" href="#new/${k}"><span class="ic">${icon(ic, 22)}</span><b>${t}</b><small>${text}</small></a>`)
     .join('')}</div>${
@@ -774,9 +762,9 @@ function chooseScenario(box) {
       : ''
   }${
     recent.length
-      ? `<section class="block"><div class="head"><h2>На основе предыдущей задачи</h2></div><div class="quick">${recent.map((j) => `<button type="button" data-ntedit="${j.ID}"><b>${esc(jobName(j))}</b><small>${states[j.State]}, ${ago(j.Finished || j.Created)}</small></button>`).join('')}</div></section>`
+      ? `<section class="block"><div class="head"><h2>На основе предыдущей задачи</h2></div><div class="quick">${recent.slice(0, 4).map((j) => `<button type="button" data-ntedit="${j.ID}"><b>${esc(jobName(j))}</b><small>${states[j.State]}, ${ago(j.Finished || j.Created)}</small></button>`).join('')}</div></section>`
       : ''
-  }${Object.keys(all.named || {}).length ? '<p><button type="button" class="link" data-nt="drafts">Сохранённые черновики</button></p>' : ''}`;
+  }${Object.keys(all.named || {}).length ? '<p><button type="button" class="link" data-nt="drafts">Сохранённые черновики</button></p>' : ''}`, true);
 }
 
 function ntSections() {
@@ -805,11 +793,10 @@ const moreOf = (name, title, html, set) => ({ title, html, set: set.filter(Boole
 
 // extras: files that go with the program.
 function attachField() {
-  const list = storageInputs();
   return `<div class="attach"><span class="lab">Файлы рядом с программой</span><div class="chipsRow">${draft.attach
     .map((id) => {
-      const x = list.find((f) => f.ID === id);
-      return `<span class="fileChip ${x || isPh(id) ? '' : 'gone'}">${icon(x?.folder || String(id).startsWith('folder:') ? 'folder' : 'file', 14)}${esc(x ? baseName(x.Name) : isPh(id) ? id : 'файл удалён')}${x ? `<small>${size(x.Size)}</small>` : ''}<button type="button" data-ntdetach="${esc(id)}" aria-label="Убрать ${esc(x?.Name || id)}">${icon('close', 12)}</button></span>`;
+      const x = storedItem(id);
+      return `<span class="fileChip ${x === null && !isPh(id) ? 'gone' : ''}">${icon(x?.folder || String(id).startsWith('folder:') ? 'folder' : 'file', 14)}${esc(x ? baseName(x.Name) : isPh(id) ? id : x === null ? 'файл удалён' : 'загрузка…')}${x ? `<small>${size(x.Size)}</small>` : ''}<button type="button" data-ntdetach="${esc(id)}" aria-label="Убрать ${esc(x?.Name || id)}">${icon('close', 12)}</button></span>`;
     })
     .join('')}
 <button type="button" class="ghost" data-ntattach>${icon('plus', 16)}Из хранилища</button><label class="button ghost">${icon('upload', 16)}С компьютера<input type="file" multiple hidden id="ntAttachUp"></label></div><p class="hint">Дополнительные данные, доступные ${isMany() ? 'каждому запуску' : 'программе'}. ${draft.prog === 'image' ? 'В контейнере находятся в папке <code>/input</code>.' : draft.prog === 'code' ? 'Доступны по имени в рабочем каталоге.' : 'Папка с ними указана в переменной <code>CLUSTER_FILES</code>.'}</p></div>`;
@@ -833,11 +820,11 @@ function sectProgram() {
     code: () =>
       `<div class="codeBox"><div class="codeHead"><select id="ntLang" aria-label="Язык">${Object.entries(codeLangs).map(([k, [t]]) => opt(k, t, draft.lang)).join('')}</select><button type="button" class="ghost" data-ntreset>Вернуть пример</button></div><textarea id="ntCode" class="code" rows="11" spellcheck="false" autocapitalize="off" aria-label="Код программы">${esc(codeText())}</textarea></div><p class="hint">${io}${named ? mark : ''}</p>`,
     upload: () =>
-      `<label class="filePick ${draft.lostFile && !draft.file ? 'again' : ''}" id="ntDrop"><input id="ntFile" type="file" class="sr">${icon('upload', 20)}<span>${draft.file ? `<b>${esc(draft.file.name)}</b><small>${size(draft.file.size)}. Нажмите для замены</small>` : draft.module ? `<b>${esc(draft.module.File)}</b><small>Программа сохранена на Main. Нажмите для замены</small>` : draft.lostFile ? `<b>Повторно выберите файл: ${esc(draft.lostFile)}</b><small>В черновике сохраняется только имя файла</small>` : '<b>Выберите файл или перетащите его сюда</b><small>Скрипт .py, .js, .sh, программа .exe, модуль .wasm или zip-архив проекта, до 32 МиБ</small>'}</span></label>
+      `<label class="filePick ${draft.lostFile && !draft.file ? 'again' : ''}" id="ntDrop"><input id="ntFile" type="file" class="sr">${icon('upload', 20)}<span>${draft.file ? `<b>${esc(draft.file.name)}</b><small>${size(draft.file.size)}. Нажмите для замены</small>` : draft.module ? `<b>${esc(draft.module.File)}</b><small>Программа сохранена на Main. Нажмите для замены</small>` : draft.lostFile ? `<b>Повторно выберите файл: ${esc(draft.lostFile)}</b><small>В черновике сохраняется только имя файла</small>` : '<b>Выберите файл или перетащите его сюда</b><small>Скрипт .py, .js, .sh, программа .exe, модуль .wasm или zip-архив проекта</small>'}</span></label>
 ${isWasm() ? '' : command() + (/\.zip$/i.test(draft.file?.name || draft.module?.File || '') ? folder : '')}<p class="hint">Для одиночного скрипта команда не требуется. ${io}${mark}</p>`,
     git: () =>
       `<div class="cols"><label>Репозиторий<input id="ntRepo" data-d="repo" value="${esc(draft.repo)}" placeholder="owner/name" autocomplete="off" spellcheck="false" list="ntRepos"></label><label>Ветка, тег или коммит<input id="ntRef" data-d="ref" value="${esc(draft.ref)}" list="ntRefs" placeholder="Основная ветка" autocomplete="off" spellcheck="false"></label><datalist id="ntRefs"></datalist></div>
-<div class="pfield"><label for="ntToken">Токен для приватного репозитория</label><span class="pickField"><select id="ntToken" data-d="gitToken">${secretOptions(draft.gitToken)}</select><button type="button" class="ghost" data-newsecret="ntToken">Создать</button><button type="button" data-nt="git">Проверить репозиторий</button></span></div>${draft.sha ? `<p class="fit slim">Закреплён коммит <code>${esc(draft.sha.slice(0, 10))}</code>. <button type="button" class="link" data-nt="unpin">Использовать последний коммит ветки</button></p>` : ''}
+<div class="pfield"><label for="ntToken">Токен для закрытого репозитория</label><span class="pickField"><select id="ntToken" data-d="gitToken">${secretOptions(draft.gitToken)}</select><button type="button" class="ghost" data-newsecret="ntToken">Создать</button><button type="button" data-nt="git">Проверить репозиторий</button></span></div>${draft.sha ? `<p class="fit slim">Закреплён коммит <code>${esc(draft.sha.slice(0, 10))}</code>. <button type="button" class="link" data-nt="unpin">Использовать последний коммит ветки</button></p>` : ''}
 <div class="cols">${command(true)}${folder}</div><p class="hint">Main загружает код и фиксирует коммит. ${io}${mark}</p>`,
     image: () =>
       `<label>Образ<input id="ntImage" data-d="image" value="${esc(draft.image)}" placeholder="Например: python:3.13-slim" autocomplete="off" spellcheck="false"></label><label>Команда<input id="ntImageCmd" data-d="imageCmd" value="${esc(draft.imageCmd)}" placeholder="${{ sweep: 'Например: python -c &quot;print({input}**2)&quot;', each: 'Например: -i /input/{input} /output/{input}' }[draft.scenario] || 'Как в образе'}" autocomplete="off" spellcheck="false"></label><p class="hint">Образ загрузится из реестра на устройствах с Docker. Контейнер читает ${value} из stdin; файлы из папки <code>/output</code> сохранятся в хранилище.${mark}</p>`,
@@ -858,7 +845,7 @@ function sectInput() {
   const x = draft.prev ? jobLine(draft.prev) : null;
   const body = {
     none: '',
-    text: `<textarea id="ntText" data-d="text" rows="5" aria-label="Входные данные" placeholder="Этот текст программа прочитает из stdin">${esc(draft.text)}</textarea>`,
+    text: `<textarea id="ntText" data-d="text" rows="5" aria-label="Входные данные" placeholder="Текст передаётся программе через stdin">${esc(draft.text)}</textarea>`,
     prev: `<div id="ntPrev" class="depList">${x ? `<span class="fileChip ${x.gone || x.bad ? 'gone' : ''}">${esc(x.name)}<small>${esc(x.note)}</small></span>` : ''}<button type="button" data-nt="prev">${x ? 'Выбрать другую' : 'Выбрать задачу'}</button></div>${x?.bad ? '<p class="hint badText">Исходная задача не завершена успешно, поэтому новая задача не будет запущена.</p>' : '<p class="hint">Запуск начнётся после завершения исходной задачи и получит её результат.</p>'}`,
   }[draft.input];
   return ['Входные данные', '', tabsRow('ntInput', [['none', 'Не требуются'], ['text', 'Текст'], ['prev', 'Результат другой задачи']], draft.input, 'Входные данные') + body];
@@ -867,31 +854,46 @@ function sectInput() {
 function sectFiles() {
   if (draft.scenario === 'search' && draft.searchIn === 'text')
     return ['Где искать', '', searchTabs() + `<textarea id="ntText" data-d="text" rows="6" aria-label="Текст" placeholder="Вставьте текст">${esc(draft.text)}</textarea>`];
-  const list = storageInputs();
   const title = { search: 'Где искать', each: 'Папка с файлами' }[draft.scenario] || 'Входные данные';
   const top = draft.scenario === 'search' ? searchTabs() : '';
   if (isPh(draft.dataset)) return [title, '', `${top}<label>Файл или папка<input id="ntPick" data-d="dataset" value="${esc(draft.dataset)}"></label>`];
-  if (!list.length) return [title, '', `${top}<div class="fit wait" id="ntPick">Хранилище не содержит файлов. <a href="#storage">Загрузите их в хранилище</a>. Введённые данные сохранятся.</div>`];
+  if (!hasFiles()) return [title, '', `${top}<div class="fit wait" id="ntPick">Хранилище не содержит файлов. <a href="#storage">Загрузите их в хранилище</a>. Введённые данные сохранятся.</div>`];
   return [
     title,
     { files: 'Файл делится по границам строк. Поддерживаются текст, журналы, CSV и JSONL.', each: 'Каждый запуск получает один файл целиком.' }[draft.scenario] || '',
-    `${top}<div class="picker" id="ntPick"><input type="search" id="ntPickQ" placeholder="Найти файл или папку" aria-label="Найти файл или папку" autocomplete="off"><div class="pickList" id="ntPickList" role="radiogroup" aria-label="Файлы">${pickRows('')}</div></div>`,
+    `${top}<div class="picker" id="ntPick"><input type="search" id="ntPickQ" placeholder="Найти файл или папку" aria-label="Найти файл или папку" autocomplete="off" value="${esc(ntRows.query)}"><div class="pickList" id="ntPickList" role="radiogroup" aria-label="Файлы">${pickRows()}</div></div>`,
   ];
 }
 const searchTabs = () => tabsRow('ntWhere', [['files', 'В файлах хранилища'], ['text', 'Во вставленном тексте']], draft.searchIn, 'Где искать');
-function pickRows(q) {
-  q = q.trim().toLowerCase();
-  const all = storageInputs().filter((x) => !q || x.Name.toLowerCase().includes(q));
-  const cur = all.findIndex((x) => x.ID === draft.dataset);
-  if (cur > 0) all.unshift(...all.splice(cur, 1));
+// The rows come from Main: what it said last is shown until it answers.
+const ntRows = { key: '', query: '', rows: null, total: 0, timer: 0 };
+function pickRows(q = ntRows.query) {
+  ntRows.query = q;
+  const key = filesRev() + '\n' + q.trim().toLowerCase();
+  if (ntRows.key !== key) {
+    ntRows.key = key;
+    clearTimeout(ntRows.timer);
+    ntRows.timer = setTimeout(async () => {
+      try {
+        const r = await searchItems(q);
+        if (ntRows.key !== key) return;
+        Object.assign(ntRows, r);
+        if ($('ntPickList')) put($('ntPickList'), pickRows());
+      } catch (e) {
+        if (ntRows.key === key) ntRows.key = '';
+      }
+    }, ntRows.rows ? 200 : 0);
+  }
+  if (!ntRows.rows) return '<p class="quiet">Загрузка списка…</p>';
+  const cur = !q.trim() && picked();
+  const rows = cur ? [cur, ...ntRows.rows.filter((x) => x.ID !== cur.ID)] : ntRows.rows;
   return (
-    all
-      .slice(0, 100)
+    rows
       .map(
         (x) =>
-          `<label class="pickRow"><input type="radio" name="ntDataset" value="${esc(x.ID)}" ${x.ID === draft.dataset ? 'checked' : ''}>${icon(x.folder ? 'folder' : 'file', 16)}<span>${esc(x.Name)}</span><small>${x.folder ? count(x.Files, 'файл', 'файла', 'файлов') + ', ' : ''}${size(x.Size)}</small></label>`,
+          `<label class="pickRow"><input type="radio" name="ntDataset" value="${esc(x.ID)}" ${x.ID === draft.dataset ? 'checked' : ''}>${icon(x.folder ? 'folder' : 'file', 16)}<span>${esc(x.Name)}</span><small>${itemNote(x)}</small></label>`,
       )
-      .join('') || '<p class="quiet">Ничего не найдено.</p>'
+      .join('') + moreItems(ntRows) || '<p class="quiet">Ничего не найдено.</p>'
   );
 }
 
@@ -920,7 +922,7 @@ function previewHTML() {
 }
 
 function concField() {
-  return `<label>Одновременных запусков, не больше<input id="ntConc" data-d="conc" type="number" min="1" max="${maxRuns}" value="${draft.conc}" placeholder="Без ограничения"></label>`;
+  return `<label>Одновременных запусков, не больше<input id="ntConc" data-d="conc" type="number" min="1" max="${maxRuns()}" value="${draft.conc}" placeholder="Без ограничения"></label>`;
 }
 function sectMerge() {
   const list = Object.entries(mergeCards).filter(([k]) => (k !== 'separate' && k !== 'table') || draft.scenario === 'sweep');
@@ -951,10 +953,10 @@ function sectEnv() {
 ${
   useEnv
     ? `<label>Переменные окружения<textarea id="ntEnv" data-d="env" rows="3" placeholder="KEY=значение, по одной в строке" spellcheck="false">${esc(d.env)}</textarea></label>
-<div class="lbl">Секреты</div><div class="rowsEdit">${d.secrets.map((s, i) => `<div class="kv" data-sec="${i}"><input data-s="env" value="${esc(s.env)}" placeholder="ПЕРЕМЕННАЯ" aria-label="Переменная" spellcheck="false"><select data-s="name" id="ntSec${i}" aria-label="Секрет">${secretOptions(s.name)}</select><button type="button" class="ghost icon" data-secdel="${i}" aria-label="Убрать">${icon('close', 14)}</button></div>`).join('')}<span class="row"><button type="button" class="ghost" data-nt="secadd">${icon('plus', 16)}Добавить секрет</button><a href="#jobs/secrets" class="button ghost">Все секреты</a></span></div><p class="hint">Значение передаётся только запускам на доверенных устройствах. В задаче, истории и экспорте сохраняется только имя.</p>`
+<div class="lbl">Секреты</div><div class="rowsEdit">${d.secrets.map((s, i) => `<div class="kv" data-sec="${i}"><input data-s="env" value="${esc(s.env)}" placeholder="ПЕРЕМЕННАЯ" aria-label="Переменная" spellcheck="false"><select data-s="name" id="ntSec${i}" aria-label="Секрет">${secretOptions(s.name)}</select><button type="button" class="ghost icon" data-secdel="${i}" aria-label="Убрать">${icon('close', 14)}</button></div>`).join('')}<span class="row"><button type="button" class="ghost" data-nt="secadd">${icon('plus', 16)}Добавить секрет</button><a href="#jobs/secrets" class="button ghost">Все секреты</a></span></div><p class="hint">Значение передаётся только на доверенные устройства. В задаче сохраняется только имя.</p>`
     : ''
 }
-${useEnv && !isWasm() ? `<div class="lbl">Папки хранилища внутри задачи</div><p class="hint">Программа находит их в папке из переменной <code>CLUSTER_MOUNTS</code>.</p><div class="rowsEdit">${d.mounts.map((m, i) => `<div class="kv" data-mnt="${i}"><input data-f="folder" value="${esc(m.folder)}" list="ntFolders" placeholder="Папка" aria-label="Папка хранилища"><select data-f="write" aria-label="Доступ">${opt('', 'Чтение', m.write ? '1' : '')}${opt('1', 'Чтение и запись', m.write ? '1' : '')}</select><select data-f="mode" aria-label="Способ">${opt('', 'Автоматически', m.mode)}${opt('mount', 'Только подключение', m.mode)}${opt('copy', 'Копия файлов', m.mode)}</select><button type="button" class="ghost icon" data-mntdel="${i}" aria-label="Убрать">${icon('close', 14)}</button></div>`).join('')}<datalist id="ntFolders">${storageInputs().filter((x) => x.folder).map((x) => `<option value="${esc(x.Name)}">`).join('')}</datalist><button type="button" class="ghost" data-nt="mntadd">${icon('plus', 16)}Добавить папку</button></div><p class="hint">Путь к первой папке — в переменной <code>CLUSTER_MOUNT</code>. На Linux с FUSE папка подключается, на остальных системах файлы загружаются до запуска, а изменённые отправляются после него.</p>` : ''}`;
+${useEnv && !isWasm() ? `<div class="lbl">Папки хранилища внутри задачи</div><div class="rowsEdit">${d.mounts.map((m, i) => `<div class="kv" data-mnt="${i}"><input data-f="folder" value="${esc(m.folder)}" list="ntFolders" placeholder="Папка" aria-label="Папка хранилища"><select data-f="write" aria-label="Доступ">${opt('', 'Чтение', m.write ? '1' : '')}${opt('1', 'Чтение и запись', m.write ? '1' : '')}</select><select data-f="mode" aria-label="Способ">${opt('', 'Автоматически', m.mode)}${opt('mount', 'Только подключение', m.mode)}${opt('copy', 'Копия файлов', m.mode)}</select><button type="button" class="ghost icon" data-mntdel="${i}" aria-label="Убрать">${icon('close', 14)}</button></div>`).join('')}<datalist id="ntFolders" data-folders>${folderOptions()}</datalist><button type="button" class="ghost" data-nt="mntadd">${icon('plus', 16)}Добавить папку</button></div><p class="hint">Пути указаны в переменных <code>CLUSTER_MOUNT</code> (первая папка) и <code>CLUSTER_MOUNTS</code> (все). Без FUSE файлы копируются до запуска, изменённые отправляются после него.</p>` : ''}`;
   return ['Среда выполнения', '', basic || '<p class="hint">Для этой программы дополнительная подготовка не требуется.</p>', moreOf('sectEnv', 'Версии, переменные, секреты, папки', more, [d.tools, d.env, d.secrets.length, d.mounts.length])];
 }
 
@@ -987,7 +989,7 @@ function sectSize() {
 ${draft.gpuMode === 'part' ? `<label>Видеопамять<span class="unitInput">${ntNum('ntVRAM', 'vram', draft.vram, 'min="0.5" step="0.5"')}<span>ГиБ</span></span></label>` : ''}</div>
 <p class="hint">${!gpuOK ? 'Видеокарта не входит в установленные лимиты.' : gpus.length ? `Видеокарты в кластере: ${esc(gpus.join('; '))}.` : 'Устройства с доступной видеокартой отсутствуют.'}${draft.gpuMode === 'part' ? ' Объём учитывается при распределении задач; потребление видеопамяти программой не ограничивается.' : ''}</p>${
       gpu
-        ? `<fieldset class="plain" id="ntVendors"><legend>Производитель видеокарты</legend>${draft.gpuVendors.some(isPh) ? `<code>${esc(draft.gpuVendors.join(', '))}</code>` : `<div class="pills">${[['any', 'Любой'], ...Object.entries(gpuMakers).filter(([k]) => ['nvidia', 'amd', 'intel', 'apple'].includes(k) || clusterVendors().includes(k) || draft.gpuVendors.includes(k))].map(([k, t]) => `<label><input type="checkbox" data-gpuvendor="${k}" ${vendorsNow().includes(k) ? 'checked' : ''}>${t}</label>`).join('')}</div>`}<p class="hint">Укажите производителей, поддерживаемых программой: CUDA — NVIDIA, ROCm — AMD, oneAPI — Intel, Metal — Apple. Вариант «Любой» подходит для Vulkan и OpenCL. Производитель выделенной карты указан в переменной <code>CLUSTER_GPU_VENDOR</code>.</p></fieldset>`
+        ? `<fieldset class="plain" id="ntVendors"><legend>Производитель видеокарты ${tip('CUDA — NVIDIA, ROCm — AMD, oneAPI — Intel, Metal — Apple. Вариант «Любой» подходит для Vulkan и OpenCL. Производитель выделенной карты указан в переменной <code>CLUSTER_GPU_VENDOR</code>.')}</legend>${draft.gpuVendors.some(isPh) ? `<code>${esc(draft.gpuVendors.join(', '))}</code>` : `<div class="pills">${[['any', 'Любой'], ...Object.entries(gpuMakers).filter(([k]) => ['nvidia', 'amd', 'intel', 'apple'].includes(k) || clusterVendors().includes(k) || draft.gpuVendors.includes(k))].map(([k, t]) => `<label><input type="checkbox" data-gpuvendor="${k}" ${vendorsNow().includes(k) ? 'checked' : ''}>${t}</label>`).join('')}</div>`}</fieldset>`
         : ''
     }`,
     moreOf(
@@ -1003,7 +1005,7 @@ function sectResult() {
   return [
     'Результат',
     '',
-    `<label>Папка для файлов результата<input id="ntOutDir" data-d="outDir" value="${esc(d.outDir)}" list="ntOutDirs" placeholder="По имени задачи" autocomplete="off"></label><datalist id="ntOutDirs">${storageInputs().filter((x) => x.folder).slice(0, 200).map((x) => `<option value="${esc(x.Name)}">`).join('')}</datalist><label class="check"><input type="checkbox" data-d="dataOnly" ${d.dataOnly ? 'checked' : ''}><span>Считать результатом только stdout <small class="muted">сообщения из stderr останутся в журнале</small></span></label>`,
+    `<label>Папка для файлов результата<input id="ntOutDir" data-d="outDir" value="${esc(d.outDir)}" list="ntOutDirs" placeholder="По имени задачи" autocomplete="off"></label><datalist id="ntOutDirs" data-folders>${folderOptions()}</datalist><label class="check"><input type="checkbox" data-d="dataOnly" ${d.dataOnly ? 'checked' : ''}><span>Считать результатом только stdout <small class="muted">сообщения из stderr останутся в журнале</small></span></label>`,
     moreOf('sectResult', 'Проект и уведомление', `<label>Проект для сравнения запусков<input data-d="project" value="${esc(d.project)}" list="ntProjects" maxlength="100" placeholder="Без проекта"></label><datalist id="ntProjects">${[...new Set(data.Jobs.map((j) => j.Project).filter(Boolean))].map((x) => `<option value="${esc(x)}">`).join('')}</datalist><label>Адрес уведомления о завершении<input id="ntNotify" data-d="notify" type="url" value="${esc(d.notify)}" placeholder="https://…" autocomplete="off"></label>`, [d.project, d.notify]),
   ];
 }
@@ -1018,7 +1020,7 @@ function sectSearch() {
 const checkLevels = { quick: ['Быстрая', 2e8], normal: ['Обычная', 2e9], long: ['Нагрузочная', 1e10], custom: ['Своя', 0] };
 const checkSteps = () => (draft.level === 'custom' ? +draft.steps || 2e9 : checkLevels[draft.level][1]);
 function sectCheck() {
-  return ['Объём расчёта', 'Расчёт распределяется между устройствами. Ожидаемый результат: 3,14159…', `${tabsRow('ntLevel', Object.entries(checkLevels).map(([k, [t]]) => [k, t]), draft.level, 'Проверка')}<div class="resGrid"><label>Шагов<input id="ntSteps" type="number" min="2" max="10000000000" value="${checkSteps()}"></label><label>Частей<input data-d="parts" type="number" min="2" max="${maxRuns}" value="${draft.parts}" placeholder="Автоматически"></label></div>`];
+  return ['Объём расчёта', 'Расчёт распределяется между устройствами. Ожидаемый результат: 3,14159…', `${tabsRow('ntLevel', Object.entries(checkLevels).map(([k, [t]]) => [k, t]), draft.level, 'Проверка')}<div class="resGrid"><label>Шагов<input id="ntSteps" type="number" min="2" max="10000000000" value="${checkSteps()}"></label><label>Частей<input data-d="parts" type="number" min="2" max="${maxRuns()}" value="${draft.parts}" placeholder="Автоматически"></label></div>`];
 }
 
 const failNames = { program: 'ошибка программы', environment: 'ошибка окружения', network: 'сеть', resources: 'нехватка ресурсов', timeout: 'превышено время', agent: 'устройство отключилось' };
@@ -1035,7 +1037,7 @@ ${d.cron ? `<div class="cols"><label>Часовой пояс<input id="ntZone" d
     moreOf(
       'sectAuto',
       'Приоритет и повторы при ошибках',
-      `<div class="cols"><label>Приоритет, от −10 до 10<input id="ntPriority" data-d="priority" type="number" min="-10" max="10" value="${d.priority}"></label><label>Повторов при ошибке<input id="ntRetries" data-d="retries" type="number" min="0" max="10" value="${d.retries}"></label><label>Задержка перед повтором<span class="unitInput"><input data-d="retryDelay" type="number" min="0" max="86400" value="${d.retryDelay}"><span>с</span></span></label></div><fieldset class="plain"><legend>Типы ошибок для повтора</legend><div class="checks">${Object.entries(failNames).map(([k, t]) => `<label class="check"><input type="checkbox" name="ntRetryOn" value="${k}" ${d.retryOn.includes(k) ? 'checked' : ''}>${t}</label>`).join('')}</div><p class="hint">Если типы не выбраны, повтор выполняется при любой ошибке. Задержка удваивается с каждой попыткой.</p></fieldset>${prog ? `<label class="check"><input type="checkbox" data-d="checkpoints" ${d.checkpoints ? 'checked' : ''}><span>Программа сохраняет контрольные точки <small class="muted">класс Checkpoint из orbita.py; остальные программы начинают повтор с начала</small></span></label>` : ''}`,
+      `<div class="cols"><label>Приоритет (−10…10)<input id="ntPriority" data-d="priority" type="number" min="-10" max="10" value="${d.priority}"></label><label>Повторов при ошибке<input id="ntRetries" data-d="retries" type="number" min="0" value="${d.retries}"></label><label>Задержка перед повтором<span class="unitInput"><input data-d="retryDelay" type="number" min="0" max="86400" value="${d.retryDelay}"><span>с</span></span></label></div><fieldset class="plain"><legend>Типы ошибок для повтора ${tip('Если типы не выбраны, повтор выполняется при любой ошибке. Задержка удваивается с каждой попыткой.')}</legend><div class="checks">${Object.entries(failNames).map(([k, t]) => `<label class="check"><input type="checkbox" name="ntRetryOn" value="${k}" ${d.retryOn.includes(k) ? 'checked' : ''}>${t}</label>`).join('')}</div></fieldset>${prog ? `<label class="check"><input type="checkbox" data-d="checkpoints" ${d.checkpoints ? 'checked' : ''}><span>Программа сохраняет контрольные точки <small class="muted">класс Checkpoint из orbita.py; остальные программы начинают повтор с начала</small></span></label>` : ''}`,
       [+d.priority, +d.retries, d.retryOn.length, d.checkpoints],
     ),
   ];
@@ -1142,10 +1144,10 @@ function changed() {
 }
 function bindNew() {
   const f = $('ntForm');
-  for (const d of f.querySelectorAll('details[data-more]')) d.addEventListener('toggle', () => (d.open ? openMore.add(d.dataset.more) : openMore.delete(d.dataset.more)));
-  f.addEventListener('input', (e) => {
+  for (const d of f.querySelectorAll('details[data-more]')) listen(d, 'toggle', () => (d.open ? openMore.add(d.dataset.more) : openMore.delete(d.dataset.more)));
+  listen(f, 'input', (e) => {
     const t = e.target;
-    if (t.id === 'ntPickQ') return void ($('ntPickList').innerHTML = pickRows(t.value));
+    if (t.id === 'ntPickQ') return void (put($('ntPickList'), pickRows(t.value), true));
     if (t.id === 'ntCode') draft.code[codeKey()] = t.value;
     if (t.dataset.d) draft[t.dataset.d] = t.type === 'checkbox' ? t.checked : t.value;
     if (t.id === 'ntEnv') draft.lostEnv = draft.lostEnv.filter((k) => !new RegExp('^\\s*' + k + '\\s*=', 'm').test(t.value));
@@ -1191,22 +1193,21 @@ function bindNew() {
     if (t.id === 'ntCronPreset') return (draft.cron = t.value), (draft.zone ||= Intl.DateTimeFormat().resolvedOptions().timeZone || ''), saveDrafts(), redrawNew();
     changed();
   });
-  f.addEventListener('change', (e) => {
+  listen(f, 'change', (e) => {
     if (e.target.id === 'ntCron') redrawNew();
   });
-  $('ntListFile')?.addEventListener('change', async (e) => {
+  listen($('ntListFile'), 'change', async (e) => {
     draft.list = (await e.target.files[0].text()).trim();
     redrawNew();
   });
-  $('ntAttachUp')?.addEventListener('change', async (e) => {
+  listen($('ntAttachUp'), 'change', async (e) => {
     try {
       for (const file of e.target.files) {
         toast(`Загрузка ${file.name}…`);
         const res = await fetch('/storage/upload?' + new URLSearchParams({ name: 'Файлы задач/' + file.name }), { method: 'POST', headers: { Authorization: 'Bearer ' + key }, body: file });
         if (!res.ok) throw Error((await res.text()).slice(0, 300));
         const f = await res.json();
-        // The list of files arrives with the next update.
-        if (!data.Storage.Files.some((x) => x.ID === f.ID)) data.Storage.Files.push({ ID: f.ID, Name: f.Name, Size: f.Size, Chunks: f.Chunks?.length || 0, Created: f.Created });
+        keepItem({ ID: f.ID, Name: f.Name, Size: f.Size, Chunks: f.Chunks?.length || 0, Created: f.Created });
         draft.attach.push(f.ID);
       }
       toast('Файлы приложены');
@@ -1216,8 +1217,8 @@ function bindNew() {
     saveDrafts();
     redrawNew();
   });
-  $('ntFile')?.addEventListener('change', (e) => takeFile(e.target.files[0]));
-  $('ntCode')?.addEventListener('keydown', (e) => {
+  listen($('ntFile'), 'change', (e) => takeFile(e.target.files[0]));
+  listen($('ntCode'), 'keydown', (e) => {
     // Tab indents; Escape first lets the keyboard leave the field.
     if (e.key === 'Escape') e.target.dataset.leave = 1;
     if (e.key !== 'Tab' || e.shiftKey || e.target.dataset.leave) return void (e.key !== 'Escape' && delete e.target.dataset.leave);
@@ -1254,14 +1255,13 @@ function pickJobs(title, chosen, limit, done) {
   const paint = () => {
     const q = $('pjQ').value.trim().toLowerCase();
     const list = data.Jobs.filter((j) => !['build', 'fetch'].includes(j.Kind) && (!q || (jobName(j) + ' ' + j.ID).toLowerCase().includes(q))).sort((a, b) => set.has(b.ID) - set.has(a.ID) || b.Created - a.Created);
-    $('pjList').innerHTML =
-      list
+    put($('pjList'), list
         .slice(0, 100)
         .map((j) => {
           const bad = j.State === 'failed' || j.State === 'cancelled';
           return `<label class="pickRow ${bad ? 'dim' : ''}"><input type="${limit > 1 ? 'checkbox' : 'radio'}" name="pj" value="${j.ID}" ${set.has(j.ID) ? 'checked' : ''} ${bad && !set.has(j.ID) ? 'disabled' : ''}><span>${esc(jobName(j))}</span><small>${states[j.State]}${bad ? ': после неё запуск невозможен' : ''}, ${ago(j.Created)}</small></label>`;
         })
-        .join('') || '<p class="quiet">Ничего не найдено.</p>';
+        .join('') || '<p class="quiet">Ничего не найдено.</p>', true);
     $('pjNote').textContent = limit > 1 ? `Выбрано ${set.size} из ${limit}${list.length > 100 ? '. Показаны первые 100, уточните поиск' : ''}` : '';
   };
   $('pjQ').oninput = paint;
@@ -1333,14 +1333,14 @@ document.addEventListener('click', async (e) => {
         b.disabled = true;
         try {
           const g = await work('git', { Repo: draft.repo, Token: draft.gitToken });
-          $('ntRefs').innerHTML = [...g.Branches.map((x) => [x, 'ветка']), ...g.Tags.map((x) => [x, 'тег'])].map(([x, t]) => `<option value="${esc(x)}">${t}</option>`).join('');
+          put($('ntRefs'), [...g.Branches.map((x) => [x, 'ветка']), ...g.Tags.map((x) => [x, 'тег'])].map(([x, t]) => `<option value="${esc(x)}">${t}</option>`).join(''), true);
           draft.repo = g.Repo;
           draft.command ||= g.Command;
           draft.setup ||= g.Setup;
           if (g.Requirements && !draft.packages) draft.packages = 'requirements.txt';
           const refs = $('ntRefs').innerHTML;
           redo();
-          $('ntRefs').innerHTML = refs;
+          put($('ntRefs'), refs, true);
           toast(`Репозиторий доступен. Основная ветка ${g.Default}, веток ${g.Branches.length}, тегов ${g.Tags.length}`);
         } finally {
           b.disabled = false;
@@ -1377,7 +1377,7 @@ document.addEventListener('click', async (e) => {
 async function savedDoc() {
   if (hasProgram() && draft.prog === 'upload' && draft.file) {
     toast('Загрузка программы…');
-    draft.module = await work('module', { Binary: await base64(draft.file), File: draft.file.name }, 600000);
+    draft.module = await sendProgram(draft.file);
     draft.module.File = draft.file.name;
     draft.file = null;
     saveDrafts();
@@ -1385,7 +1385,6 @@ async function savedDoc() {
   return draftDoc();
 }
 function attachDialog() {
-  const list = storageInputs();
   formModal(
     'Файлы из хранилища',
     `<form class="grid"><div class="picker"><input type="search" id="atQ" placeholder="Найти файл или папку" aria-label="Найти" autocomplete="off"><div class="pickList" id="atList"></div></div><div class="actions"><button class="primary">Приложить</button></div></form>`,
@@ -1397,24 +1396,15 @@ function attachDialog() {
     },
   );
   const chosen = new Set(draft.attach);
-  const paint = () => {
-    const q = $('atQ').value.trim().toLowerCase();
-    $('atList').innerHTML =
-      list
-        .filter((x) => !q || x.Name.toLowerCase().includes(q))
-        .slice(0, 100)
-        .map((x) => `<label class="pickRow"><input type="checkbox" value="${esc(x.ID)}" ${chosen.has(x.ID) ? 'checked' : ''}>${icon(x.folder ? 'folder' : 'file', 16)}<span>${esc(x.Name)}</span><small>${size(x.Size)}</small></label>`)
-        .join('') || '<p class="quiet">Файлов не найдено.</p>';
-  };
-  $('atQ').oninput = paint;
+  itemSearch($('atQ'), $('atList'), null, (x) => `<label class="pickRow"><input type="checkbox" value="${esc(x.ID)}" ${chosen.has(x.ID) ? 'checked' : ''}>${icon(x.folder ? 'folder' : 'file', 16)}<span>${esc(x.Name)}</span><small>${itemNote(x)}</small></label>`, 'Файлов не найдено.');
   $('atList').onchange = (e) => (e.target.checked ? chosen.add(e.target.value) : chosen.delete(e.target.value));
-  paint();
 }
 function showField(id) {
   const el = $(id);
   if (!el) return;
   el.closest('details')?.setAttribute('open', '');
-  el.scrollIntoView({ block: 'center', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+  // The field of a file is hidden: what the person sees is the box around it.
+  (el.closest('.filePick') || el).scrollIntoView({ block: 'center', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
   (el.matches('input,textarea,select') ? el : el.querySelector('input,select,textarea,button'))?.focus({ preventScroll: true });
 }
 
@@ -1468,11 +1458,11 @@ async function launchDraft(trial) {
   }
 }
 // chooseTrial asks which of the runs to try.
-function chooseTrial(n) {
+async function chooseTrial(n) {
+  const src = picked();
+  const files = draft.scenario === 'each' && src?.folder ? (await listFiles({ Section: 'all', Folder: src.Name, Deep: true, Only: 'files', Sort: 'path', Limit: 200 })).Files : [];
   return new Promise((done) => {
     let value = 0;
-    const src = picked();
-    const files = draft.scenario === 'each' && src?.folder ? (data.Storage?.Files || []).filter((f) => !f.Deleted && f.Size >= 0 && f.Name.startsWith(src.Name + '/')).sort((a, b) => (a.Name < b.Name ? -1 : 1)) : [];
     const name = (i) => (files.length ? files[i]?.Name.slice(src.Name.length + 1) : draft.scenario === 'sweep' ? sweepValue(i) : 'Часть ' + (i + 1));
     formModal(
       'Пробный запуск',

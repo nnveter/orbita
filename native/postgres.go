@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"iter"
 	"maps"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -20,6 +21,22 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 )
+
+// Files of results have rows too: a task may leave tens of thousands, and one
+// more must not write the whole list again.
+const outputsSchema = `
+CREATE TABLE IF NOT EXISTS orbita_outputs (
+	job text NOT NULL REFERENCES orbita_jobs(id) ON DELETE CASCADE,
+	n integer NOT NULL,
+	payload bytea NOT NULL,
+	PRIMARY KEY (job, n)
+)`
+
+// outputsChange keeps the first From files of a task and replaces the rest.
+type outputsChange struct {
+	from int
+	list []OutputFile
+}
 
 // Keep the lock and all transactions on one session. We must never reconnect
 // and publish an old in-memory snapshot after another Main took over.
@@ -62,7 +79,8 @@ CREATE TABLE orbita_files (
 	encrypted boolean NOT NULL,
 	raw boolean NOT NULL,
 	etag text NOT NULL,
-	modified bigint NOT NULL DEFAULT 0
+	modified bigint NOT NULL DEFAULT 0,
+	remote text NOT NULL DEFAULT ''
 );
 CREATE TABLE orbita_blobs (
 	digest text PRIMARY KEY,
@@ -74,11 +92,16 @@ CREATE TABLE orbita_blobs (
 	freed boolean NOT NULL
 )`
 
-const fileColumns = "id,name,owner_id,size_bytes,chunks,sizes,replicas,created,deleted,superseded,encrypted,raw,etag,modified"
+const fileColumns = "id,name,owner_id,size_bytes,chunks,sizes,replicas,created,deleted,superseded,encrypted,raw,etag,modified,remote"
 const blobColumns = "digest,size_bytes,holders,created,iv,per_chunk,freed"
 
 func fileValues(f *StoredFile) []any {
-	return []any{f.ID, f.Name, f.Owner, f.Size, f.Chunks, f.Sizes, f.Replicas, f.Created, f.Deleted, f.Superseded, f.Encrypted, f.Raw, f.ETag, f.Modified}
+	remote := ""
+	if f.Remote != nil {
+		b, _ := json.Marshal(f.Remote)
+		remote = string(b)
+	}
+	return []any{f.ID, f.Name, f.Owner, f.Size, f.Chunks, f.Sizes, f.Replicas, f.Created, f.Deleted, f.Superseded, f.Encrypted, f.Raw, f.ETag, f.Modified, remote}
 }
 
 func blobValues(d string, b *Blob) []any {
@@ -197,12 +220,105 @@ func importPostgres(ctx context.Context, tx pgx.Tx, db database) error {
 }
 
 func copyJobs(ctx context.Context, tx pgx.Tx, jobs []Job) error {
+	if err := insertJobs(ctx, tx, jobs); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, outputsSchema); err != nil {
+		return err
+	}
+	return copyOutputs(ctx, tx, jobs)
+}
+
+// insertJobs streams new tasks; their files are written apart.
+func insertJobs(ctx context.Context, tx pgx.Tx, jobs []Job) error {
 	_, err := tx.CopyFrom(ctx, pgx.Identifier{"orbita_jobs"}, []string{"id", "payload"},
 		pgx.CopyFromSlice(len(jobs), func(i int) ([]any, error) {
-			b, err := json.Marshal(&jobs[i])
+			b, err := jobPayload(&jobs[i])
 			return []any{jobs[i].ID, b}, err
 		}))
 	return err
+}
+
+func jobPayload(j *Job) ([]byte, error) {
+	c := *j
+	c.Outputs = nil
+	return json.Marshal(&c)
+}
+
+func copyOutputs(ctx context.Context, tx pgx.Tx, jobs []Job) error {
+	i, n := 0, 0
+	_, err := tx.CopyFrom(ctx, pgx.Identifier{"orbita_outputs"}, []string{"job", "n", "payload"}, pgx.CopyFromFunc(func() ([]any, error) {
+		for i < len(jobs) && n == len(jobs[i].Outputs) {
+			i, n = i+1, 0
+		}
+		if i == len(jobs) {
+			return nil, nil
+		}
+		b, err := json.Marshal(&jobs[i].Outputs[n])
+		n++
+		return []any{jobs[i].ID, n - 1, b}, err
+	}))
+	return err
+}
+
+// readOutputs gives tasks their files. Those an earlier Main left inside the
+// task itself move to their rows.
+func readOutputs(ctx context.Context, tx pgx.Tx, jobs []Job) error {
+	if _, err := tx.Exec(ctx, outputsSchema); err != nil {
+		return err
+	}
+	at := make(map[string]int, len(jobs))
+	var old []int
+	inside := map[int][]OutputFile{}
+	for i := range jobs {
+		at[jobs[i].ID] = i
+		if len(jobs[i].Outputs) > 0 {
+			old, inside[i] = append(old, i), jobs[i].Outputs
+			jobs[i].Outputs = nil
+		}
+	}
+	rows, err := tx.Query(ctx, "SELECT job, payload FROM orbita_outputs ORDER BY job, n")
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id string
+		var b []byte
+		var o OutputFile
+		if err := rows.Scan(&id, &b); err != nil {
+			return err
+		}
+		if err := json.Unmarshal(b, &o); err != nil {
+			return err
+		}
+		if i, ok := at[id]; ok {
+			jobs[i].Outputs = append(jobs[i].Outputs, o)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	var moved []Job
+	for _, i := range old {
+		for _, o := range inside[i] {
+			if !slices.Contains(jobs[i].Outputs, o) {
+				jobs[i].Outputs = append(jobs[i].Outputs, o)
+			}
+		}
+		if _, err := tx.Exec(ctx, "DELETE FROM orbita_outputs WHERE job=$1", jobs[i].ID); err != nil {
+			return err
+		}
+		b, err := jobPayload(&jobs[i])
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, "UPDATE orbita_jobs SET payload=$2 WHERE id=$1", jobs[i].ID, b); err != nil {
+			return err
+		}
+		moved = append(moved, jobs[i])
+	}
+	return copyOutputs(ctx, tx, moved)
 }
 
 func readJobs(ctx context.Context, tx pgx.Tx) ([]Job, error) {
@@ -250,6 +366,9 @@ func readPostgres(ctx context.Context, tx pgx.Tx, db *database) error {
 	if _, err := tx.Exec(ctx, "ALTER TABLE orbita_files ADD COLUMN IF NOT EXISTS modified bigint NOT NULL DEFAULT 0"); err != nil {
 		return err
 	}
+	if _, err := tx.Exec(ctx, "ALTER TABLE orbita_files ADD COLUMN IF NOT EXISTS remote text NOT NULL DEFAULT ''"); err != nil {
+		return err
+	}
 	err := tx.QueryRow(ctx, `SELECT version, payload, (SELECT count(*) FROM orbita_files),
 		(SELECT count(*) FROM orbita_blobs) FROM orbita_state WHERE singleton`).Scan(&version, &core, &fileCount, &blobCount)
 	if err != nil {
@@ -267,6 +386,8 @@ func readPostgres(ctx context.Context, tx pgx.Tx, db *database) error {
 		}
 	} else if db.Jobs, err = readJobs(ctx, tx); err != nil {
 		return err
+	} else if err = readOutputs(ctx, tx, db.Jobs); err != nil {
+		return err
 	}
 	db.Files = make([]StoredFile, 0, fileCount)
 	db.Blobs = make(map[string]Blob, blobCount)
@@ -277,9 +398,15 @@ func readPostgres(ctx context.Context, tx pgx.Tx, db *database) error {
 	defer rows.Close()
 	for rows.Next() {
 		var f StoredFile
+		var remote string
 		if err := rows.Scan(&f.ID, &f.Name, &f.Owner, &f.Size, &f.Chunks, &f.Sizes, &f.Replicas, &f.Created,
-			&f.Deleted, &f.Superseded, &f.Encrypted, &f.Raw, &f.ETag, &f.Modified); err != nil {
+			&f.Deleted, &f.Superseded, &f.Encrypted, &f.Raw, &f.ETag, &f.Modified, &remote); err != nil {
 			return err
+		}
+		if remote != "" {
+			if err := json.Unmarshal([]byte(remote), &f.Remote); err != nil {
+				return err
+			}
 		}
 		db.Files = append(db.Files, f)
 	}
@@ -332,6 +459,7 @@ type postgresChange struct {
 	fileOrder []string
 	blobs     map[string]*Blob
 	jobs      map[string]*Job
+	outputs   map[string]outputsChange
 	jobOrder  []string
 }
 
@@ -408,17 +536,48 @@ func (s *postgresStore) save(c postgresChange) (err error) {
 		if err := inOrder(files, c.fileOrder, writeFile); err != nil {
 			return err
 		}
+		if len(c.jobOrder) > 500 { // a large task: one stream instead of a statement each
+			added := make([]Job, 0, len(c.jobOrder))
+			rest := maps.Clone(c.jobs)
+			for _, id := range c.jobOrder {
+				if j := rest[id]; j != nil {
+					added = append(added, *j)
+					delete(rest, id)
+				}
+			}
+			if err := flush(); err != nil {
+				return err
+			}
+			if err := insertJobs(ctx, tx, added); err != nil {
+				return err
+			}
+			c.jobs, c.jobOrder = rest, nil
+		}
 		if err := inOrder(c.jobs, c.jobOrder, func(id string, j *Job) error {
 			if j == nil {
 				return queue("DELETE FROM orbita_jobs WHERE id=$1", id)
 			}
-			b, err := json.Marshal(j)
+			b, err := jobPayload(j)
 			if err != nil {
 				return err
 			}
 			return queue(upsertJob, id, b)
 		}); err != nil {
 			return err
+		}
+		for id, o := range c.outputs {
+			if err := queue("DELETE FROM orbita_outputs WHERE job=$1 AND n>=$2", id, o.from); err != nil {
+				return err
+			}
+			for i, f := range o.list {
+				b, err := json.Marshal(&f)
+				if err != nil {
+					return err
+				}
+				if err := queue("INSERT INTO orbita_outputs (job,n,payload) VALUES ($1,$2,$3)", id, o.from+i, b); err != nil {
+					return err
+				}
+			}
 		}
 		if len(c.release) > 0 {
 			if err := queue("DELETE FROM orbita_ha_claims WHERE job=ANY($1::text[])", c.release); err != nil {

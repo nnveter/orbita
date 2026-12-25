@@ -22,7 +22,7 @@ async function work(Action, props = {}, slow = 60000) {
     throw new SpecError(e.Errors, e.Text);
   }
   if (!res.ok) {
-    const err = Error((await res.text()).trim().slice(0, 500) || 'Ошибка Main');
+    const err = await refusalOf(res, 500);
     err.field = res.headers.get('X-Orbita-Field') || '';
     throw err;
   }
@@ -71,8 +71,14 @@ const paramTypes = { string: 'Строка', number: 'Число', range: 'Ди�
 // an answer may also be a value of the event.
 function paramForm(params, values = {}, events) {
   if (!params?.length) return '<p class="hint">Параметры отсутствуют. Шаблон готов к запуску.</p>';
-  return params
-    .map((p, i) => {
+  // Additional questions fold away; the numbers of the fields stay their own.
+  const shown = params.map((p, i) => [p, i]),
+    main = shown.filter(([p]) => !p.more),
+    more = shown.filter(([p]) => p.more);
+  const field = ([p, i]) => paramField(p, i, values, events);
+  return main.map(field).join('') + (more.length ? `<details class="more wideField"><summary>Дополнительные параметры</summary><div class="grid paramGrid">${more.map(field).join('')}</div></details>` : '');
+}
+function paramField(p, i, values, events) {
       const id = 'pm' + i,
         v = values[p.name] ?? p.default ?? '',
         title = `${esc(p.title || p.name)}${p.required ? ' <span class="req" title="Обязательно">*</span>' : ''}`,
@@ -81,24 +87,24 @@ function paramForm(params, values = {}, events) {
         attrs = `id="${id}" data-param="${esc(p.name)}" data-type="${p.type || 'string'}" ${p.required ? 'required' : ''}`;
       let field;
       if (events && isPh(v)) field = `<input ${attrs} data-type="string" value="${esc(v)}">`;
-      else if (p.type === 'switch') return `<div class="pfield"><label class="check"><input type="checkbox" ${attrs} ${v === true || v === 'true' ? 'checked' : ''}>${title}</label>${hint}<small class="fieldErr" id="${id}E"></small></div>`;
+      else if (p.type === 'switch') return `<div class="pfield switchField"><label class="check"><input type="checkbox" ${attrs} ${v === true || v === 'true' ? 'checked' : ''}>${title}</label>${hint}<small class="fieldErr" id="${id}E"></small></div>`;
       else if (p.type === 'number') field = `<input type="number" inputmode="decimal" ${attrs} ${lim} value="${esc(v)}">`;
       else if (p.type === 'range') field = `<span class="cols rangeIn" ${attrs}>${[['from', 'от'], ['to', 'до'], ['step', 'шаг']].map(([k, t]) => `<span class="unitInput"><input type="number" step="any" data-r="${k}" value="${esc(v?.[k] ?? (k === 'step' ? 1 : ''))}" aria-label="${esc(p.title || p.name)}, ${t}"><span>${t}</span></span>`).join('')}</span>`;
-      else if (p.options?.length) field = `<select ${attrs}>${p.required || p.default != null ? '' : '<option value="">—</option>'}${p.options.map((o) => opt(o, o, v)).join('')}</select>`;
+      else if (p.options?.length) field = `<select ${attrs}>${p.required || p.default != null ? '' : '<option value="">—</option>'}${p.options.map((o, k) => opt(o, p.labels?.[k] || o, v)).join('')}</select>`;
       else if (p.type === 'list') field = `<textarea rows="3" ${attrs} placeholder="По одному значению в строке">${esc(Array.isArray(v) ? v.join('\n') : v)}</textarea>`;
       else if (p.type === 'file' || p.type === 'folder') field = `<span class="pickField"><input type="hidden" ${attrs} value="${esc(v)}"><button type="button" data-pickfor="${id}" data-folders="${p.type === 'folder' ? 1 : 0}">${icon(p.type === 'folder' ? 'folder' : 'file', 16)}<span>${esc(storeTitle(v) || (p.type === 'folder' ? 'Выбрать папку' : 'Выбрать файл'))}</span></button>${v && !p.required ? `<button type="button" class="ghost icon" data-pickclear="${id}" aria-label="Очистить">${icon('close', 14)}</button>` : ''}</span>`;
       else if (p.type === 'secret') field = `<span class="pickField"><select ${attrs}>${secretOptions(v)}</select><button type="button" class="ghost" data-newsecret="${id}">Создать</button></span>`;
       else field = `<input ${attrs} value="${esc(v)}" ${p.max ? `maxlength="${p.max}"` : ''} autocomplete="off">`;
       const extra = events ? `<select class="eventPick" data-eventfor="${id}" aria-label="Подставить из события"><option value="">Из события…</option>${events.map(([k, t]) => `<option value="\${{ ${k} }}">${t}</option>`).join('')}</select>` : '';
       return `<div class="pfield"><label for="${id}">${title}</label>${extra ? `<div class="withEvent">${field}${extra}</div>` : field}${hint}<small class="fieldErr" id="${id}E" role="alert"></small></div>`;
-    })
-    .join('');
 }
+// paramText is an answer in the words of its question.
+const paramText = (p, v) => (p?.type === 'switch' ? (v === true || v === 'true' ? 'Да' : 'Нет') : p?.labels?.[p.options.indexOf(String(v))] || storeTitle(v) || (typeof v === 'object' ? JSON.stringify(v) : String(v)));
 const storeTitle = (id) => {
   if (!id) return '';
   if (isPh(id)) return id;
   if (String(id).startsWith('folder:')) return id.slice(7) || 'Всё хранилище';
-  return (data.Storage?.Files || []).find((f) => f.ID === id)?.Name || id;
+  return storedItem(id)?.Name || id;
 };
 function readParams(box) {
   const out = {};
@@ -135,25 +141,15 @@ function showParamErrors(box, list) {
 }
 // pickStored chooses one file or folder of the storage.
 function pickStored(folders, title, done) {
-  const list = storageInputs().filter((x) => (folders ? x.folder : !x.folder || folders === null));
   modal(title, `<div class="picker"><input type="search" id="psQ" placeholder="Найти" aria-label="Найти" autocomplete="off"><div class="pickList" id="psList"></div></div>`);
-  const paint = () => {
-    const q = $('psQ').value.trim().toLowerCase();
-    $('psList').innerHTML =
-      list
-        .filter((x) => !q || x.Name.toLowerCase().includes(q))
-        .slice(0, 200)
-        .map((x) => `<button type="button" class="pickRow" data-ps="${esc(x.ID)}">${icon(x.folder ? 'folder' : 'file', 16)}<span>${esc(x.Name)}</span><small>${x.folder ? count(x.Files, 'файл', 'файла', 'файлов') + ', ' : ''}${size(x.Size)}</small></button>`)
-        .join('') || '<p class="quiet">Ничего не найдено. <a href="#storage">Открыть хранилище</a></p>';
-  };
-  $('psQ').oninput = paint;
+  itemSearch($('psQ'), $('psList'), folders, pickItemRow, 'Ничего не найдено. <a href="#storage">Открыть хранилище</a>');
   $('psList').onclick = (e) => {
     const b = e.target.closest('[data-ps]');
     if (b) done(b.dataset.ps), closeLayer($('modal'));
   };
-  paint();
   $('psQ').focus();
 }
+const pickItemRow = (x) => `<button type="button" class="pickRow" data-ps="${esc(x.ID)}">${icon(x.folder ? 'folder' : 'file', 16)}<span>${esc(x.Name)}</span><small>${itemNote(x)}</small></button>`;
 document.addEventListener('click', (e) => {
   const b = e.target.closest('[data-pickfor],[data-pickclear],[data-newsecret]');
   if (!b) return;
@@ -173,7 +169,7 @@ document.addEventListener('click', (e) => {
   } else {
     const sel = $(b.dataset.newsecret);
     secretOver((name) => {
-      sel.innerHTML = secretOptions(name);
+      put(sel, secretOptions(name), true);
       sel.dispatchEvent(new Event('change', { bubbles: true }));
     });
   }
@@ -193,7 +189,7 @@ document.addEventListener('change', (e) => {
 function over(title, html) {
   const d = document.createElement('dialog');
   d.className = 'modal';
-  d.innerHTML = `<header><h2>${esc(title)}</h2><button class="ghost icon close" aria-label="Закрыть">${icon('close')}</button></header><div class="body">${html}</div><p class="error" role="alert"></p>`;
+  put(d, `<header><h2>${esc(title)}</h2><button class="ghost icon close" aria-label="Закрыть">${icon('close')}</button></header><div class="body">${html}</div><p class="error" role="alert"></p>`, true);
   document.body.append(d);
   d.querySelector('.close').onclick = () => d.close();
   d.addEventListener('close', () => d.remove());
@@ -203,23 +199,13 @@ function over(title, html) {
 }
 function pickOver(folders, title, done) {
   if (!$('modal').open) return pickStored(folders, title, done);
-  const list = storageInputs().filter((x) => !!x.folder === !!folders);
   const d = over(title, '<div class="picker"><input type="search" placeholder="Найти" aria-label="Найти"><div class="pickList"></div></div>');
-  const q = d.querySelector('input'),
-    box = d.querySelector('.pickList');
-  const paint = () =>
-    (box.innerHTML =
-      list
-        .filter((x) => x.Name.toLowerCase().includes(q.value.trim().toLowerCase()))
-        .slice(0, 200)
-        .map((x) => `<button type="button" class="pickRow" data-ps="${esc(x.ID)}">${icon(x.folder ? 'folder' : 'file', 16)}<span>${esc(x.Name)}</span><small>${size(x.Size)}</small></button>`)
-        .join('') || '<p class="quiet">Ничего не найдено.</p>');
-  q.oninput = paint;
+  const box = d.querySelector('.pickList');
+  itemSearch(d.querySelector('input'), box, !!folders, pickItemRow);
   box.onclick = (e) => {
     const b = e.target.closest('[data-ps]');
     if (b) done(b.dataset.ps), d.close();
   };
-  paint();
 }
 function secretOver(done) {
   const d = over('Новый секрет', '<form class="grid"><label>Имя<input name="n" required maxlength="64" autocomplete="off" spellcheck="false"></label><label>Значение<textarea name="v" rows="3" required autocomplete="off" spellcheck="false"></textarea></label><div class="actions"><button class="primary">Сохранить</button></div></form>');
@@ -266,23 +252,22 @@ let tplQuery = '',
   tplFilter = 'all';
 const has = (t, right) => t.Rights?.includes(right);
 async function templatesPage(box) {
-  if (!templates) box.innerHTML = '<p class="quiet">Загрузка…</p>';
+  if (!templates) put(box, loading, true);
   try {
     await Promise.all([loadTemplates(), loadSecrets()]);
   } catch (err) {
-    box.innerHTML = `<p class="quiet">${esc(err.message)}</p>`;
+    put(box, `<p class="quiet">${esc(err.message)}</p>`, true);
     return;
   }
-  box.innerHTML = `<div class="toolbar"><div class="chips" id="tplChips"></div><div class="tools"><label class="field search"><span data-icon="search">${icon('search', 16)}</span><input type="search" id="tplQ" value="${esc(tplQuery)}" placeholder="Поиск по шаблонам" aria-label="Поиск по шаблонам"></label>${ownCode() ? `<label class="button ghost">${icon('upload', 16)}Импорт<input type="file" hidden id="tplImport" accept=".yaml,.yml,.json"></label><a class="button" href="#new">${icon('plus', 16)}Новый</a>` : ''}</div></div><div class="tplGrid" id="tplGrid"></div>`;
+  put(box, `<div class="toolbar"><div class="chips" id="tplChips"></div><div class="tools"><label class="field search"><span data-icon="search">${icon('search', 16)}</span><input type="search" id="tplQ" value="${esc(tplQuery)}" placeholder="Поиск по шаблонам" aria-label="Поиск по шаблонам"></label>${ownCode() ? `<label class="button ghost">${icon('upload', 16)}Импорт<input type="file" hidden id="tplImport" accept=".yaml,.yml,.json"></label><a class="button" href="#new">${icon('plus', 16)}Новый</a>` : ''}</div></div><div class="tplGrid" id="tplGrid"></div>`, true);
   const paint = () => {
     const q = tplQuery.toLowerCase();
     const kinds = [['all', 'Все', () => true], ['mine', 'Мои', (t) => t.Mine], ['shared', 'Общие', (t) => !t.Builtin && (t.Shared || !t.Mine)], ['builtin', 'Встроенные', (t) => t.Builtin]];
-    $('tplChips').innerHTML = kinds.map(([k, t, f]) => `<button aria-pressed="${tplFilter === k}" data-tplfilter="${k}">${t}<em>${templates.filter(f).length}</em></button>`).join('');
+    put($('tplChips'), kinds.filter(([k, , f]) => k === 'all' || k === tplFilter || templates.some(f)).map(([k, t, f]) => `<button aria-pressed="${tplFilter === k}" data-tplfilter="${k}">${t}<em>${templates.filter(f).length}</em></button>`).join(''), true);
     const list = templates.filter(kinds.find(([k]) => k === tplFilter)[2]).filter((t) => !q || [t.Name, t.Description, t.About?.category].join(' ').toLowerCase().includes(q));
-    $('tplGrid').innerHTML =
-      list
+    put($('tplGrid'), list
         .map((t) => `<a class="tplCard" href="#new/templates/${t.ID}"><span class="ic">${icon(t.About?.icon && paths[t.About.icon] ? t.About.icon : t.Kind === 'chain' ? 'share' : 'tasks', 20)}</span><b>${esc(t.Name)}</b><small>${esc(t.Description || '')}</small><span class="tags">${t.Builtin ? '<i>Встроенный</i>' : t.Mine ? '<i>Мой</i>' : `<i>${esc(t.OwnerName || 'Администратор')}</i>`}${t.Kind === 'chain' ? '<i>Цепочка</i>' : ''}${t.Approved ? '<i class="ok">Утверждён</i>' : ''}</span></a>`)
-        .join('') || `<p class="quiet">${templates.length ? 'Ничего не найдено.' : 'Шаблоны отсутствуют.'}</p>`;
+        .join('') || `<p class="quiet">${templates.length ? 'Ничего не найдено.' : 'Шаблоны отсутствуют.'}</p>`, true);
   };
   paint();
   $('tplQ').oninput = (e) => ((tplQuery = e.target.value), paint());
@@ -304,12 +289,12 @@ async function templatesPage(box) {
 }
 let tplOpen = null; // { t, params, trial }
 async function templatePage(box, id) {
-  box.innerHTML = '<p class="quiet">Загрузка…</p>';
+  put(box, loading, true);
   let t;
   try {
     [t] = await Promise.all([work('template', { ID: id }), loadSecrets()]);
   } catch (err) {
-    box.innerHTML = `<p class="quiet">${esc(err.message)} <a href="#new/templates">Все шаблоны</a></p>`;
+    put(box, `<p class="quiet">${esc(err.message)} <a href="#new/templates">Все шаблоны</a></p>`, true);
     return;
   }
   if (location.hash !== '#new/templates/' + id) return;
@@ -319,9 +304,9 @@ async function templatePage(box, id) {
   const facts = [['Вход', a.inputs], ['Результат', a.outputs], ['Требуется', a.needs], ['Устройства', a.devices], ['Ограничения', a.limits]].filter(([, v]) => v);
   const canApprove = may('templates.approve');
   const cur = t.Items?.[0];
-  box.innerHTML = `<div class="nt tplRun"><div class="ntForm"><p class="ntBack"><a href="#new/templates">${icon('undo', 16)}Шаблоны</a><b>${esc(t.Name)}</b></p>
+  put(box, `<div class="nt tplRun"><div class="ntForm"><p class="ntBack"><a href="#new/templates">${icon('undo', 16)}Шаблоны</a><b>${esc(t.Name)}</b></p>
 <p class="lead">${esc(t.Description || '')}</p>
-<form id="tplForm" class="ntSect" novalidate><h2>Параметры запуска</h2><div class="grid">${paramForm(t.Params, keep)}</div></form>
+<form id="tplForm" class="ntSect" novalidate><h2>Параметры запуска</h2><div class="grid paramGrid">${paramForm(t.Params, keep)}</div></form>
 ${facts.length ? `<section class="ntSect"><h2>О шаблоне</h2><dl class="facts">${facts.map(([k, v]) => `<dt>${k}</dt><dd>${esc(v)}</dd>`).join('')}</dl></section>` : ''}
 <section class="ntSect"><h2>Действия</h2><div class="row">
 <button type="button" data-tpl="schedule">${icon('clock', 16)}По расписанию</button><button type="button" data-tpl="rule">${icon('repeat', 16)}По событию</button>
@@ -331,8 +316,8 @@ ${!t.Builtin && t.Items?.length && has(t, 'view') ? `<button type="button" data-
 ${!t.Builtin && has(t, 'publish') ? `<button type="button" data-tpl="access">${icon('users', 16)}Доступ</button>` : ''}
 ${canApprove && cur ? (cur.Approved ? `<button type="button" data-tpl="unapprove">Снять утверждение</button>` : `<button type="button" data-tpl="approve">${icon('shield', 16)}Утвердить версию ${cur.N}</button>`) : ''}
 ${!t.Builtin && (t.Mine || role !== 'tenant') ? `<button type="button" class="danger" data-tpl="delete">${icon('trash', 16)}Удалить</button>` : ''}</div>
-<p class="hint">${t.Approved ? `Версия ${t.Approved} утверждена: её могут запускать пользователи без права на собственный код.` : 'Неутверждённый шаблон могут запускать только пользователи с правом на собственный код.'}</p></section></div>
-<aside class="ntPlan" aria-label="План выполнения"><h2>План выполнения</h2><div id="tplPlan"></div><p id="tplState" class="ntState" role="status"></p><div class="planActs"><button type="button" class="primary wide" data-tpl="run">${icon('play', 16)}Запустить</button>${t.Kind === 'task' ? '<button type="button" class="wide" data-tpl="trial">Пробный запуск</button>' : ''}</div><p class="error" id="tplError" role="alert"></p></aside></div>`;
+${canApprove ? `<p class="hint">${t.Approved ? `Версия ${t.Approved} утверждена и доступна пользователям без права на собственный код.` : 'Без утверждения шаблон доступен только пользователям с правом на собственный код.'}</p>` : ''}</section></div>
+<aside class="ntPlan" aria-label="План выполнения"><h2>План выполнения</h2><div id="tplPlan"></div><p id="tplState" class="ntState" role="status"></p><div class="planActs"><button type="button" class="primary wide" data-tpl="run">${icon('play', 16)}Запустить</button>${t.Kind === 'task' ? '<button type="button" class="wide" data-tpl="trial">Пробный запуск</button>' : ''}</div><p class="error" id="tplError" role="alert"></p></aside></div>`, true);
   const form = $('tplForm');
   form.oninput = form.onchange = () => {
     tplOpen.values = readParams(form);
@@ -445,7 +430,7 @@ function versionsDialog(t) {
       const n = +b.dataset.vdiff,
         prev = t.Items[t.Items.findIndex((v) => v.N === n) + 1].N;
       const { Lines } = await work('diff', { ID: t.ID, Version: prev, Other: n });
-      $('vDiff').innerHTML = `<h3>Изменения с версии ${prev} до ${n}</h3><pre class="diff">${Lines.filter((l, i) => l[0] !== ' ' || Lines.slice(Math.max(0, i - 2), i + 3).some((x) => x[0] !== ' ')).map((l) => `<span class="${{ '+': 'add', '-': 'del' }[l[0]] || ''}">${esc(l)}</span>`).join('\n') || 'Отличий нет'}</pre>`;
+      put($('vDiff'), `<h3>Изменения с версии ${prev} до ${n}</h3><pre class="diff">${Lines.filter((l, i) => l[0] !== ' ' || Lines.slice(Math.max(0, i - 2), i + 3).some((x) => x[0] !== ' ')).map((l) => `<span class="${{ '+': 'add', '-': 'del' }[l[0]] || ''}">${esc(l)}</span>`).join('\n') || 'Отличий нет'}</pre>`, true);
     } catch (err) {
       fail(err);
     }
@@ -478,16 +463,15 @@ document.addEventListener('click', (e) => {
 function paramsEditor(list, done) {
   let rows = structuredClone(list || []);
   const paint = () => {
-    $('peRows').innerHTML =
-      rows
+    put($('peRows'), rows
         .map(
           (p, i) => `<fieldset class="peRow" data-i="${i}"><div class="cols"><label>Имя<input data-k="name" value="${esc(p.name || '')}" maxlength="40" spellcheck="false" placeholder="folder"></label><label>Название<input data-k="title" value="${esc(p.title || '')}"></label><label>Тип<select data-k="type">${Object.entries(paramTypes).map(([k, t]) => opt(k, t, p.type || 'string')).join('')}</select></label></div>
 <div class="cols">${p.type === 'secret' ? '' : `<label>По умолчанию<input data-k="default" value="${esc(p.type === 'range' && p.default ? `${p.default.from}..${p.default.to}${p.default.step ? '/' + p.default.step : ''}` : Array.isArray(p.default) ? p.default.join(', ') : p.default ?? '')}" placeholder="${{ range: '1..10/2', list: 'a, b, c', switch: 'true или false' }[p.type] || ''}"></label>`}${['number', 'range', 'string', undefined].includes(p.type) ? `<label>${p.type === 'number' || p.type === 'range' ? 'От' : 'Длина от'}<input type="number" step="any" data-k="min" value="${p.min ?? ''}"></label><label>${p.type === 'number' || p.type === 'range' ? 'До' : 'до'}<input type="number" step="any" data-k="max" value="${p.max ?? ''}"></label>` : ''}${['string', 'list', undefined].includes(p.type) ? `<label>Варианты<input data-k="options" value="${esc((p.options || []).join(', '))}" placeholder="через запятую"></label>` : ''}</div>
 <label>Подсказка<input data-k="hint" value="${esc(p.hint || '')}"></label><div class="row"><label class="check"><input type="checkbox" data-k="required" ${p.required ? 'checked' : ''}>Обязательный</label>${p.type === 'number' ? `<label class="check"><input type="checkbox" data-k="integer" ${p.integer ? 'checked' : ''}>Целое</label>` : ''}<button type="button" class="ghost danger" data-pedel>Удалить</button></div></fieldset>`,
         )
-        .join('') || '<p class="hint">Параметры отсутствуют.</p>';
+        .join('') || '<p class="hint">Параметры отсутствуют.</p>', true);
   };
-  formModal('Параметры шаблона', `<form class="grid"><p class="hint">Подставьте параметр в поле задачи как <code>\${{ имя }}</code>. Программа также получит его в переменной <code>PARAM_ИМЯ</code>. Код, образ и репозиторий от параметров не зависят.</p><div id="peRows" class="grid"></div><button type="button" class="ghost fit" id="peAdd">${icon('plus', 16)}Добавить параметр</button><div class="actions"><button class="primary">Готово</button></div></form>`, async () => {
+  formModal('Параметры шаблона', `<form class="grid"><p class="hint">Параметр подставляется в поле задачи как <code>\${{ имя }}</code>. Программа также получит его в переменной <code>PARAM_ИМЯ</code>. Код, образ и репозиторий от параметров не зависят.</p><div id="peRows" class="grid"></div><button type="button" class="ghost fit" id="peAdd">${icon('plus', 16)}Добавить параметр</button><div class="actions"><button class="primary">Готово</button></div></form>`, async () => {
     const names = new Set();
     for (const p of rows) {
       if (!/^[A-Za-z][A-Za-z0-9_]{0,39}$/.test(p.name || '')) throw Error('Имя параметра — латинские буквы, цифры и _');
@@ -507,7 +491,7 @@ function paramsEditor(list, done) {
       p = rows[+e.target.closest('[data-i]').dataset.i],
       v = e.target.type === 'checkbox' ? e.target.checked : e.target.value.trim();
     if (k === 'min' || k === 'max') v === '' ? delete p[k] : (p[k] = +v);
-    else if (k === 'options') p.options = v ? v.split(',').map((x) => x.trim()).filter(Boolean) : undefined;
+    else if (k === 'options') delete p.labels, p.options = v ? v.split(',').map((x) => x.trim()).filter(Boolean) : undefined;
     else if (k === 'default') {
       const r = /^(-?[\d.]+)\.\.(-?[\d.]+)(?:\/(-?[\d.]+))?$/.exec(v);
       p.default = v === '' ? undefined : p.type === 'number' ? +v.replace(',', '.') : p.type === 'switch' ? v === 'true' : p.type === 'list' && !p.options?.length ? v.split(',').map((x) => x.trim()).filter(Boolean) : p.type === 'range' && r ? { from: +r[1], to: +r[2], ...(r[3] ? { step: +r[3] } : {}) } : v;
@@ -523,7 +507,7 @@ function paramsEditor(list, done) {
 const zones = () => ['', ...(Intl.supportedValuesOf?.('timeZone') || ['Europe/Moscow', 'UTC'])];
 const overlaps = { '': 'Запустить параллельно', skip: 'Пропустить запуск', queue: 'Запустить после завершения', replace: 'Отменить предыдущий' };
 const taskPresets = [['*/15 * * * *', 'Каждые 15 минут'], ['0 * * * *', 'Каждый час'], ['0 3 * * *', 'Каждый день в 3:00'], ['0 9 * * 1-5', 'По будням в 9:00'], ['0 0 * * 0', 'Каждое воскресенье']];
-const schedFields = (s = {}) => `<label>Повторять<select id="sdPreset"><option value="">Своё расписание</option>${taskPresets.map(([v, t]) => opt(v, t, s.Cron || '')).join('')}</select></label>
+const schedFields = (s = { Cron: taskPresets[2][0] }) => `<label>Повторять<select id="sdPreset"><option value="">Своё расписание</option>${taskPresets.map(([v, t]) => opt(v, t, s.Cron || '')).join('')}</select></label>
 <label>Расписание cron<input id="sdCron" value="${esc(s.Cron || '')}" placeholder="минута час день месяц день-недели" required autocomplete="off" spellcheck="false"></label>
 <label>Часовой пояс<input id="sdZone" list="sdZones" value="${esc(s.Zone || Intl.DateTimeFormat().resolvedOptions().timeZone || '')}" placeholder="Как на Main"></label><datalist id="sdZones">${zones().filter(Boolean).map((z) => `<option value="${z}">`).join('')}</datalist>
 <label>Если предыдущий запуск не завершён<select id="sdOverlap">${Object.entries(overlaps).map(([k, t]) => opt(k, t, s.Overlap || '')).join('')}</select></label><div id="sdNext" class="hint" role="status"></div>`;
@@ -562,7 +546,7 @@ function editSchedule(s) {
   });
   bindSched();
 }
-const ruleKinds = { storage: 'Файл в хранилище', github: 'Обновление GitHub', finished: 'Завершение задачи', http: 'HTTP-запрос' };
+const ruleKinds = { storage: 'Новый файл', github: 'Обновление GitHub', finished: 'Завершение задачи', http: 'HTTP-запрос' };
 const eventFields = {
   storage: [['event.file', 'Файл'], ['event.folder', 'Папка файла'], ['event.name', 'Имя файла'], ['event.stem', 'Имя без расширения'], ['event.path', 'Полный путь'], ['event.size', 'Размер']],
   github: [['event.sha', 'Коммит'], ['event.branch', 'Ветка'], ['event.message', 'Сообщение'], ['event.author', 'Автор']],
@@ -590,14 +574,14 @@ async function openRule(r = {}, folder) {
 <div class="lbl">Условие запуска</div>${tabsRow('ruOn', Object.entries(ruleKinds), r.On, 'Событие')}
 ${
   {
-    storage: `<div class="pfield"><label for="ruFolder">Папка</label><span class="pickField"><input id="ruFolder" value="${esc(r.Folder || '')}" list="ruFolders" placeholder="Всё хранилище"><datalist id="ruFolders">${storageInputs().filter((x) => x.folder).map((x) => `<option value="${esc(x.Name)}">`).join('')}</datalist></span></div><label>Расширения<input id="ruExts" value="${esc((r.Exts || []).join(', '))}" placeholder="Любые, например: csv, xlsx"></label><label class="check"><input type="checkbox" id="ruFlat" ${r.Flat ? 'checked' : ''}>Не учитывать вложенные папки</label><p class="hint">Правило применяется к новым файлам и новым версиям. Файлы, созданные запуском этого же правила, пропускаются.</p>`,
-    github: `<label>Репозиторий<input id="ruRepo" value="${esc(r.Repo || '')}" placeholder="owner/name" required></label><label>Ветка<input id="ruBranch" value="${esc(r.Branch || '')}" placeholder="Основная"></label><div class="pfield"><label for="ruToken">Токен для приватного репозитория</label><span class="pickField"><select id="ruToken">${secretOptions(r.Token)}</select><button type="button" class="ghost" data-newsecret="ruToken">Создать</button></span></div><label>Только изменения в папках<input id="ruPaths" value="${esc((r.Paths || []).join(', '))}" placeholder="Любые, например: src, data"></label><p class="hint">Новые коммиты проверяются раз в минуту. Для немедленного запуска добавьте в GitHub вебхук с адресом правила.</p>`,
+    storage: `<div class="pfield"><label for="ruFolder">Папка</label><span class="pickField"><input id="ruFolder" value="${esc(r.Folder || '')}" list="ruFolders" placeholder="Всё хранилище"><datalist id="ruFolders" data-folders>${folderOptions()}</datalist></span></div><label>Расширения<input id="ruExts" value="${esc((r.Exts || []).join(', '))}" placeholder="Любые, например: csv, xlsx"></label><label class="check"><input type="checkbox" id="ruFlat" ${r.Flat ? 'checked' : ''}>Не учитывать вложенные папки</label><p class="hint">Правило применяется к новым файлам и новым версиям. Файлы, созданные запуском этого же правила, пропускаются.</p>`,
+    github: `<label>Репозиторий<input id="ruRepo" value="${esc(r.Repo || '')}" placeholder="owner/name" required></label><label>Ветка<input id="ruBranch" value="${esc(r.Branch || '')}" placeholder="Основная"></label><div class="pfield"><label for="ruToken">Токен для закрытого репозитория</label><span class="pickField"><select id="ruToken">${secretOptions(r.Token)}</select><button type="button" class="ghost" data-newsecret="ruToken">Создать</button></span></div><label>Только изменения в папках<input id="ruPaths" value="${esc((r.Paths || []).join(', '))}" placeholder="Любые, например: src, data"></label><p class="hint">Новые коммиты проверяются раз в минуту. Для немедленного запуска добавьте в GitHub вебхук с адресом правила.</p>`,
     finished: `<label>В названии есть<input id="ruMatch" value="${esc(r.Match || '')}" placeholder="Любая задача или цепочка"></label><label>Результат<select id="ruResult">${opt('', 'Любой', r.Result || '')}${opt('done', 'Успешно', r.Result)}${opt('failed', 'С ошибкой', r.Result)}</select></label>`,
     http: `<p class="hint">Правилу назначаются адрес и ключ. Запрос POST с заголовком <code>Authorization: Bearer КЛЮЧ</code> начнёт запуск. Тело JSON доступно в параметрах, повтор с тем же <code>Idempotency-Key</code> не создаст второй запуск.</p>`,
   }[r.On]
 }
 <div class="lbl">Запускаемое описание</div>${r.Launch.Text ? '<p class="hint">Собственное описание, сохранённое в правиле.</p>' : `<select id="ruTpl" aria-label="Шаблон" required><option value="">Выберите шаблон</option>${runnable.map((x) => opt(x.ID, x.Name, r.Launch.Template)).join('')}</select>`}
-<div id="ruParams" class="grid">${t ? paramForm(t.Params, r.Launch.Params, eventFields[r.On]) : ''}</div>
+<div id="ruParams" class="grid paramGrid">${t ? paramForm(t.Params, r.Launch.Params, eventFields[r.On]) : ''}</div>
 <details><summary>Ограничения</summary><div class="cols"><label>Одновременно запусков<input id="ruActive" type="number" min="1" max="100" value="${r.MaxActive || 5}"></label><label>В час, не больше<input id="ruHour" type="number" min="1" max="2000" value="${r.MaxHour || 120}"></label></div><p class="hint">Остальные события обрабатываются в порядке очереди.</p></details>
 <div class="actions"><button class="primary">${r.ID ? 'Сохранить' : 'Создать'}</button></div></form>`,
       async () => {
@@ -666,14 +650,14 @@ function editText(text, tpl) {
 }
 function configPage(box) {
   if (!cfg.text) cfg.text = cfgStart;
-  box.innerHTML = `<div class="nt cfg"><div class="ntForm">${cfg.tpl ? `<p class="fit slim">Изменяется шаблон «${esc(cfg.tpl.Name)}», версия ${cfg.tpl.Version}.</p>` : ''}<div class="toolbar"><div class="segmented" role="radiogroup" aria-label="Формат"><label><input type="radio" name="cfgF" value="yaml" ${cfg.format === 'yaml' ? 'checked' : ''}>YAML</label><label><input type="radio" name="cfgF" value="json" ${cfg.format === 'json' ? 'checked' : ''}>JSON</label></div><div class="tools"><label class="button ghost">${icon('upload', 16)}Импорт<input type="file" hidden id="cfgImport" accept=".yaml,.yml,.json"></label><button type="button" class="ghost" data-cfg="export">${icon('download', 16)}Экспорт</button><button type="button" class="ghost" data-cfg="form">${icon('settings', 16)}Открыть в форме</button></div></div>
+  put(box, `<div class="nt cfg"><div class="ntForm">${cfg.tpl ? `<p class="fit slim">Изменяется шаблон «${esc(cfg.tpl.Name)}», версия ${cfg.tpl.Version}.</p>` : ''}<div class="toolbar"><div class="segmented" role="radiogroup" aria-label="Формат"><label><input type="radio" name="cfgF" value="yaml" ${cfg.format === 'yaml' ? 'checked' : ''}>YAML</label><label><input type="radio" name="cfgF" value="json" ${cfg.format === 'json' ? 'checked' : ''}>JSON</label></div><div class="tools"><label class="button ghost">${icon('upload', 16)}Импорт<input type="file" hidden id="cfgImport" accept=".yaml,.yml,.json"></label><button type="button" class="ghost" data-cfg="export">${icon('download', 16)}Экспорт</button><button type="button" class="ghost" data-cfg="form">${icon('settings', 16)}Открыть в форме</button></div></div>
 <div class="codeBox cfgBox"><div class="gutter" id="cfgLines" aria-hidden="true"></div><textarea id="cfgText" class="code" spellcheck="false" autocapitalize="off" wrap="off" aria-label="Описание">${esc(cfg.text)}</textarea></div>
-<ul class="errList" id="cfgErrors" role="alert"></ul><form id="cfgParams" class="grid" novalidate></form></div>
-<aside class="ntPlan" aria-label="План выполнения"><h2>План выполнения</h2><div id="cfgPlan"></div><p id="cfgState" class="ntState" role="status"></p><div class="planActs"><button type="button" class="primary wide" data-cfg="run">${icon('play', 16)}Запустить</button><button type="button" class="wide" data-cfg="trial">Пробный запуск</button><button type="button" class="wide" data-cfg="check">Проверить</button>${ownCode() ? `<button type="button" class="wide" data-cfg="save">${icon('copy', 16)}${cfg.tpl ? 'Сохранить новую версию' : 'Сохранить шаблон'}</button>` : ''}</div><p class="error" id="cfgError" role="alert"></p></aside></div>`;
+<ul class="errList" id="cfgErrors" role="alert"></ul><form id="cfgParams" class="grid paramGrid" novalidate></form></div>
+<aside class="ntPlan" aria-label="План выполнения"><h2>План выполнения</h2><div id="cfgPlan"></div><p id="cfgState" class="ntState" role="status"></p><div class="planActs"><button type="button" class="primary wide" data-cfg="run">${icon('play', 16)}Запустить</button><button type="button" class="wide" data-cfg="trial">Пробный запуск</button><button type="button" class="wide" data-cfg="check">Проверить</button>${ownCode() ? `<button type="button" class="wide" data-cfg="save">${cfg.tpl ? 'Сохранить новую версию' : 'Сохранить шаблон'}</button>` : ''}</div><p class="error" id="cfgError" role="alert"></p></aside></div>`, true);
   const t = $('cfgText');
   const lines = () => {
     const n = t.value.split('\n').length;
-    $('cfgLines').innerHTML = Array.from({ length: n }, (_, i) => `<span class="${cfg.bad?.has(i + 1) ? 'bad' : ''}">${i + 1}</span>`).join('');
+    put($('cfgLines'), Array.from({ length: n }, (_, i) => `<span class="${cfg.bad?.has(i + 1) ? 'bad' : ''}">${i + 1}</span>`).join(''), true);
     $('cfgLines').scrollTop = t.scrollTop;
   };
   cfg.paintLines = lines;
@@ -730,7 +714,7 @@ function showConfigErrors(list) {
   if (!$('cfgErrors')) return;
   cfg.bad = new Set(list.map((e) => e.Line).filter(Boolean));
   cfg.paintLines?.();
-  $('cfgErrors').innerHTML = list.map((e) => `<li>${e.Line ? `<button type="button" class="link" data-line="${e.Line}">Строка ${e.Line}</button> ` : ''}${e.Field ? `<code>${esc(e.Field)}</code> ` : ''}${esc(e.Text)}</li>`).join('');
+  put($('cfgErrors'), list.map((e) => `<li>${e.Line ? `<button type="button" class="link" data-line="${e.Line}">Строка ${e.Line}</button> ` : ''}${e.Field ? `<code>${esc(e.Field)}</code> ` : ''}${esc(e.Text)}</li>`).join(''), true);
 }
 async function checkConfig() {
   const text = cfg.text;
@@ -741,7 +725,7 @@ async function checkConfig() {
     if ($('cfgParams').dataset.sig !== sig) {
       if (JSON.stringify(Doc.params || []).includes('"secret"')) await loadSecrets();
       $('cfgParams').dataset.sig = sig;
-      $('cfgParams').innerHTML = Doc.params?.length ? `<h2>Параметры</h2>${paramForm(Doc.params, cfg.params)}` : '';
+      put($('cfgParams'), Doc.params?.length ? `<h2 class="wideField">Параметры</h2>${paramForm(Doc.params, cfg.params)}` : '', true);
     }
     if (Errors?.length) {
       showConfigErrors(Errors);

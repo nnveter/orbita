@@ -166,11 +166,11 @@ func (q *queue) failLostMesh(now time.Time) {
 			continue
 		}
 		if db == nil {
-			c := q.database
-			c.Jobs = slices.Clone(q.Jobs)
+			c := q.edit()
 			db = &c
 		}
-		db.Jobs[i].Attempts = db.Jobs[i].Retries // one part cannot start over alone
+		x := db.touch(i)
+		x.Attempts = x.Retries // one part cannot start over alone
 		msg := "узел Mesh " + root.MeshSite.Name + " отключился. Повторите группу целиком"
 		if root.Retries > 0 {
 			msg = "узел Mesh " + root.MeshSite.Name + " отключился. Группа запущена заново автоматически"
@@ -188,10 +188,11 @@ func (q *queue) failLostMesh(now time.Time) {
 		}
 	}
 	// Parts often fail before the loss of the device is noticed.
-	for _, j := range q.Jobs {
+	for at := range q.Jobs {
+		j := &q.Jobs[at]
 		if j.Plan != nil && j.State == "failed" && j.Retries > 0 && j.MeshSite != nil && !j.MeshSite.Again && now.Unix()-j.Finished < 120 &&
-			!q.meshOnline(j) && now.Sub(q.started) > leaseTTL+15*time.Second && !slices.ContainsFunc(again, func(r Job) bool { return r.ID == j.ID }) {
-			again = append(again, j)
+			!q.meshOnline(*j) && now.Sub(q.started) > leaseTTL+15*time.Second && !slices.ContainsFunc(again, func(r Job) bool { return r.ID == j.ID }) {
+			again = append(again, *j)
 			q.note("mesh-lost", j.Name, j.MeshSite.Name)
 		}
 	}

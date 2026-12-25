@@ -12,6 +12,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 	"time"
@@ -29,8 +30,8 @@ func (q *queue) api(admin, worker string) http.Handler {
 
 // agentStorage are the paths under /storage/ agents use.
 var agentStorage = map[string]string{
-	"/storage/tunnel": "storage-tunnel", "/storage/output": "storage-output", "/storage/imported": "storage-imported",
-	"/storage/attached": "storage-attached", "/storage/chunk-key": "storage-chunk-key",
+	"/storage/tunnel": "storage-tunnel", "/storage/output": "storage-output", "/storage/direct": "storage-direct", "/storage/imported": "storage-imported",
+	"/storage/attached": "storage-attached", "/storage/map": "storage-map", "/storage/chunk-key": "storage-chunk-key",
 	"/keep/get": "keep-get", "/keep/put": "keep-put", "/keep/report": "keep-report",
 	"/sync/list": "sync-list", "/sync/get": "sync-get", "/sync/sum": "sync-sum", "/sync/put": "sync-put", "/sync/delete": "sync-delete", "/sync/report": "sync-report",
 	"/run/files": "run-files", "/run/file": "run-file", "/run/put": "run-put", "/run/remove": "run-remove", "/run/move": "run-move",
@@ -263,7 +264,7 @@ func (s *server) agentRequest(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Неверный ключ устройства", 401)
 		return
 	}
-	if !safeName.MatchString(p.Name) || len(p.Session) < 16 || len(p.Session) > 80 || len(p.Profiles) > 64 || len(p.GPU) > 256 || len(p.OS) > 32 || len(p.Version) > 32 || len(p.Active) > 2*maxAssigned || p.WaitMS < 0 || !p.Resources.valid() {
+	if !safeName.MatchString(p.Name) || len(p.Session) < 16 || len(p.Session) > 80 || len(p.Profiles) > 64 || len(p.GPU) > 256 || len(p.OS) > 32 || len(p.Version) > 32 || p.WaitMS < 0 || !p.Resources.valid() {
 		q.Unlock()
 		http.Error(w, "Некорректный агент", 400)
 		return
@@ -450,11 +451,11 @@ func (s *server) panelRequest(w http.ResponseWriter, r *http.Request) {
 			out, err = q.purgeOwned(t.ID)
 		case strings.HasPrefix(a.Action, "schedule"):
 			out, err = q.scheduleAction(a, t, now)
-		case a.Action != "detail" && a.Action != "why" && a.Action != "cancel" && a.Action != "priority" && a.Action != "hold" && a.Action != "release" && a.Action != "continue" && a.Action != "repeat" && a.Action != "repeat-failed" && a.Action != "delete":
+		case a.Action != "detail" && a.Action != "why" && a.Action != "cancel" && a.Action != "priority" && a.Action != "hold" && a.Action != "release" && a.Action != "continue" && a.Action != "repeat" && a.Action != "repeat-failed" && a.Action != "redo" && a.Action != "delete":
 			err = bad("Только для администратора")
 		case !q.owns(t, a.ID):
 			err = bad("Задача не найдена")
-		case a.Action == "repeat" || a.Action == "repeat-failed" || a.Action == "continue":
+		case a.Action == "repeat" || a.Action == "repeat-failed" || a.Action == "redo" || a.Action == "continue":
 			j, _ := q.find(a.ID)
 			if err = q.checkRuns(t, q.runsOf(j, a.WholeSeries), now); err == nil {
 				out, err = q.action(a, now)
@@ -473,17 +474,17 @@ func (s *server) panelRequest(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "Задача не найдена", 404)
 			return
 		}
-		text := q.output(j)
-		if text == "" && j.Pi != 0 {
-			text = fmt.Sprintf("%.15f", j.Pi)
-		}
-		if text == "" && j.Error != "" {
-			text = j.Error
+		text := q.said(j)
+		if text.size == 0 && j.Error != "" {
+			text.text = j.Error
 		}
 		q.Unlock()
+		http.NewResponseController(w).SetWriteDeadline(time.Time{})
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		w.Header().Set("Content-Disposition", `attachment; filename="orbita-`+j.ID+`.txt"`)
-		io.WriteString(w, text)
+		rd := q.openText(text)
+		defer rd.Close()
+		http.ServeContent(w, r, "", time.Time{}, rd)
 		return
 	default:
 		q.Unlock()
@@ -613,7 +614,7 @@ func (s *server) submitRequest(w http.ResponseWriter, r *http.Request, user, bos
 	writeReply(w, out, e)
 }
 
-var mimes = map[string]string{"/": "text/html; charset=utf-8", "/connect": "text/html; charset=utf-8", "/connect.js": "text/javascript; charset=utf-8", "/app.js": "text/javascript; charset=utf-8", "/style.css": "text/css; charset=utf-8", "/latin.woff2": "font/woff2", "/cyrillic.woff2": "font/woff2", "/art.js": "text/javascript; charset=utf-8", "/favicon.svg": "image/svg+xml", "/theme.js": "text/javascript; charset=utf-8", "/hosting.js": "text/javascript; charset=utf-8", "/users.js": "text/javascript; charset=utf-8", "/roles.js": "text/javascript; charset=utf-8", "/storage.js": "text/javascript; charset=utf-8", "/project.js": "text/javascript; charset=utf-8", "/newtask.js": "text/javascript; charset=utf-8", "/work.js": "text/javascript; charset=utf-8", "/chains.js": "text/javascript; charset=utf-8", "/keep.js": "text/javascript; charset=utf-8", "/files.js": "text/javascript; charset=utf-8", "/settings.js": "text/javascript; charset=utf-8", "/network.js": "text/javascript; charset=utf-8", "/devices.js": "text/javascript; charset=utf-8"}
+var mimes = map[string]string{"/": "text/html; charset=utf-8", "/connect": "text/html; charset=utf-8", "/connect.js": "text/javascript; charset=utf-8", "/app.js": "text/javascript; charset=utf-8", "/style.css": "text/css; charset=utf-8", "/latin.woff2": "font/woff2", "/cyrillic.woff2": "font/woff2", "/art.js": "text/javascript; charset=utf-8", "/morph.js": "text/javascript; charset=utf-8", "/favicon.svg": "image/svg+xml", "/theme.js": "text/javascript; charset=utf-8", "/hosting.js": "text/javascript; charset=utf-8", "/users.js": "text/javascript; charset=utf-8", "/roles.js": "text/javascript; charset=utf-8", "/storage.js": "text/javascript; charset=utf-8", "/lists.js": "text/javascript; charset=utf-8", "/project.js": "text/javascript; charset=utf-8", "/newtask.js": "text/javascript; charset=utf-8", "/work.js": "text/javascript; charset=utf-8", "/chains.js": "text/javascript; charset=utf-8", "/keep.js": "text/javascript; charset=utf-8", "/files.js": "text/javascript; charset=utf-8", "/settings.js": "text/javascript; charset=utf-8", "/network.js": "text/javascript; charset=utf-8", "/devices.js": "text/javascript; charset=utf-8"}
 
 // serveModule streams a leased task's WASI module. Called with q locked.
 func (q *queue) serveModule(w http.ResponseWriter, r *http.Request, p Poll, key string) {
@@ -637,7 +638,7 @@ func (q *queue) serveModule(w http.ResponseWriter, r *http.Request, p Poll, key 
 	}
 	defer rd.Close()
 	if r.URL.Query().Get("raw") != "1" {
-		data, err := io.ReadAll(io.LimitReader(rd, maxCode+1))
+		data, err := io.ReadAll(io.LimitReader(rd, maxInline+1))
 		writeReply(w, data, err) // JSON with base64 for agents before 1.3
 		return
 	}
@@ -649,7 +650,14 @@ func (q *queue) serveModule(w http.ResponseWriter, r *http.Request, p Poll, key 
 
 func writeReply(w http.ResponseWriter, out any, err error) {
 	if err != nil {
+		if isDiskFull(err) {
+			err = errMainFull
+		}
 		if isBad(err) {
+			var more detailed
+			if errors.As(err, &more) && more.Detail != "" {
+				w.Header().Set("X-Orbita-Detail", url.QueryEscape(more.Detail))
+			}
 			var at fieldError
 			if errors.As(err, &at) {
 				w.Header().Set("X-Orbita-Field", at.Field)

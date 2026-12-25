@@ -10,9 +10,11 @@
     <link rel="preload" href="/cyrillic.woff2" as="font" type="font/woff2" crossorigin />
     <link rel="stylesheet" href="/style.css" />
     <script defer src="/art.js"></script>
+    <script defer src="/morph.js"></script>
     <script defer src="/app.js"></script>
     <script defer src="/users.js"></script>
     <script defer src="/roles.js"></script>
+    <script defer src="/lists.js"></script>
     <script defer src="/storage.js"></script>
     <script defer src="/devices.js"></script>
     <script defer src="/network.js"></script>
@@ -53,11 +55,11 @@
       <aside class="rail">
         <a href="#home" class="brand" aria-label="Орбита, обзор"><span class="mark" aria-hidden="true"><i></i></span><b>Орбита</b></a>
         <nav aria-label="Разделы">
-          <a href="#home"><span data-icon="overview"></span><b>Обзор</b></a>
+          <a class="main" href="#home"><span data-icon="overview"></span><b>Обзор</b></a>
           <small class="navGroup">Работа</small>
-          <a href="#jobs"><span data-icon="tasks"></span><b>Задачи</b><em id="navJobs"></em></a>
-          <a href="#hosting"><span data-icon="globe"></span><b>Хостинг</b><em id="navHosting"></em></a>
-          <a href="#storage"><span data-icon="storage"></span><b>Хранилище</b></a>
+          <a class="main" href="#jobs"><span data-icon="tasks"></span><b>Задачи</b><em id="navJobs"></em></a>
+          <a class="main" href="#hosting"><span data-icon="globe"></span><b>Хостинг</b><em id="navHosting"></em></a>
+          <a class="main" href="#storage"><span data-icon="storage"></span><b>Хранилище</b></a>
           <small class="navGroup admin">Кластер</small>
           <a href="#nodes"><span data-icon="devices"></span><b>Устройства</b><em id="navNodes"></em></a>
           <a href="#network"><span data-icon="share"></span><b>Сеть</b></a>
@@ -65,6 +67,7 @@
           <a href="#account"><span data-icon="users"></span><b>Мой доступ</b></a>
           <a href="#log"><span data-icon="journal"></span><b>Журнал</b></a>
           <a href="#settings"><span data-icon="settings"></span><b>Настройки</b></a>
+          <button id="navMore" type="button" class="ghost" aria-expanded="false"><span data-icon="more"></span><b>Ещё</b></button>
         </nav>
         <div class="railFoot">
           <button id="live" class="ghost live" title="Состояние связи с Main"><i></i><span>Подключение…</span></button>
@@ -122,12 +125,12 @@
                 <option value="active">Сначала активные</option>
                 <option value="priority">По приоритету</option>
               </select>
-              <button id="compare" class="ghost" title="Сравнить показанные задачи"><span data-icon="chart"></span>Сравнить</button>
-              <button id="purge" class="ghost" title="Удалить все завершённые задачи"><span data-icon="trash"></span>Очистить историю</button>
+              <button id="compare" class="ghost icon" aria-label="Сравнить показанные задачи" title="Сравнить показанные задачи"><span data-icon="chart"></span></button>
+              <button id="purge" class="ghost icon" aria-label="Удалить завершённые задачи" title="Удалить завершённые задачи"><span data-icon="trash"></span></button>
             </div>
           </div>
           <div class="tableWrap" role="region" aria-label="Задачи" tabindex="0">
-            <table class="jobs full"><thead><tr><th>Задача</th><th>Статус</th><th>Устройство</th><th>Ресурсы</th><th>Приоритет</th><th>Создана</th><th>Время</th></tr></thead><tbody id="jobList"></tbody></table>
+            <table class="jobs full"><thead><tr><th>Задача</th><th>Статус</th><th>Устройство</th><th>Ресурсы</th><th class="prioCol">Приоритет</th><th>Создана</th><th>Время</th></tr></thead><tbody id="jobList"></tbody></table>
           </div>
           <div id="pager" class="pager"></div>
           </div>

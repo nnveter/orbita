@@ -509,7 +509,7 @@ func (h *hoster) prepare(s replicaSpec) (string, error) {
 		return "", err
 	}
 	if zr, err := zip.OpenReader(archive); err == nil {
-		err = extractFiles(zr.File, unpacked, s.Strip)
+		err = extractFiles(zr.File, unpacked, s.Strip, 0)
 		zr.Close()
 		if err != nil {
 			return "", err

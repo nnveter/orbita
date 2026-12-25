@@ -3,13 +3,14 @@
 
 const fsState = { section: 'mine', cwd: '', query: '', type: '', view: localStorage.getItem('fs-view') || 'list', sort: localStorage.getItem('fs-sort') || 'name', back: false, selected: new Set() };
 const fileTypes = {
-  text: ['Текст', /\.(txt|log|csv|tsv|json|jsonl|md|xml|ya?ml|ini|conf|sql|py|js|ts|go|c|h|java|sh)$/i],
-  image: ['Изображения', /\.(png|jpe?g|gif|webp|svg|bmp|avif)$/i],
-  video: ['Видео', /\.(mp4|webm|mov|mkv)$/i],
-  audio: ['Аудио', /\.(mp3|wav|ogg|flac|m4a)$/i],
-  archive: ['Архивы', /\.(zip|tar|gz|tgz|7z|rar|zst)$/i],
+  text: ['Текст', 'txt log csv tsv json jsonl md xml yaml yml ini conf sql py js ts go c h java sh'],
+  image: ['Изображения', 'png jpg jpeg gif webp svg bmp avif'],
+  video: ['Видео', 'mp4 webm mov mkv'],
+  audio: ['Аудио', 'mp3 wav ogg flac m4a'],
+  archive: ['Архивы', 'zip tar gz tgz 7z rar zst'],
 };
-const typeOf = (name) => Object.keys(fileTypes).find((k) => fileTypes[k][1].test(name)) || 'other';
+const extsOf = (k) => fileTypes[k][1].split(' ');
+const typeOf = (name) => Object.keys(fileTypes).find((k) => extsOf(k).includes(name.slice(name.lastIndexOf('.') + 1).toLowerCase())) || 'other';
 const fileIcon = (name) => (typeOf(name) === 'image' || typeOf(name) === 'video' ? 'image' : 'file');
 const baseName = (p) => p.slice(p.lastIndexOf('/') + 1);
 const parentPath = (p) => (p.includes('/') ? p.slice(0, p.lastIndexOf('/')) : '');
@@ -20,7 +21,7 @@ const fsApi = (body) => api('storage/fs', body);
 const size = (b) => (b < 1024 ? `${b} Б` : b < 1048576 ? `${nf(b / 1024, b < 10240 ? 1 : 0)} КиБ` : gib(b / 1048576));
 const download = async (body) => {
   // The browser would show an error page in place of the panel.
-  const f = body.IDs?.length === 1 && !body.Folders?.length && (data.Storage?.Files || []).find((x) => x.ID === body.IDs[0]);
+  const f = body.IDs?.length === 1 && !body.Folders?.length && storedItems.get(body.IDs[0])?.file;
   if (f && f.Available < 1) throw new Error(`Файл сейчас недоступен: устройства с его данными не в сети${f.Away?.length ? ' (' + f.Away.join(', ') + ')' : ''}`);
   location.href = (await api('storage/link', body)).URL;
 };
@@ -28,9 +29,8 @@ const download = async (body) => {
 /* Lede: usage against the user's limit */
 function storageLede() {
   const st = data.Storage || {};
-  const files = (st.Files || []).filter((f) => !f.Deleted && !f.Shared);
-  const total = files.reduce((s, f) => s + f.Size, 0);
-  const n = count(files.length, 'файл', 'файла', 'файлов');
+  const t = st.Totals || {};
+  const n = count(t.Files || 0, 'файл', 'файла', 'файлов');
   if (role === 'tenant' && !may('storage.files') && data.Account) {
     if (!can('storage')) return 'Устройства и бакеты, на которых хранятся данные кластера.';
     const q = data.Account.Quota,
@@ -38,9 +38,9 @@ function storageLede() {
     if (q.StorageMiB === -1) return `Занято <b>${gib(used)}</b>; лимит хранилища не ограничен. ${n}.`;
     if (!q.StorageMiB) return '<b class="badText">Хранилище не входит в лимиты учётной записи.</b> Обратитесь к администратору.';
     const free = Math.max(0, q.StorageMiB - used);
-    return `Занято <b>${gib(used)}</b> из ${gib(q.StorageMiB)}, свободно <b class="${free < q.StorageMiB / 10 ? 'warnText' : ''}">${gib(free)}</b>. ${n}.`;
+    return `Занято <b>${gib(used)}</b> из ${gib(q.StorageMiB)}, свободно <b class="${free < q.StorageMiB / 10 ? 'warnText' : ''}">${gib(free)}</b>${t.Files ? `. ${n}` : ''}.`;
   }
-  return `${n}, ${size(total)}. Свободно <b>${size(st.Free || 0)}</b>${(st.Devices || []).length ? '' : ', устройства хранения не подключены'}.${st.OnMainMiB ? ` <b class="warnText">На Main временно находится ${gib(st.OnMainMiB)}: данные будут перенесены на устройства.</b>` : ''}`;
+  return `${n}, ${size(t.Bytes || 0)}. ${t.S3Files ? `В папках S3: ${count(t.S3Files, 'файл', 'файла', 'файлов')}, ${size(t.S3Bytes)}. ` : ''}${(st.S3Targets || []).some((x) => x.Store) && !(st.Devices || []).length ? 'Данные хранятся в S3.' : (st.Devices || []).length ? `Свободно <b>${size(st.Free || 0)}</b>.` : '<b class="warnText">Устройства хранения не подключены.</b>'}${st.OnMainMiB ? ` <span title="Временно размещённые на Main данные переносятся на устройства хранения">Ожидает переноса: <b class="warnText">${gib(st.OnMainMiB)}</b>.</span>` : ''}`;
 }
 
 // usageBar shows the user's limit as a meter above the files.
@@ -50,10 +50,11 @@ function usageBar() {
     used = data.Account.Usage?.StorageMiB || 0;
   if (!(q.StorageMiB > 0)) return '';
   const pct = Math.min(100, (100 * used) / q.StorageMiB);
-  return `<div class="usage"><div class="track thin"><span class="seg" style="left:0;width:${pct}%;--h:${pct > 90 ? 20 : 200}"></span></div><small>Учитывается размер файлов без резервных копий.</small></div>`;
+  return `<div class="usage"><div class="track thin"><span class="seg${pct > 90 ? ' full' : ''}" style="left:0;width:${pct}%"></span></div></div>`;
 }
 
 function copiesText(f) {
+  if (f.Source) return ['<span class="chipTag">S3</span>', 'Файл хранится в подключённом бакете, копий в кластере нет.'];
   if (f.Available < 1) return [`<span class="badText">${f.Available ? `доступно ${Math.floor(f.Available * 100)}%` : 'недоступен'}</span>`, `${f.Available ? 'Часть данных недоступна' : 'Данные недоступны'}: устройства с их копиями не в сети${f.Away?.length ? ' (' + esc(f.Away.join(', ')) + ')' : ''}.`];
   if (f.OnMain) return ['<span class="warnText">ожидает переноса</span>', 'Часть данных временно хранит Main.'];
   const computers = new Set((data.Storage?.Devices || []).map((d) => d.Machine)).size;
@@ -63,42 +64,46 @@ function copiesText(f) {
   return [`<span class="okText">${f.Copies}</span>`, 'Все части доступны в заданном числе копий.'];
 }
 
-/* The tree of the current section */
-function sectionFiles() {
-  const all = data.Storage?.Files || [];
-  if (fsState.section === 'trash') return all.filter((f) => f.Deleted);
-  const shared = fsState.section === 'shared';
-  return all.filter((f) => !f.Deleted && !!f.Shared === shared);
-}
-function listing() {
-  const files = sectionFiles();
-  const shared = fsState.section === 'shared';
-  const sorter = { name: (a, b) => a.Name.localeCompare(b.Name, 'ru'), size: (a, b) => b.Size - a.Size, new: (a, b) => (b.Deleted || b.Created) - (a.Deleted || a.Created) }[fsState.sort] || (() => 0);
-  const order = (list) => (list.sort(sorter), fsState.back ? list.reverse() : list);
-  const q = fsState.query.trim().toLowerCase();
-  if (q || fsState.type || fsState.section === 'trash')
-    return { folders: [], files: order(files.filter((f) => (!q || f.Name.toLowerCase().includes(q)) && (!fsState.type || typeOf(f.Name) === fsState.type))) };
-  const cwd = fsState.cwd;
-  const folders = new Map();
-  const add = (p, explicit) => {
-    if (!isUnder(p, cwd) || p === cwd) return;
-    const rest = cwd ? p.slice(cwd.length + 1) : p;
-    const full = joinPath(cwd, rest.split('/')[0]);
-    const f = folders.get(full) || { path: full, size: 0, count: 0 };
-    if (explicit && explicit.Path === full) f.explicit = explicit;
-    folders.set(full, f);
+/* The page of the current folder. Rows shown before stay until new ones come. */
+const fsPage = { key: '', rev: '', data: null, turn: 0, timer: 0, error: '' };
+function pageQuery() {
+  const type = fsState.type;
+  return {
+    Section: fsState.section,
+    Folder: fsState.cwd,
+    Query: fsState.query.trim(),
+    Exts: !type ? [] : type === 'other' ? Object.keys(fileTypes).flatMap(extsOf) : extsOf(type),
+    Other: type === 'other',
+    Sort: fsState.sort,
+    Back: fsState.back,
+    Limit: fsState.rows || 300,
   };
-  for (const f of files) add(parentPath(f.Name), null);
-  for (const d of data.Storage?.Folders || []) if (!!d.Shared === shared) add(d.Path, d);
-  for (const f of files)
-    for (const [p, v] of folders)
-      if (isUnder(f.Name, p)) {
-        v.size += f.Size;
-        v.count++;
-      }
-  const here = files.filter((f) => parentPath(f.Name) === cwd);
-  const dirs = [...folders.values()].sort((a, b) => (fsState.sort === 'size' ? b.size - a.size : a.path.localeCompare(b.path, 'ru')));
-  return { folders: fsState.back ? dirs.reverse() : dirs, files: order(here) };
+}
+function loadPage() {
+  const q = pageQuery(),
+    key = JSON.stringify(q),
+    rev = filesRev();
+  if (fsPage.key === key && fsPage.rev === rev) return;
+  // Typing waits a little; the same list drawn anew waits for the rest of a burst.
+  const typing = fsPage.data && fsPage.key && JSON.parse(fsPage.key).Query !== q.Query;
+  const wait = !fsPage.data ? 0 : typing ? 200 : fsPage.key === key ? 500 : 0;
+  Object.assign(fsPage, { key, rev });
+  const turn = ++fsPage.turn;
+  clearTimeout(fsPage.timer);
+  fsPage.timer = setTimeout(async () => {
+    try {
+      const r = await listFiles(q);
+      if (turn !== fsPage.turn) return;
+      Object.assign(fsPage, { data: r, error: '' });
+      const here = new Set([...r.Files.map((f) => f.ID), ...r.Folders.map((d) => 'D:' + d.Path)]);
+      for (const id of [...fsState.selected]) if (!here.has(id)) fsState.selected.delete(id);
+    } catch (e) {
+      if (turn !== fsPage.turn) return;
+      fsPage.error = e.message;
+      setTimeout(() => turn === fsPage.turn && ((fsPage.key = ''), view === 'storage' && renderStorage()), 5000);
+    }
+    if (view === 'storage') renderStorage();
+  }, wait);
 }
 
 /* Rendering */
@@ -107,10 +112,10 @@ function renderStorage() {
   const files = can('storage') || may('storage.files');
   if (!files) fsState.section = 'place';
   const sec = fsState.section;
-  const trashCount = (st.Files || []).filter((f) => f.Deleted).length;
+  const trashCount = st.Totals?.Trash || 0;
   const sections = [
     ['mine', 'Файлы'],
-    ...(role === 'tenant' || (st.Files || []).some((f) => f.Shared) ? [['shared', 'Доступные мне']] : []),
+    ...(role === 'tenant' || st.Totals?.Shared ? [['shared', 'Доступные мне']] : []),
     ...(files ? [['auto', 'Автоматизация']] : []),
     ['trash', `Корзина${trashCount ? ` <em>${trashCount}</em>` : ''}`],
     ['access', 'Доступ и подключение'],
@@ -135,7 +140,7 @@ function renderStorage() {
 }
 
 function crumbs() {
-  if (fsState.section === 'trash') return `<div class="crumbs"><span class="muted">Файлы удаляются через ${data.Storage?.TrashDays || 7} дней после перемещения в корзину</span></div>`;
+  if (fsState.section === 'trash') return `<div class="crumbs"><span class="muted">Файлы стираются через ${data.Storage?.TrashDays || 7} дней после перемещения в корзину</span></div>`;
   const parts = fsState.cwd ? fsState.cwd.split('/') : [];
   const root = fsState.section === 'shared' ? 'Доступные мне' : 'Мои файлы';
   return `<div class="crumbs"><button class="link" data-fcd="" data-fdrop="">${root}</button>${parts
@@ -147,53 +152,59 @@ function crumbs() {
 }
 
 function filesSection() {
-  const { folders, files } = listing();
+  loadPage();
+  const { Folders: folders = [], Files: files = [], TotalFolders = 0, Total = 0 } = fsPage.data || {};
   const trash = fsState.section === 'trash';
   const sel = fsState.selected;
-  for (const id of [...sel]) if (!files.some((f) => f.ID === id) && !folders.some((d) => 'D:' + d.path === id)) sel.delete(id);
+  const bucket = !trash && bucketAt(fsState.cwd);
   const searching = fsState.query || fsState.type;
   const tools = `<div class="fsbar">${crumbs()}<label class="field search"><span data-icon="search">${icon('search', 16)}</span><input type="search" id="fsQuery" placeholder="Найти во всех папках" value="${esc(fsState.query)}" aria-label="Поиск файлов"></label>
 <select id="fsType" aria-label="Тип файлов"><option value="">Все типы</option>${Object.entries(fileTypes).map(([k, [t]]) => `<option value="${k}" ${fsState.type === k ? 'selected' : ''}>${t}</option>`).join('')}<option value="other" ${fsState.type === 'other' ? 'selected' : ''}>Прочее</option></select>
 <button class="ghost icon" data-fview="${fsState.view === 'grid' ? 'list' : 'grid'}" title="${fsState.view === 'grid' ? 'Показать списком' : 'Показать плиткой'}" aria-label="${fsState.view === 'grid' ? 'Показать списком' : 'Показать плиткой'}">${icon(fsState.view === 'grid' ? 'tasks' : 'overview', 16)}</button>
-${trash ? `<button class="ghost danger" data-fempty ${sectionFiles().length ? '' : 'disabled'}>${icon('trash', 16)}Очистить корзину</button>` : `<button data-fmkdir>${icon('folder', 16)}<span class="txt">Новая папка</span></button><button class="primary" data-fadd aria-haspopup="menu">${icon('upload', 16)}Загрузить</button>`}</div>`;
+${trash ? `<button class="ghost danger" data-fempty ${data.Storage?.Totals?.Trash ? '' : 'disabled'}>${icon('trash', 16)}Очистить корзину</button>` : `${bucket ? `<span class="chipTag" title="${esc(bucketHint(bucket))}">${bucketMode(bucket)}</span>${bucket.ID && may('storage.manage') ? `<button data-fs3refresh="${bucket.ID}" ${bucket.Busy ? 'disabled' : ''}>${icon('repeat', 16)}<span class="txt">Обновить</span></button>` : ''}` : ''}${bucket?.ReadOnly ? '' : `<button data-fmkdir>${icon('folder', 16)}<span class="txt">Новая папка</span></button><button class="primary" data-fadd aria-haspopup="menu">${icon('upload', 16)}Загрузить</button>`}`}</div>`;
   const selBar = sel.size
     ? `<div class="selbar"><b>Выбрано: ${sel.size}</b>${
         trash
           ? `<button class="ghost" data-fbulk="restore">${icon('undo', 16)}Восстановить</button><button class="ghost danger" data-fbulk="purge">${icon('trash', 16)}Удалить навсегда</button>`
-          : `<button class="ghost" data-fbulk="move">${icon('folder', 16)}Переместить</button><button class="ghost" data-fbulk="copy">${icon('copy', 16)}Копировать</button><button class="ghost" data-fbulk="zip">${icon('download', 16)}Скачать</button><button class="ghost" data-fbulk="copies">Число копий</button><button class="ghost danger" data-fbulk="delete">${icon('trash', 16)}Удалить</button>`
+          : `${selectionFixed(sel) ? '' : `<button class="ghost" data-fbulk="move">${icon('folder', 16)}Переместить</button>`}<button class="ghost" data-fbulk="copy">${icon('copy', 16)}Копировать</button><button class="ghost" data-fbulk="zip">${icon('download', 16)}Скачать</button>${selectionInS3(sel) ? '' : '<button class="ghost" data-fbulk="copies">Число копий</button>'}${selectionFixed(sel) ? '' : `<button class="ghost danger" data-fbulk="delete">${icon('trash', 16)}Удалить</button>`}`
       }<span class="grow"></span><button class="ghost" data-fbulk="clear">Снять выбор</button></div>`
     : '';
+  if (!fsPage.data) return `${tools}<p class="quiet">${fsPage.error ? esc(fsPage.error) : 'Загрузка списка…'}</p>`;
   if (!folders.length && !files.length)
     return `${tools}${selBar}<div class="dropzone">${
       trash
         ? 'Корзина пуста.'
         : searching
           ? 'Совпадений не найдено.'
-          : `<b>Перетащите сюда файлы или папки</b><span>или используйте кнопку «Загрузить».</span>`
+          : bucket?.ReadOnly
+            ? bucket.Busy ? 'Список объектов загружается.' : 'Папка пуста.'
+            : `<b>Перетащите сюда файлы или папки</b><span>или используйте кнопку «Загрузить».</span>`
     }</div>`;
   const check = (id) => `<input type="checkbox" data-fsel="${esc(id)}" ${sel.has(id) ? 'checked' : ''} aria-label="Выбрать">`;
   const grid = fsState.view === 'grid';
   const folderRow = (d) => {
-    const meta = `${count(d.count, 'файл', 'файла', 'файлов')}, ${size(d.size)}`;
+    const meta = `${count(d.Count, 'файл', 'файла', 'файлов')}, ${size(d.Size)}`;
     return grid
-      ? `<div class="tile folder" data-fcd="${esc(d.path)}" data-fdrop="${esc(d.path)}" draggable="true" data-fdrag="D:${esc(d.path)}">${check('D:' + d.path)}${icon('folder', 28)}<b>${esc(baseName(d.path))}</b><small>${meta}</small><button class="ghost icon tileMenu" data-fmenu="D:${esc(d.path)}" title="Действия" aria-label="Действия: ${esc(baseName(d.path))}" aria-haspopup="menu" aria-expanded="false">${icon('more', 18)}</button></div>`
-      : `<tr class="folder" data-fcd="${esc(d.path)}" data-fdrop="${esc(d.path)}" draggable="true" data-fdrag="D:${esc(d.path)}"><td>${check('D:' + d.path)}</td><td><span class="fname">${icon('folder', 18)}<b>${esc(baseName(d.path))}</b>${d.explicit?.Replicas ? `<small class="muted">копий ${d.explicit.Replicas}</small>` : ''}</span></td><td>${size(d.size)}</td><td class="muted">${count(d.count, 'файл', 'файла', 'файлов')}</td><td></td><td><div class="ops"><button class="ghost icon hov" data-fzip="${esc(d.path)}" title="Скачать архивом" aria-label="Скачать архивом">${icon('download', 16)}</button><button class="ghost icon" data-fmenu="D:${esc(d.path)}" title="Действия" aria-label="Действия: ${esc(baseName(d.path))}" aria-haspopup="menu" aria-expanded="false">${icon('more', 18)}</button></div></td></tr>`;
+      ? `<div class="tile folder" data-fcd="${esc(d.Path)}" data-fdrop="${esc(d.Path)}" draggable="${!fixedAt(d.Path, true)}" data-fdrag="D:${esc(d.Path)}">${check('D:' + d.Path)}${icon('folder', 28)}<b>${esc(baseName(d.Path))}</b><small>${meta}</small><button class="ghost icon tileMenu" data-fmenu="D:${esc(d.Path)}" title="Действия" aria-label="Действия: ${esc(baseName(d.Path))}" aria-haspopup="menu" aria-expanded="false">${icon('more', 18)}</button></div>`
+      : `<tr class="folder" data-fcd="${esc(d.Path)}" data-fdrop="${esc(d.Path)}" draggable="${!fixedAt(d.Path, true)}" data-fdrag="D:${esc(d.Path)}"><td>${check('D:' + d.Path)}</td><td><span class="fname">${icon('folder', 18)}<b>${esc(baseName(d.Path))}</b>${bucketAt(d.Path)?.Folder === d.Path ? `<small class="chipTag" title="${esc(bucketHint(bucketAt(d.Path)))}">${bucketMode(bucketAt(d.Path))}</small>` : ''}<small class="muted">${count(d.Count, 'файл', 'файла', 'файлов')}${d.Replicas ? `, копий ${d.Replicas}` : ''}</small></span></td><td>${size(d.Size)}</td><td></td><td></td><td><div class="ops"><button class="ghost icon hov" data-fzip="${esc(d.Path)}" title="Скачать архивом" aria-label="Скачать архивом">${icon('download', 16)}</button><button class="ghost icon" data-fmenu="D:${esc(d.Path)}" title="Действия" aria-label="Действия: ${esc(baseName(d.Path))}" aria-haspopup="menu" aria-expanded="false">${icon('more', 18)}</button></div></td></tr>`;
   };
   const fileRow = (f) => {
     const [state, title] = copiesText(f);
     const name = searching || trash ? f.Name : baseName(f.Name);
-    const tags = `${f.Encrypted ? '' : '<small class="chipTag" title="Файл загружен до включения постоянного шифрования; Main перешифрует его в фоне">шифруется</small>'}${f.Version ? `<small class="muted">версий ${f.Version + 1}</small>` : ''}${role === 'admin' && f.OwnerName ? `<span class="ownerTag">${esc(f.OwnerName)}</span>` : ''}`;
+    const tags = `${f.Encrypted || f.Source ? '' : '<small class="chipTag" title="Файл загружен до включения постоянного шифрования; Main перешифрует его в фоне">шифруется</small>'}${f.Version ? `<small class="muted">версий ${f.Version + 1}</small>` : ''}${role === 'admin' && f.OwnerName ? `<span class="ownerTag">${esc(f.OwnerName)}</span>` : ''}`;
     return grid
-      ? `<div class="tile" data-fopen="${f.ID}" draggable="${!trash}" data-fdrag="${f.ID}">${check(f.ID)}${icon(fileIcon(f.Name), 28)}<b title="${esc(f.Name)}">${esc(name)}</b><small>${size(f.Size)}</small>${trash ? '' : `<button class="ghost icon tileMenu" data-fmenu="${f.ID}" title="Действия" aria-label="Действия: ${esc(baseName(f.Name))}" aria-haspopup="menu" aria-expanded="false">${icon('more', 18)}</button>`}</div>`
-      : `<tr data-fopen="${f.ID}" draggable="${!trash}" data-fdrag="${f.ID}"><td>${check(f.ID)}</td><td><span class="fname">${icon(fileIcon(f.Name), 18)}<b title="${esc(f.Name)}">${esc(name)}</b>${tags}</span></td><td>${size(f.Size)}</td><td class="muted">${trash ? 'удалён ' + ago(f.Deleted) : ago(f.Created)}</td><td title="${title}">${trash ? '' : state}</td><td><div class="ops">${
+      ? `<div class="tile" data-fopen="${f.ID}" draggable="${!trash && !fixedAt(f.Name)}" data-fdrag="${f.ID}">${check(f.ID)}${icon(fileIcon(f.Name), 28)}<b title="${esc(f.Name)}">${esc(name)}</b><small>${size(f.Size)}</small>${trash ? '' : `<button class="ghost icon tileMenu" data-fmenu="${f.ID}" title="Действия" aria-label="Действия: ${esc(baseName(f.Name))}" aria-haspopup="menu" aria-expanded="false">${icon('more', 18)}</button>`}</div>`
+      : `<tr data-fopen="${f.ID}" draggable="${!trash && !fixedAt(f.Name)}" data-fdrag="${f.ID}"><td>${check(f.ID)}</td><td><span class="fname">${icon(fileIcon(f.Name), 18)}<b title="${esc(f.Name)}">${esc(name)}</b>${tags}</span></td><td>${size(f.Size)}</td><td class="muted">${trash ? ago(f.Deleted) : ago(f.Created)}</td><td title="${title}">${trash ? '' : state}</td><td><div class="ops">${
           trash ? `<button class="ghost" data-fone="restore" data-id="${f.ID}" title="Восстановить" aria-label="Восстановить">${icon('undo', 16)}</button>` : `<button class="ghost icon hov" data-fget="${f.ID}" title="Скачать" aria-label="Скачать">${icon('download', 16)}</button><button class="ghost icon hov" data-fsharefile="${f.ID}" title="Публичная ссылка" aria-label="Публичная ссылка">${icon('link', 16)}</button><button class="ghost icon" data-fmenu="${f.ID}" title="Действия" aria-label="Действия: ${esc(baseName(f.Name))}" aria-haspopup="menu" aria-expanded="false">${icon('more', 18)}</button>`
         }</div></td></tr>`;
   };
   const all = folders.length + files.length;
-  const items = grid
+  const left = TotalFolders + Total - all;
+  const rest = left > 0 ? `<div class="actions"><button data-fmorerows>${icon('down', 16)}Показать ещё, осталось ${nf(left, 0)}</button></div>` : '';
+  const body = grid
     ? `<div class="tiles">${folders.map(folderRow).join('')}${files.map(fileRow).join('')}</div>`
     : `<div class="tableWrap"><table class="files fstable"><thead><tr><th><input type="checkbox" data-fselall aria-label="Выбрать всё" ${sel.size && sel.size === all ? 'checked' : ''}></th>${[['name', 'Имя'], ['size', 'Размер'], ['new', trash ? 'Удалён' : 'Изменён']].map(([k, t]) => `<th aria-sort="${fsState.sort !== k ? 'none' : (k === 'name') !== fsState.back ? 'ascending' : 'descending'}"><button class="thSort" data-fsort="${k}">${t}${fsState.sort === k ? icon((k === 'name') !== fsState.back ? 'up' : 'down', 12) : ''}</button></th>`).join('')}<th>${trash ? '' : 'Копии'}</th><th></th></tr></thead><tbody>${folders.map(folderRow).join('')}${files.map(fileRow).join('')}</tbody></table></div>`;
-  return `${tools}${selBar}${items}`;
+  return `${tools}${selBar}${fsPage.error ? `<p class="badText">${esc(fsPage.error)}</p>` : ''}${body}${rest}`;
 }
 
 function linksSection() {
@@ -208,7 +219,7 @@ function linksSection() {
               `<div class="hostrow"><div class="who"><b><span>${icon(s.Folder ? 'folder' : 'file', 16)} ${esc(s.Label || s.Folder)}</span></b><small>${s.Expires ? 'действует до ' + stamp(s.Expires) : 'бессрочно'}${s.Password ? ', с паролем' : ''}, открытий ${s.Downloads}</small></div><div></div><div class="ops"><button class="ghost danger" data-fsharedel="${s.ID}">Отключить</button></div></div>`,
           )
           .join('')}</div>`
-      : '<p class="quiet">Публичных ссылок нет. Ссылка создаётся в меню файла или папки (⋯, «Публичная ссылка»); по ней файл доступен для загрузки без входа в панель.</p>'
+      : '<p class="quiet">Публичные ссылки отсутствуют. Ссылка создаётся в меню файла или папки (⋯).</p>'
   }</div>
 <div class="block"><div class="head"><h2>Общий доступ к папкам</h2></div>${
     grants.length
@@ -218,7 +229,7 @@ function linksSection() {
               `<div class="hostrow"><div class="who"><b><span>${icon('folder', 16)} ${esc(g.Path)}</span></b><small>${esc(g.OwnerName || 'администратор')} → ${esc(g.ToName)}, ${g.Write ? 'чтение и запись' : 'только чтение'}</small></div><div></div><div class="ops"><button class="ghost danger" data-fgrantdel="${g.ID}">Отозвать</button></div></div>`,
           )
           .join('')}</div>`
-      : '<p class="quiet">Общие папки отсутствуют. Доступ выдаётся в меню папки (⋯, «Дать доступ пользователю»).</p>'
+      : '<p class="quiet">Общие папки отсутствуют. Доступ предоставляется в меню папки (⋯).</p>'
   }</div>`;
 }
 
@@ -290,8 +301,8 @@ function usageSection() {
     ['Versions', 'Прежние версии', 268, 'Сохраняются при перезаписи файла.'],
     ['Trash', 'Корзина', 325, `Стирается через ${data.Storage?.TrashDays || 7} дней.`],
     ['Uploads', 'Незавершённые загрузки', 45, 'Удаляются через сутки.'],
-    ['Code', 'Код и сборки', 182, 'Программы задач и шаблонов, исходники и сборки проектов.'],
-    ['Loose', 'Ожидает удаления', 20, 'Стирается автоматически, обычно в течение 10–15 минут.'],
+    ['Code', 'Код и сборки', 182, 'Программы задач и шаблонов, исходный код и сборки проектов.'],
+    ['Loose', 'Ожидает удаления', 20, 'Удаляется автоматически, как правило в течение 10–15 минут.'],
   ].filter(([k]) => u[k].Count);
   const total = groups.reduce((s, [k]) => s + u[k].Stored, 0) + lost;
   const all = [...groups.map(([k, t, h, d]) => ({ t, h, d, k, n: u[k].Count, size: u[k].Size, stored: u[k].Stored })), ...(lost ? [{ t: 'Неучтённые данные', h: 0, d: 'Части, отсутствующие в каталоге Main.', k: 'Unknown', n: u.Unknown.reduce((s, x) => s + x.Count, 0), size: lost, stored: lost }] : [])];
@@ -303,7 +314,7 @@ function usageSection() {
 ${items('Versions', 'Прежние версии', '<p class="hint">Отметка «без файла» указывает на удалённый файл с сохранённой версией.</p>', (x) => `<tr><td><b>${esc(x.Name)}</b>${x.Lost ? ' <span class="warnTag">без файла</span>' : ''}${who(x)}</td><td>${size(x.Size)}</td><td class="muted">заменена ${ago(x.Time)}</td><td><div class="ops"><button class="ghost" data-fver="${x.ID}">Вернуть</button><button class="ghost danger" data-fverdel="${x.ID}">Удалить</button></div></td></tr>`, '<button class="danger" data-fverdel="">Удалить все версии</button>')}
 ${items('Uploads', 'Незавершённые загрузки', '', (x) => `<tr><td><b>${esc(x.Name)}</b>${who(x)}</td><td>${size(x.Size)}</td><td class="muted">начата ${ago(x.Time)}</td><td><div class="ops"><button class="ghost danger" data-fupdel="${x.ID}">Удалить</button></div></td></tr>`)}
 ${items('Code', 'Код и сборки', '<p class="hint">Программа хранится, пока на неё ссылается хотя бы одна запись. При удалении стираются также связанные завершённые задачи, цепочки и прежние версии проектов.</p>', codeRow, u.Code.Free ? `<button class="danger" data-fcodedel="" data-n="${u.Code.Free}">Удалить неиспользуемое, ${size(u.Code.FreeSize)}</button>` : '')}
-${u.Away?.length ? `<div class="block"><div class="head"><h2>Удалённые данные на отключённых устройствах</h2></div><p class="hint">Копии стираются при подключении устройства. Если оно больше не вернётся, записи можно убрать.</p><div class="hostlist">${u.Away.map((x) => `<div class="hostrow"><div class="who"><b><span>${esc(x.Device)}</span></b><small>${count(x.Count, 'часть', 'части', 'частей')}, ${size(x.Size)}</small></div><div></div><div class="ops">${may('storage.manage') ? `<button class="ghost danger" data-faway="${esc(x.Device)}">Не ждать устройство</button>` : ''}</div></div>`).join('')}</div></div>` : ''}
+${u.Away?.length ? `<div class="block"><div class="head"><h2>Удалённые данные на отключённых устройствах</h2></div><p class="hint">Копии удаляются при подключении устройства. При окончательном отключении записи допускается удалить.</p><div class="hostlist">${u.Away.map((x) => `<div class="hostrow"><div class="who"><b><span>${esc(x.Device)}</span></b><small>${count(x.Count, 'часть', 'части', 'частей')}, ${size(x.Size)}</small></div><div></div><div class="ops">${may('storage.manage') ? `<button class="ghost danger" data-faway="${esc(x.Device)}">Прекратить ожидание</button>` : ''}</div></div>`).join('')}</div></div>` : ''}
 ${lost ? `<div class="block"><div class="head"><h2>Неучтённые данные</h2></div><p class="hint">Данные не удаляются автоматически. После восстановления Main из резервной копии перед удалением проверьте наличие всех файлов.</p><div class="hostlist">${u.Unknown.map((x) => `<div class="hostrow"><div class="who"><b><span>${esc(x.Device)}</span></b><small>${count(x.Count, 'часть', 'части', 'частей')}, ${size(x.Size)}</small></div><div></div><div class="ops"><button class="ghost danger" data-funknown="${esc(x.Device)}" ${x.Online ? '' : 'disabled title="Устройство не в сети"'}>Удалить с устройства</button></div></div>`).join('')}</div></div>` : ''}`;
 }
 
@@ -326,39 +337,30 @@ function devicesSection() {
 <div class="ops">${node ? `<button class="ghost" data-fdevset="${esc(d.Name)}">${icon('settings', 16)}Настроить</button>` : ''}${holderButton(d.Name, d.Draining, d.Maintenance)}</div></div>`;
     })
     .join('');
-  const buckets = targets
-    .map((t) => {
-      const pct = t.DiskMiB ? Math.min(100, (100 * t.StoredMiB) / t.DiskMiB) : 0;
-      const err = t.LastError && t.LastErrorAt > (t.LastOK || 0);
-      return `<div class="hostrow"><div class="who"><b><i class="dot ${err ? 'failed' : t.Drain || t.Maintenance ? 'paused' : 'idle'}"></i><span>${esc(t.Name)}</span></b><small>${esc(t.Bucket)}${t.Prefix ? '/' + esc(t.Prefix) : ''}, ${esc(t.Endpoint.replace(/^https?:\/\//, ''))}${t.Shared ? ', для пользователей' : ''}</small></div>
-<div class="meters">${t.DiskMiB ? `<div class="track thin"><span class="seg" style="left:0;width:${pct}%;--h:200"></span></div>` : ''}<small class="muted">${gib(t.StoredMiB)}${t.DiskMiB ? ' из ' + gib(t.DiskMiB) : ', без ограничения'}, частей ${t.Chunks}${holderState(t.Drain, t.Maintenance, t.MaintenanceUntil, t.StoredMiB, true)}</small>${err ? `<small class="badText" title="${esc(t.LastError)}">Ошибка ${ago(t.LastErrorAt)}: ${esc(t.LastError.slice(0, 140))}</small>` : ''}</div>
-<div class="ops"><button class="ghost" data-fs3edit="${t.ID}">${icon('settings', 16)}Изменить</button>${holderButton('s3:' + t.Name, t.Drain, t.Maintenance, t.ID)}${t.Drain && !t.StoredMiB ? `<button class="ghost danger" data-fs3remove="${t.ID}">Удалить</button>` : ''}</div></div>`;
-    })
-    .join('');
+  const buckets = targets.map(bucketRow).join('');
   return `<div class="block"><div class="head"><h2>Устройства хранения</h2><button class="ghost" data-fscrub ${sc.Running ? 'disabled' : ''}>${icon('check', 16)}${sc.Running ? 'Идёт проверка' : 'Проверить целостность'}</button></div>
 ${scrubState(sc)}
 ${lostFiles()}
-${repair.Unavailable && !lostNow().length ? `<p class="fit wait">${count(repair.Unavailable, 'часть', 'части', 'частей')} данных недоступны. Требуется включить устройства, на которых они размещены.</p>` : ''}
+${repair.Unavailable && !st.Totals?.Lost ? `<p class="fit wait">${count(repair.Unavailable, 'часть', 'части', 'частей')} данных недоступны. Требуется включить устройства, на которых они размещены.</p>` : ''}
 ${repair.WaitingForDevice ? `<p class="fit wait">${count(repair.WaitingForDevice, 'часть', 'части', 'частей')} данных ${plural(repair.WaitingForDevice, 'хранится', 'хранятся', 'хранятся')} в меньшем числе копий, чем задано. Подключите дополнительный компьютер или бакет S3.</p>` : ''}
 ${repair.Grace ? `<p class="quiet">Недавно отключилось устройств: ${repair.Grace}. Восстановление копий начнётся через 5 минут.</p>` : ''}
 ${repair.Checking || repair.Queued ? `<p class="quiet">Сверяется устройств: ${repair.Checking}, в очереди на перенос и очистку: ${count(repair.Queued, 'часть', 'части', 'частей')}.</p>` : ''}
-${devices.length ? `<div class="hostlist stores">${rows}</div>` : '<p class="fit wait">Устройства хранения не подключены. Данные временно размещаются на Main.</p>'}
+${devices.length ? `<div class="hostlist stores">${rows}</div>` : targets.some((t) => t.Store) ? '<p class="quiet">Устройства хранения не подключены. Данные размещаются в хранилище S3.</p>' : '<p class="fit wait">Устройства хранения не подключены. Данные временно размещаются на Main.</p>'}
 </div>
-<div class="block"><div class="head"><h2>Внешние хранилища S3</h2><button class="ghost" data-fs3edit="">${icon('plus', 16)}Подключить</button></div>
-${buckets ? `<div class="hostlist">${buckets}</div>` : '<p class="quiet">Хранилище S3 размещает зашифрованные копии данных наравне с устройствами.</p>'}
+<div class="block" id="s3Block"><div class="head"><h2>Хранилища S3 ${tip('Одно подключение может давать доступ к файлам бакета, принимать результаты задач и хранить зашифрованные части данных кластера. Ключи доступа хранит только Main; устройства получают временные ссылки на отдельные объекты.')}</h2><button class="ghost" data-fs3edit="">${icon('plus', 16)}Подключить</button></div>
+${buckets ? `<div class="hostlist stores">${buckets}</div>` : '<p class="quiet">Хранилища не подключены.</p>'}
 </div>`;
 }
 
 // lostFiles names the files nobody can read now, and what would help.
-const lostNow = () => (data.Storage?.Files || []).filter((f) => !f.Deleted && f.Available < 1);
 function lostFiles() {
-  const files = lostNow();
-  if (!files.length) return '';
-  const away = [...new Set(files.flatMap((f) => f.Away || []))];
-  return `<div class="lostBox"><b>${count(files.length, 'файл недоступен', 'файла недоступны', 'файлов недоступны')}, ${size(files.reduce((s, f) => s + f.Size, 0))}</b>
-<p>${away.length ? `Все копии находятся на отключённых устройствах: ${esc(away.join(', '))}. Включите любое из них или подключите заново, в том числе под другим именем: данные найдутся, если его рабочая папка сохранилась.` : 'Копий не осталось ни на одном устройстве.'} Восстановить файлы без этих устройств нельзя.</p>
-<ul>${files.slice(0, 5).map((f) => `<li><button class="link" data-fopen="${f.ID}">${esc(f.Name)}</button> <small>${size(f.Size)}</small></li>`).join('')}${files.length > 5 ? `<li><small>и ещё ${files.length - 5}</small></li>` : ''}</ul>
-${may('storage.files') ? '<button class="danger" data-flost>Убрать недоступные файлы</button>' : ''}</div>`;
+  const t = data.Storage?.Totals || {};
+  if (!t.Lost) return '';
+  const away = t.Away || [];
+  return `<div class="lostBox"><b>${count(t.Lost, 'файл недоступен', 'файла недоступны', 'файлов недоступны')}, ${size(t.LostBytes)}</b>
+<p>${away.length ? `Все копии находятся на отключённых устройствах: ${esc(away.join(', '))}. Включите или повторно подключите любое из них: данные доступны, если сохранена его рабочая папка.` : 'Копий не осталось ни на одном устройстве.'} Восстановление файлов без этих устройств невозможно.</p>
+<ul>${t.LostFiles.map((f) => `<li><button class="link" data-fopen="${f.ID}">${esc(f.Name)}</button> <small>${size(f.Size)}</small></li>`).join('')}${t.Lost > t.LostFiles.length ? `<li><small>и ещё ${t.Lost - t.LostFiles.length}</small></li>` : ''}</ul>
+${may('storage.files') ? '<button class="danger" data-flost>Удалить недоступные файлы</button>' : ''}</div>`;
 }
 // holderState describes a device or bucket taken out of service.
 function holderState(drain, maint, until, stored, bucket = false, extra = 0) {
@@ -382,7 +384,7 @@ function storeDialog(name) {
     `<form class="devSet"><section class="setSection"><div class="setRows">
 ${diskRows(n, s)}
 ${setRow('Доступ пользователей', 'Файлы, задачи и проекты приглашённых пользователей.', toggle('aShared', n.Shared, 'Доступ пользователей'), 'aShared')}
-${setRow('Компьютер', 'Копии одного файла размещаются на разных компьютерах. Агентам одного компьютера назначается общее название.', `<input id="aMachine" maxlength="64" value="${esc(s.Machine || '')}" placeholder="Автоматически" autocomplete="off">`, 'aMachine')}
+${setRow('Компьютер', 'Общее название для агентов одного компьютера.', `<input id="aMachine" maxlength="64" value="${esc(s.Machine || '')}" placeholder="Автоматически" autocomplete="off">`, 'aMachine')}
 </div></section>
 <div class="devActions"><button type="button" class="ghost" data-agent-settings="${esc(name)}">Все настройки устройства</button><span class="grow"></span><button class="primary">Сохранить</button></div></form>`,
     async () => {
@@ -437,22 +439,73 @@ function scrubState(sc) {
   return '<p class="hint">Проверка целостности не выполнялась.</p>';
 }
 
-// s3TargetDialog connects a bucket or edits one.
+/* S3: a connected bucket. Its files are a folder of the storage */
+const bucketAt = (p) => (data.Storage?.Buckets || []).find((b) => isUnder(p, b.Folder));
+const bucketMode = (b) => (b.ReadOnly ? 'S3, только чтение' : b.AddOnly ? 'S3, без замены' : 'S3');
+const bucketHint = (b) => (b.ReadOnly ? 'Файлы бакета доступны только для чтения.' : b.AddOnly ? 'Новые файлы сохраняются в бакет; если имя занято, файл получает свободное. Замена и удаление существующих отключены.' : 'Файлы сохраняются, заменяются и удаляются непосредственно в бакете.');
+// fixedAt: what lies there cannot be renamed, moved or deleted. A folder with
+// a bucket in it stays where it is.
+const fixedAt = (p, folder = false) => {
+  const b = bucketAt(p);
+  if (b) return b.ReadOnly || b.AddOnly || (folder && b.Folder === p);
+  return folder && (data.Storage?.Buckets || []).some((x) => isUnder(x.Folder, p));
+};
+const chosenPath = (x) => (x.startsWith('D:') ? x.slice(2) : storedItems.get(x)?.file?.Name || '');
+const selectionFixed = (sel) => [...sel].some((x) => fixedAt(chosenPath(x), x.startsWith('D:')));
+const selectionInS3 = (sel) => [...sel].some((x) => bucketAt(chosenPath(x)));
+const deleteAsked = async (ids, folders) => !selectionInS3([...ids, ...folders.map((p) => 'D:' + p)]) || ask('Удалить из бакета S3?', 'Объекты удаляются у поставщика безвозвратно: корзина для файлов S3 не применяется.', 'Удалить');
+
+function bucketRow(t) {
+  const files = t.Read || t.Write;
+  const err = t.LastError && t.LastErrorAt > (t.LastOK || 0);
+  const pct = t.DiskMiB ? Math.min(100, (100 * t.StoredMiB) / t.DiskMiB) : 0;
+  const roles = [t.Read && 'чтение', t.Write && (t.Replace ? 'запись и удаление' : 'запись без замены'), t.Store && 'хранилище кластера'].filter(Boolean);
+  const lines = [];
+  if (files) {
+    const state = t.Busy ? 'Список обновляется' : !t.Read ? 'Список объектов не запрашивается' : t.Listed ? `Обновлён ${ago(t.Listed)}` : 'Список не получен';
+    lines.push(`<small class="muted">Папка <button class="link" data-fgo="${esc(t.Folder)}">${esc(t.Folder)}</button>: ${count(t.Files, 'файл', 'файла', 'файлов')}, ${size(t.Bytes)}. ${state}${t.Direct ? '' : '. Обмен через Main'}</small>`);
+  }
+  if (t.Store) lines.push(`${t.DiskMiB ? `<div class="track thin"><span class="seg" style="left:0;width:${pct}%;--h:200"></span></div>` : ''}<small class="muted">Данные кластера: ${gib(t.StoredMiB)}${t.DiskMiB ? ' из ' + gib(t.DiskMiB) : ', без ограничения'}, частей ${t.Chunks}${t.Shared ? ', включая данные пользователей' : ''}${holderState(t.Drain, t.Maintenance, t.MaintenanceUntil, t.StoredMiB, true)}</small>`);
+  if (t.Pending > (t.Failed || 0)) lines.push(`<small class="muted">Выполняется операций с объектами: ${t.Pending - (t.Failed || 0)}</small>`);
+  if (t.Failed) lines.push(`<small class="badText" title="${esc(t.FailedText)}">Не выполнено операций: ${t.Failed}. ${esc((t.FailedText || '').slice(0, 140))}</small><small><button class="link" data-fs3ops="${t.ID}" data-act="retry">Повторить</button> <button class="link" data-fs3ops="${t.ID}" data-act="">Отменить</button></small>`);
+  if (t.Skipped) lines.push(`<small class="warnText">Архивных объектов, недоступных для чтения: ${t.Skipped}</small>`);
+  if (t.ListError) lines.push(`<small class="badText" title="${esc(t.ListError)}">Список не обновлён ${ago(t.ListErrorAt)}: ${esc(t.ListError.slice(0, 140))}</small>`);
+  if (err) lines.push(`<small class="badText" title="${esc(t.LastError)}">Ошибка ${ago(t.LastErrorAt)}: ${esc(t.LastError.slice(0, 140))}</small>`);
+  const free = !t.Store || (t.Drain && !t.StoredMiB);
+  return `<div class="hostrow"><div class="who"><b><i class="dot ${err || t.ListError || t.Failed ? 'failed' : t.Drain || t.Maintenance ? 'paused' : 'idle'}"></i><span>${esc(t.Name)}</span></b><small>${esc(t.Bucket)}, ${esc(t.Endpoint.replace(/^https?:\/\//, ''))}</small><small>${roles.join(', ')}</small></div>
+<div class="meters">${lines.join('')}</div>
+<div class="ops">${t.Read ? `<button class="ghost" data-fs3refresh="${t.ID}" ${t.Busy ? 'disabled' : ''}>${icon('repeat', 16)}Обновить</button>` : ''}<button class="ghost" data-fs3edit="${t.ID}">${icon('settings', 16)}Изменить</button>${t.Store ? holderButton('s3:' + t.Name, t.Drain, t.Maintenance, t.ID) : ''}${free ? `<button class="ghost danger" data-fs3remove="${t.ID}">Отключить</button>` : ''}</div></div>`;
+}
+
+const s3Services = '<option value="https://s3.amazonaws.com">AWS</option><option value="https://storage.yandexcloud.net">Yandex Object Storage</option><option value="https://s3.ru-1.storage.selcloud.ru">Selectel</option><option value="https://ACCOUNT.r2.cloudflarestorage.com">Cloudflare R2</option>';
+// s3TargetDialog connects a bucket or edits one: what it is used for is chosen
+// by checkboxes, and only the fields of the chosen uses are shown.
 function s3TargetDialog(id) {
-  const t = (data.Storage?.S3Targets || []).find((x) => x.ID === id) || { PathStyle: false };
+  const t = (data.Storage?.S3Targets || []).find((x) => x.ID === id) || { Read: true, Every: 60, NoStore: true };
+  const on = (v) => (v ? 'checked' : '');
+  const use = (key, title, text, checked) => `<label class="choice"><input type="checkbox" id="${key}" ${on(checked)}><span><b>${title}</b><small>${text}</small></span></label>`;
   formModal(
-    id ? 'Хранилище ' + t.Name : 'Подключение хранилища S3',
+    id ? 'Хранилище ' + t.Name : 'Подключение S3',
     `<form class="grid">
-<div class="cols"><label>Название<input id="s3tName" required maxlength="64" pattern="[A-Za-z0-9._\\-]+" value="${esc(t.Name || '')}" placeholder="Например: yandex-backup"></label>
-<label>Лимит, ГиБ<input id="s3tLimit" type="number" min="0" step="1" value="${t.DiskMiB ? Math.round(t.DiskMiB / 1024) : ''}" placeholder="Без ограничения"></label></div>
+<label>Название<input id="s3tName" required maxlength="64" pattern="[A-Za-z0-9._\\-]+" title="Латинские буквы, цифры, точка, дефис и подчёркивание" value="${esc(t.Name || '')}" placeholder="Например: yandex-archive" autocomplete="off"></label>
 <label>Адрес сервиса<input id="s3tEndpoint" type="url" required list="s3tEndpoints" value="${esc(t.Endpoint || '')}" placeholder="https://storage.yandexcloud.net" autocomplete="off"></label>
-<datalist id="s3tEndpoints"><option value="https://s3.amazonaws.com">AWS</option><option value="https://storage.yandexcloud.net">Yandex Object Storage</option><option value="https://s3.ru-1.storage.selcloud.ru">Selectel</option><option value="https://ACCOUNT.r2.cloudflarestorage.com">Cloudflare R2</option></datalist>
+<datalist id="s3tEndpoints">${s3Services}</datalist>
 <div class="cols"><label>Бакет<input id="s3tBucket" required value="${esc(t.Bucket || '')}" autocomplete="off"></label><label>Регион<input id="s3tRegion" value="${esc(t.Region || '')}" placeholder="us-east-1" autocomplete="off"></label></div>
-<label>Папка в бакете<input id="s3tPrefix" value="${esc(t.Prefix || '')}" placeholder="Необязательно, например orbita" autocomplete="off"></label>
-<div class="cols"><label>Access Key ID<input id="s3tKey" required value="${esc(t.AccessKey || '')}" autocomplete="off" spellcheck="false"></label><label>Secret Access Key<input id="s3tSecret" type="password" ${id ? '' : 'required'} placeholder="${id ? 'Без изменений' : ''}" autocomplete="new-password"></label></div>
-<label class="check"><input type="checkbox" id="s3tPath" ${t.PathStyle ? 'checked' : ''}>Адресация по пути (MinIO и большинство локальных серверов)</label>
-<label class="check"><input type="checkbox" id="s3tShared" ${t.Shared ? 'checked' : ''}>Хранить данные пользователей</label>
-<p class="hint">Перед сохранением Main записывает, читает и удаляет проверочный объект.</p>
+<div class="cols"><label>Access Key ID<input id="s3tKey" value="${esc(t.AccessKey || '')}" placeholder="Необязательно" ${t.AccessKey ? 'title="Сохранённый идентификатор показан частично. Для замены введите новый"' : ''} autocomplete="off" spellcheck="false"></label><label>Secret Access Key<input id="s3tSecret" type="password" placeholder="${t.AccessKey ? 'Без изменений' : ''}" autocomplete="new-password"></label></div>
+<fieldset class="uses"><legend>Назначение</legend>
+${use('s3tRead', 'Чтение', 'Файлы бакета отображаются папкой хранилища и доступны задачам без копирования в кластер.', t.Read)}
+${use('s3tWrite', 'Запись', 'В папку сохраняются результаты задач и загруженные файлы. Они размещаются только в бакете.', t.Write)}
+<label class="check sub" id="s3tReplaceRow"><input type="checkbox" id="s3tReplace" ${on(t.Replace)}>Разрешить замену и удаление объектов</label>
+${use('s3tStore', 'Хранилище кластера', 'Бакет принимает зашифрованные части данных наравне с устройствами.', !t.NoStore)}
+</fieldset>
+<div class="grid" id="s3tFiles"><div class="cols"><label>Папка в хранилище<input id="s3tFolder" maxlength="200" value="${esc(t.Folder || '')}" placeholder="Архив съёмок" autocomplete="off"></label><label>Папка в бакете<input id="s3tFilePrefix" value="${esc(t.FilePrefix || '')}" placeholder="Весь бакет" autocomplete="off"></label></div>
+<label id="s3tEveryRow">Обновление списка объектов<select id="s3tEvery">${[[15, 'каждые 15 минут'], [60, 'каждый час'], [360, 'каждые 6 часов'], [1440, 'раз в сутки'], [0, 'вручную']].map(([v, x]) => opt(v, x, t.Every ?? 60)).join('')}</select></label></div>
+<div class="grid" id="s3tChunks"><div class="cols"><label>Папка для данных кластера<input id="s3tPrefix" value="${esc(t.Prefix || '')}" placeholder="Необязательно, например orbita" autocomplete="off"></label><label>Лимит, ГиБ<input id="s3tLimit" type="number" min="0" step="1" value="${t.DiskMiB ? Math.round(t.DiskMiB / 1024) : ''}" placeholder="Без ограничения"></label></div>
+<label class="check"><input type="checkbox" id="s3tShared" ${on(t.Shared)}>Хранить данные пользователей</label></div>
+<details class="more" ${t.PathStyle || t.ViaMain ? 'open' : ''}><summary>Дополнительные параметры</summary><div class="grid">
+<label class="check"><input type="checkbox" id="s3tPath" ${on(t.PathStyle)}>Адресация по пути (MinIO и большинство локальных серверов)</label>
+<label class="check"><input type="checkbox" id="s3tMain" ${on(t.ViaMain)}>Обмен файлами только через Main (если бакет недоступен устройствам)</label></div></details>
+<p class="hint" id="s3tHint"></p>
 <div class="actions"><button class="primary">${id ? 'Сохранить' : 'Подключить'}</button></div></form>`,
     async () => {
       const btn = $('modal').querySelector('button.primary');
@@ -466,10 +519,18 @@ function s3TargetDialog(id) {
             Endpoint: $('s3tEndpoint').value.trim(),
             Region: $('s3tRegion').value.trim(),
             Bucket: $('s3tBucket').value.trim(),
-            Prefix: $('s3tPrefix').value.trim(),
             AccessKey: $('s3tKey').value.trim(),
             Secret: $('s3tSecret').value,
             PathStyle: $('s3tPath').checked,
+            Read: $('s3tRead').checked,
+            Write: $('s3tWrite').checked,
+            Replace: $('s3tWrite').checked && $('s3tReplace').checked,
+            NoStore: !$('s3tStore').checked,
+            Folder: $('s3tFolder').value.trim(),
+            FilePrefix: $('s3tFilePrefix').value.trim(),
+            Every: $('s3tRead').checked ? +$('s3tEvery').value : 0,
+            ViaMain: $('s3tMain').checked,
+            Prefix: $('s3tPrefix').value.trim(),
             Shared: $('s3tShared').checked,
             DiskMiB: Math.round((+$('s3tLimit').value || 0) * 1024),
           },
@@ -482,6 +543,20 @@ function s3TargetDialog(id) {
       }
     },
   );
+  const show = () => {
+    const read = $('s3tRead').checked,
+      write = $('s3tWrite').checked,
+      store = $('s3tStore').checked;
+    $('s3tReplaceRow').hidden = !write;
+    $('s3tFiles').hidden = !read && !write;
+    $('s3tFolder').required = read || write;
+    $('s3tEveryRow').hidden = !read;
+    $('s3tChunks').hidden = !store;
+    $('s3tRead').setCustomValidity(read || write || store ? '' : 'Выберите хотя бы одно назначение');
+    $('s3tHint').textContent = `Для открытого бакета ключ не требуется. Права ключа: ${[read && 'просмотр списка и чтение объектов', (write || store) && 'запись', (write && $('s3tReplace').checked) || store ? 'удаление' : ''].filter(Boolean).join(', ') || 'назначение не выбрано'}. ${write || store ? 'Перед сохранением Main проверяет эти права.' : 'Перед сохранением Main проверяет чтение; запись в бакет не выполняется.'}`;
+  };
+  $('modal').querySelector('form').addEventListener('change', show);
+  show();
 }
 
 /* Upload queue: resumable sessions, two files at a time */
@@ -491,7 +566,7 @@ const uploadOpts = () => JSON.parse(localStorage.getItem('fs-upload') || '{}');
 
 function queueUploads(items) {
   if (!items.length) return;
-  for (const it of items) uploads.push({ ...it, id: Math.random().toString(36).slice(2), state: 'wait', sent: 0, speed: 0 });
+  for (const it of items) uploads.push({ ...it, asked: it.path, id: Math.random().toString(36).slice(2), state: 'wait', sent: 0, speed: 0 });
   pumpUploads();
   renderUploads();
 }
@@ -511,18 +586,32 @@ async function runUpload(u) {
   u.state = 'run';
   renderUploads();
   try {
-    if (!u.session) u.session = (await api('storage/session', { Path: u.path, Size: u.file.size, Replicas: u.copies || 0 })).ID;
     for (let attempt = 0; ; attempt++) {
-      const offset = (await api('storage/session-state', { Name: u.session })).Committed;
       try {
+        let offset = 0;
+        // A session left from an earlier try may be gone by now.
+        if (u.session)
+          offset = await api('storage/session-state', { Name: u.session }).then(
+            (r) => r.Committed,
+            (e) => {
+              if (e.offline) throw e;
+              u.session = '';
+              return 0;
+            },
+          );
+        if (!u.session) u.session = (await api('storage/session', { Path: u.path, Size: u.file.size, Replicas: u.copies || 0 })).ID;
+        if (u.state === 'cancel') return dropUpload(u); // while Main was answering
         await sendFrom(u, offset);
         u.state = 'done';
         return;
       } catch (e) {
-        if (u.state === 'cancel' || attempt >= 6) throw e;
-        u.note = 'соединение прервано, выполняется возобновление';
+        // A refusal stays a refusal; only a broken connection is worth another try.
+        if (u.state === 'cancel' || !(e.offline || e.again) || attempt >= 6) throw e;
+        u.note = e.again ? 'Имя занято, файл отправляется под свободным' : 'Соединение прервано, выполняется возобновление';
+        u.speed = 0;
         renderUploads();
         await new Promise((r) => setTimeout(r, Math.min(30000, 1000 * 2 ** attempt)));
+        if (u.state === 'cancel') return dropUpload(u);
       }
     }
   } catch (e) {
@@ -531,6 +620,24 @@ async function runUpload(u) {
       u.note = e.message;
     }
   }
+}
+function dropUpload(u) {
+  if (u.session) api('storage/session-cancel', { Name: u.session }).catch(() => {});
+  u.session = '';
+}
+function cancelUpload(u) {
+  u.state = 'cancel';
+  u.xhr?.abort();
+  dropUpload(u);
+}
+// stopUploads: the person leaves, and the uploads go with them.
+function stopUploads() {
+  for (const u of uploads) {
+    if (u.state === 'run' || u.state === 'wait') u.state = 'cancel';
+    u.xhr?.abort();
+  }
+  uploads.length = 0;
+  renderUploads();
 }
 function sendFrom(u, offset) {
   return new Promise((resolve, reject) => {
@@ -547,47 +654,93 @@ function sendFrom(u, offset) {
       u.note = '';
       renderUploadsSoon();
     };
-    xhr.onload = () => (xhr.status === 200 ? resolve() : reject(Error(xhr.responseText.trim().slice(0, 300) || 'Ошибка загрузки')));
-    xhr.onerror = () => reject(Error('Соединение прервано'));
+    xhr.onload = () => {
+      if (xhr.status === 200) {
+        try {
+          u.path = JSON.parse(xhr.responseText).Name || u.path; // the name asked for may have been taken
+        } catch {}
+        return resolve();
+      }
+      const text = xhr.responseText.trim().slice(0, 300);
+      // "Continue from byte N" only means that the last part was still being stored.
+      reject(Object.assign(Error(text || 'Ошибка загрузки'), { offline: xhr.status >= 500 || text.startsWith('Продолжите загрузку'), again: xhr.status === 409 }));
+    };
+    xhr.onerror = () => reject(Object.assign(Error('Соединение прервано'), { offline: true }));
     xhr.onabort = () => reject(Error('Загрузка отменена'));
     xhr.send(u.file.slice(offset));
   });
 }
 let uploadTimer = null;
 const renderUploadsSoon = () => (uploadTimer ??= setTimeout(() => ((uploadTimer = null), renderUploads()), 300));
+let uploadsFolded = false,
+  uploadsLeave = null;
 function renderUploads() {
   let box = $('uploadBox');
   const visible = uploads.filter((u) => u.state !== 'hidden');
-  if (!visible.length) return box?.remove();
+  if (!visible.length) {
+    clearTimeout(uploadsLeave);
+    uploadsLeave = null;
+    return box?.remove();
+  }
   if (!box) {
+    uploadsFolded = innerWidth < 600; // there the list would cover the page
     box = document.createElement('aside');
     box.id = 'uploadBox';
     box.className = 'uploadbox';
     box.setAttribute('aria-label', 'Загрузки');
     document.body.append(box);
   }
-  const done = visible.filter((u) => u.state === 'done').length;
-  const total = visible.reduce((s, u) => s + u.file.size, 0),
-    sent = visible.reduce((s, u) => s + (u.state === 'done' ? u.file.size : u.sent), 0);
-  const busy = visible.some((u) => u.state === 'run' || u.state === 'wait');
-  box.innerHTML = `<header><b>${busy ? 'Загрузка' : 'Загружено'}: ${done} из ${visible.length}</b><span class="muted">${size(sent)} из ${size(total)}</span><button class="ghost icon" data-uclear aria-label="Скрыть завершённые">${icon('close', 14)}</button></header>
-<span class="progress"><i style="width:${total ? (100 * sent) / total : 100}%"></i></span>
-<div class="ulist">${visible
-    .slice(-50)
-    .map((u) => {
-      const pct = u.state === 'done' ? 100 : Math.floor((100 * u.sent) / Math.max(1, u.file.size));
-      const left = u.speed && u.state === 'run' ? `, ${size(u.speed)}/с, осталось ${span((u.file.size - u.sent) / u.speed)}` : '';
-      const status = { done: 'готово', cancel: 'отменено', wait: 'в очереди', error: `<span class="badText">${esc(u.note || '')}</span>` }[u.state] ?? `${pct}%${left}${u.note ? '; ' + esc(u.note) : ''}`;
-      const op =
-        u.state === 'run' || u.state === 'wait'
-          ? `<button class="ghost icon" data-ucancel="${u.id}" aria-label="Отменить">${icon('close', 12)}</button>`
-          : u.state === 'error'
-            ? `<button class="ghost" data-uretry="${u.id}">Повторить</button>`
-            : '';
-      return `<div class="uitem ${u.state}"><span title="${esc(u.path)}">${esc(u.path)}</span><small>${status}</small>${op}</div>`;
-    })
-    .join('')}</div>
-`;
+  const of = (state) => visible.filter((u) => u.state === state).length;
+  // A cancelled file is no longer a part of the whole.
+  const counted = visible.filter((u) => u.state !== 'cancel');
+  const total = counted.reduce((s, u) => s + u.file.size, 0),
+    sent = counted.reduce((s, u) => s + (u.state === 'done' ? u.file.size : Math.min(u.sent, u.file.size)), 0);
+  const left = of('run') + of('wait'),
+    done = of('done'),
+    failed = of('error');
+  const title = left ? `Загрузка файлов: ${done} из ${counted.length}` : failed ? `Не загружено файлов: ${failed}` : done ? `Загружено файлов: ${done}` : 'Загрузка отменена';
+  const speed = visible.reduce((s, u) => s + (u.state === 'run' ? u.speed : 0), 0);
+  const sum = left ? `${size(sent)} из ${size(total)}${speed && sent < total ? `, ${size(speed)}/с, осталось ${span((total - sent) / speed)}` : ''}` : done ? size(visible.reduce((s, u) => s + (u.state === 'done' ? u.file.size : 0), 0)) : '';
+  // What still needs attention is shown first when the list is long.
+  const list = visible.length > 50 ? [...visible.filter((u) => u.state !== 'done' && u.state !== 'cancel'), ...visible.filter((u) => u.state === 'done' || u.state === 'cancel')].slice(0, 50) : visible;
+  box.classList.toggle('folded', uploadsFolded);
+  put(
+    box,
+    `<header><div><b role="status">${title}</b>${sum ? `<small>${sum}</small>` : ''}</div>
+<button class="ghost icon" data-ufold aria-expanded="${!uploadsFolded}" aria-label="Список файлов" title="${uploadsFolded ? 'Развернуть' : 'Свернуть'}">${icon('chevron', 16)}</button>
+${left ? '' : `<button class="ghost icon" data-uclear aria-label="Закрыть" title="Закрыть">${icon('close', 16)}</button>`}</header>
+${left ? `<progress class="partsBar" max="100" value="${total ? (100 * sent) / total : 100}" aria-label="Общий ход загрузки"></progress>` : ''}
+${
+  uploadsFolded
+    ? ''
+    : `<div class="ulist">${list
+        .map((u) => {
+          const pct = Math.min(100, Math.floor((100 * u.sent) / Math.max(1, u.file.size)));
+          const name = u.path.split('/').pop();
+          const status = { done: size(u.file.size) + (u.asked.split('/').pop() !== name ? `, сохранён как ${esc(name)}` : ''), cancel: 'Отменено', wait: 'В очереди', error: esc(u.note || 'Ошибка загрузки') }[u.state] ?? (u.note ? esc(u.note) : u.sent >= u.file.size ? 'Сохранение' : `${pct}% из ${size(u.file.size)}`);
+          const op =
+            u.state === 'run' || u.state === 'wait'
+              ? `<button class="ghost icon" data-ucancel="${u.id}" aria-label="Отменить загрузку: ${esc(name)}" title="Отменить">${icon('close', 14)}</button>`
+              : u.state === 'error'
+                ? `<button class="ghost icon" data-uretry="${u.id}" aria-label="Повторить загрузку: ${esc(name)}" title="Повторить">${icon('repeat', 14)}</button>`
+                : u.state === 'done'
+                  ? `<span class="okText">${icon('check', 16)}</span>`
+                  : '';
+          return `<div class="uitem ${u.state}" data-key="${u.id}"><div><b title="${esc(u.path)}">${esc(name)}</b><small>${status}</small>${u.state === 'run' ? `<i class="ubar" style="--p:${pct}%"></i>` : ''}</div>${op}</div>`;
+        })
+        .join('')}${visible.length > 50 ? `<p class="hint">и ещё ${visible.length - 50}</p>` : ''}</div>${left > 1 ? '<footer><button class="ghost" data-ucancelall>Отменить все</button></footer>' : !left && failed > 1 ? '<footer><button class="ghost" data-uretryall>Повторить все</button></footer>' : ''}`
+}`,
+  );
+  // Nothing to decide any more: the box leaves by itself, unless it is being
+  // read. Live data draws it again and again, so the time runs only once.
+  if (left || failed) {
+    clearTimeout(uploadsLeave);
+    uploadsLeave = null;
+  } else
+    uploadsLeave ??= setTimeout(() => {
+      uploadsLeave = null;
+      box.matches(':hover, :focus-within') ? renderUploads() : fsClick.uclear();
+    }, 8000);
 }
 
 function uploadBase() {
@@ -616,13 +769,11 @@ function uploadDialog(items, folder) {
     items.length === 1 ? 'Загрузка файла' : 'Загрузка файлов',
     `<form class="grid">
 <div class="upsum"><b>${count(items.length, 'файл', 'файла', 'файлов')}, ${size(total)}</b><ul>${names}${items.length > 5 ? `<li class="muted">и ещё ${items.length - 5}</li>` : ''}</ul></div>
-<label>Папка<input id="upFolder" list="upFolders" value="${esc(folder)}" placeholder="Корень хранилища" autocomplete="off"></label><datalist id="upFolders">${knownFolders()
-      .map((p) => `<option value="${esc(p)}">`)
-      .join('')}</datalist>
+<label>Папка<input id="upFolder" list="upFolders" value="${esc(folder)}" placeholder="Корень хранилища" autocomplete="off"></label><datalist id="upFolders" data-folders>${folderOptions()}</datalist>
 <details class="more"${o.copies || o.chunk ? ' open' : ''}><summary>Дополнительные параметры</summary><div class="grid">
 <div class="cols"><label>Число копий<input id="upCopies" type="number" min="1" max="${data.Storage?.MaxCopies || 10}" value="${o.copies || ''}" placeholder="Как у папки"></label>
 <label>Размер части, МиБ<input id="upChunk" type="number" min="1" max="4096" value="${o.chunk || ''}" placeholder="Автоматически"></label></div>
-<p class="hint">Копии размещаются на разных компьютерах. Распределённая задача обрабатывает каждую часть отдельным запуском.</p>
+<p class="hint">Копии размещаются на разных компьютерах.</p>
 </div></details>
 <div class="actions"><button class="primary">${icon('upload', 16)}Загрузить</button></div></form>`,
     async () => {
@@ -658,20 +809,12 @@ async function collectEntries(items) {
 }
 
 /* Dialogs */
-function knownFolders() {
-  const all = new Set();
-  for (const f of sectionFiles())
-    for (let p = parentPath(f.Name); p; p = parentPath(p)) all.add(p);
-  for (const d of data.Storage?.Folders || []) if (!d.Shared) all.add(d.Path);
-  return [...all].sort();
-}
 function folderPicker(action, ids, folders) {
   const copy = action === 'copy';
+  const fromS3 = copy && ids.some((x) => storedItems.get(x)?.file?.Source) || (copy && folders.some((p) => bucketAt(p)));
   modal(
     copy ? 'Копировать' : 'Переместить',
-    `<form id="pickForm" class="grid"><label>Папка назначения<input id="pickTo" list="pickList" value="${esc(fsState.cwd)}" placeholder="Корень хранилища" autocomplete="off"></label><datalist id="pickList">${knownFolders()
-      .map((p) => `<option value="${esc(p)}">`)
-      .join('')}</datalist><p class="hint">Можно указать новую папку, она будет создана. Данные на устройствах не переносятся: меняется только путь${copy ? '; копия использует те же данные и не занимает места на дисках' : ''}.</p><div class="actions"><button class="primary">${copy ? 'Копировать' : 'Переместить'}</button></div></form>`,
+    `<form id="pickForm" class="grid"><label>Папка назначения<input id="pickTo" list="pickList" value="${esc(fsState.cwd)}" placeholder="Корень хранилища" autocomplete="off"></label><datalist id="pickList" data-folders>${folderOptions()}</datalist><p class="hint">Отсутствующая папка создаётся автоматически. ${fromS3 ? 'Файлы загружаются из S3 на устройства хранения и занимают место в кластере.' : `Данные на устройствах не переносятся: меняется только путь${copy ? '; копия использует те же данные и не занимает места на дисках' : ''}.`}</p><div class="actions"><button class="primary">${copy ? 'Копировать' : 'Переместить'}</button></div></form>`,
   );
   $('pickForm').onsubmit = async (e) => {
     e.preventDefault();
@@ -679,7 +822,7 @@ function folderPicker(action, ids, folders) {
       await fsApi({ Action: action, IDs: ids, Folders: folders, To: $('pickTo').value.trim() });
       closeLayer($('modal'));
       fsState.selected.clear();
-      toast(copy ? 'Скопировано' : 'Перемещено');
+      toast(fromS3 ? 'Загрузка поставлена в очередь задач' : copy ? 'Скопировано' : 'Перемещено');
     } catch (err) {
       fail(err);
     }
@@ -692,25 +835,26 @@ function folderPicker(action, ids, folders) {
 function menuFor(target, at) {
   const folder = target.startsWith('D:');
   const id = folder ? target.slice(2) : target;
-  const f = folder ? null : data.Storage.Files.find((x) => x.ID === id);
+  const f = folder ? null : storedItems.get(id)?.file;
   const n = fsState.selected.size;
   if (n > 1 && fsState.selected.has(target))
     return popMenu(
       [
         ['zip', 'Скачать архивом', 'download'],
         null,
-        ['move', 'Переместить', 'move'],
+        !selectionFixed(fsState.selected) && ['move', 'Переместить', 'move'],
         ['copy', 'Копировать', 'copy'],
-        ['copies', 'Число копий', 'storage'],
-        null,
-        ['delete', 'Удалить', 'trash', 'в корзину'],
-      ],
+        !selectionInS3(fsState.selected) && ['copies', 'Число копий', 'storage'],
+        ...(selectionFixed(fsState.selected) ? [] : [null, ['delete', 'Удалить', 'trash', selectionInS3(fsState.selected) ? 'из бакета' : 'в корзину']]),
+      ].filter((x) => x !== false),
       at,
       (k) => fsClick.fbulk({ fbulk: k }),
       { icon: 'check', title: `Выбрано: ${n}`, note: 'Действие применяется ко всем' },
     );
   if (!folder && !f) return;
   const mine = fsState.section === 'mine';
+  const fixed = fixedAt(folder ? id : f.Name, folder);
+  const s3 = !!bucketAt(folder ? id : f.Name);
   const compute = can('compute') || role !== 'tenant';
   const copies = folder ? data.Storage.Folders?.find((x) => x.Path === id && !x.Shared)?.Replicas : 0;
   const groups = [
@@ -721,8 +865,8 @@ function menuFor(target, at) {
       folder && mine && ['grant', 'Дать доступ', 'users'],
     ],
     [
-      ['rename', 'Переименовать', 'edit'],
-      ['move', 'Переместить', 'move'],
+      !fixed && ['rename', 'Переименовать', 'edit'],
+      !fixed && ['move', 'Переместить', 'move'],
       ['copy', 'Копировать', 'copy'],
     ],
     [
@@ -730,18 +874,19 @@ function menuFor(target, at) {
       compute && ['template', 'Запустить шаблон', 'play'],
       compute && ['rule', 'Обрабатывать новые', 'repeat', 'правило'],
     ],
-    [folder && ['settings', 'Число копий', 'storage', copies ? String(copies) : ''], folder && mine && ['life', 'Срок хранения', 'clock', 'правило']],
-    [['delete', 'Удалить', 'trash', 'в корзину']],
+    !s3 && [folder && ['settings', 'Число копий', 'storage', copies ? String(copies) : ''], folder && mine && ['life', 'Срок хранения', 'clock', 'правило']],
+    !fixed && [['delete', 'Удалить', 'trash', s3 ? 'из бакета' : 'в корзину']],
   ];
   const items = groups
+    .filter(Boolean)
     .map((g) => g.filter(Boolean))
     .filter((g) => g.length)
     .flatMap((g, i) => (i ? [null, ...g] : g));
-  const inside = folder ? data.Storage.Files.filter((x) => !x.Deleted && x.Name.startsWith(id + '/')) : [];
+  const inside = folder && fsPage.data?.Folders.find((d) => d.Path === id);
   popMenu(items, at, (k) => fileAction(k, folder, id, f), {
     icon: folder ? 'folder' : fileIcon(f.Name),
     title: baseName(folder ? id : f.Name),
-    note: folder ? `${count(inside.length, 'файл', 'файла', 'файлов')}, ${size(inside.reduce((s, x) => s + x.Size, 0))}` : `${size(f.Size)}, ${ago(f.Created)}`,
+    note: folder ? (inside ? `${count(inside.Count, 'файл', 'файла', 'файлов')}, ${size(inside.Size)}` : 'папка') : `${size(f.Size)}, ${ago(f.Created)}`,
   });
 }
 // popMenu shows actions next to a button or under the pointer; on a phone
@@ -859,8 +1004,9 @@ async function fileAction(act, folder, id, f) {
   if (act === 'life') return lifeDialog({ Folder: id });
   if (act === 'process') return createJob('', folder ? 'folder:' + id : id);
   if (act === 'delete') {
+    if (!(await deleteAsked(ids, folders))) return;
     await fsApi({ Action: 'delete', IDs: ids, Folders: folders });
-    return toast(`Перемещено в корзину; хранится ${data.Storage?.TrashDays || 7} дней`);
+    return toast(selectionInS3([...ids, ...folders.map((p) => 'D:' + p)]) ? 'Удаляется из бакета' : `Перемещено в корзину; хранится ${data.Storage?.TrashDays || 7} дней`);
   }
   if (act === 'rename')
     return formModal(
@@ -909,6 +1055,7 @@ async function fileAction(act, folder, id, f) {
 
 function cd(path) {
   fsState.cwd = path;
+  fsState.rows = 0;
   fsState.query = '';
   fsState.type = '';
   fsState.selected.clear();
@@ -920,6 +1067,7 @@ async function openFile(id, keep = false) {
   const d = await api('storage/file', { IDs: [id] });
   if (keep && sheetState?.id !== id) return;
   const f = d.File;
+  keepItem(f);
   const t = typeOf(f.Name);
   const prev = sheetState?.type === 'file' && sheetState.id === id ? sheetState : null;
   const [state, hint] = copiesText(f);
@@ -940,7 +1088,7 @@ async function openFile(id, keep = false) {
   const chunks = d.Chunks || [];
   const copy = (c) => `<span class="copy${c.Online ? '' : ' off'}" title="${esc(c.Machine)}${c.Online ? '' : ', не в сети'}">${esc(c.Device)}</span>`;
   const shown = prev?.allChunks ? chunks : chunks.slice(0, 20);
-  const html = `<div class="sheetHead"><span>${esc(f.Name)}</span><span>${size(f.Size)}</span><span>${count(f.Chunks, 'часть', 'части', 'частей')}</span><span title="${hint}">копий ${state}</span>${f.Encrypted ? '' : '<span class="chipTag" title="Файл загружен до включения постоянного шифрования; Main перешифрует его в фоне">шифруется</span>'}</div>
+  const html = `<div class="sheetHead"><span>${esc(f.Name)}</span><span>${size(f.Size)}</span>${f.Source ? '<span>S3</span>' : `<span>${count(f.Chunks, 'часть', 'части', 'частей')}</span>`}<span title="${hint}">${f.Source ? 'только чтение' : `копий ${state}`}</span>${f.Encrypted || f.Source ? '' : '<span class="chipTag" title="Файл загружен до включения постоянного шифрования; Main перешифрует его в фоне">шифруется</span>'}</div>
 <div id="fpView" class="fpview">${preview}</div>
 ${d.Writable ? `<form id="fileForm" class="cols addline"><label>Число копий<input id="ffCopies" type="number" min="1" max="${d.MaxCopies}" value="${f.Replicas}"></label><button class="primary">Сохранить</button></form>` : ''}
 ${
@@ -949,8 +1097,8 @@ ${
     : ''
 }
 ${runsHTML(f)}
-<h3>Распределение по устройствам</h3><div class="byWorker">${(d.Devices || []).map((x) => `<div><b>${esc(x.Device)}</b><span>${count(x.Chunks, 'часть', 'части', 'частей')}${x.Online ? '' : ', не в сети'}</span></div>`).join('') || '<p class="muted">Данные временно хранит Main.</p>'}</div>
-<details class="more"${prev?.chunksOpen ? ' open' : ''}><summary>Части (${chunks.length})</summary><div class="tableWrap"><table class="files chunks"><tbody>${shown.map((c) => `<tr><td>${c.Index}</td><td>${size(c.Size)}</td><td>${(c.Devices || []).map(copy).join('') || '<span class="badText">нет копий на устройствах</span>'}</td></tr>`).join('')}</tbody></table></div>${chunks.length > shown.length ? `<button class="link" data-fallchunks>Показать все ${chunks.length}</button>` : ''}</details>
+${f.Source ? '' : `<h3>Распределение по устройствам</h3><div class="byWorker">${(d.Devices || []).map((x) => `<div><b>${esc(x.Device)}</b><span>${count(x.Chunks, 'часть', 'части', 'частей')}${x.Online ? '' : ', не в сети'}</span></div>`).join('') || '<p class="muted">Данные временно хранит Main.</p>'}</div>
+<details class="more"${prev?.chunksOpen ? ' open' : ''}><summary>Части (${chunks.length})</summary><div class="tableWrap"><table class="files chunks"><tbody>${shown.map((c) => `<tr><td>${c.Index}</td><td>${size(c.Size)}</td><td>${(c.Devices || []).map(copy).join('') || '<span class="badText">нет копий на устройствах</span>'}</td></tr>`).join('')}</tbody></table></div>${chunks.length > shown.length ? `<button class="link" data-fallchunks>Показать все ${chunks.length}</button>` : ''}</details>`}
 <div class="actions">${d.Writable ? `<button class="ghost danger" data-fone="delete" data-id="${f.ID}">${icon('trash', 16)}Удалить</button><button class="ghost" data-fsharefile="${f.ID}">${icon('share', 16)}Ссылка</button>` : ''}<button class="ghost" data-fget="${f.ID}">${icon('download', 16)}Скачать</button>${can('compute') || role !== 'tenant' ? `<button class="ghost" data-ftemplate="${f.ID}">${icon('copy', 16)}Шаблон</button>` : ''}<button class="primary" data-fjob="${f.ID}">${icon('tasks', 16)}Обработать</button></div>`;
   const scroll = $('sheet').scrollTop;
   if (keep) put($('sheetBody'), html);
@@ -1043,7 +1191,7 @@ const fsClick = {
     renderStorage();
   },
   fzip: (d) => download({ Folder: d.fzip }),
-  fadd: (d, e, b) => (e.stopPropagation(), popMenu([['files', 'Файлы', 'file'], ['dir', 'Папку целиком', 'folder'], ['url', 'По ссылке из интернета', 'link']], b, (k) => ({ files: () => pickFiles(false), dir: () => pickFiles(true), url: fsClick.fimport })[k]())),
+  fadd: (d, e, b) => (e.stopPropagation(), popMenu([['files', 'Файлы', 'file'], ['dir', 'Папку целиком', 'folder'], ['url', 'По ссылке из интернета', 'link'], ...(may('storage.manage') ? [null, ['s3', 'Подключить S3', 'storage']] : [])], b, (k) => ({ files: () => pickFiles(false), dir: () => pickFiles(true), url: fsClick.fimport, s3: () => s3TargetDialog('') })[k]())),
   fcd: (d) => cd(d.fcd),
   fopen: (d) => openFile(d.fopen),
   fview(d) {
@@ -1074,15 +1222,19 @@ const fsClick = {
           toast('Число копий изменено');
         },
       );
+    const s3 = act === 'delete' && selectionInS3(fsState.selected);
+    if (act === 'delete' && !(await deleteAsked(ids, folders))) return;
     if (act === 'purge' && !(await ask('Удалить навсегда?', 'Файлы будут удалены со всех устройств без возможности восстановления.', 'Удалить навсегда'))) return;
     await fsApi({ Action: act, IDs: ids, Folders: folders });
     fsState.selected.clear();
-    toast({ delete: 'Перемещено в корзину', restore: 'Восстановлено', purge: 'Удалено навсегда' }[act]);
+    toast({ delete: s3 ? 'Удаляется из бакета' : 'Перемещено в корзину', restore: 'Восстановлено', purge: 'Удалено навсегда' }[act]);
   },
   async fone(d) {
+    const s3 = d.fone === 'delete' && selectionInS3([d.id]);
+    if (d.fone === 'delete' && !(await deleteAsked([d.id], []))) return;
     await fsApi({ Action: d.fone, IDs: [d.id] });
     if (d.fone === 'delete' && sheetState?.id === d.id) closeLayer($('sheet'));
-    toast(d.fone === 'restore' ? 'Восстановлено' : 'Перемещено в корзину');
+    toast(d.fone === 'restore' ? 'Восстановлено' : s3 ? 'Удаляется из бакета' : 'Перемещено в корзину');
   },
   async fempty() {
     if (!(await ask('Очистить корзину?', 'Файлы будут удалены навсегда со всех устройств.', 'Очистить'))) return;
@@ -1110,7 +1262,7 @@ const fsClick = {
   fusage: () => loadUsage(true),
   async fverdel(d) {
     const all = !d.fverdel;
-    if (!(await ask(all ? 'Удалить все прежние версии?' : 'Удалить версию?', all ? 'Сами файлы останутся. Операция необратима.' : 'Операция необратима.', 'Удалить'))) return;
+    if (!(await ask(all ? 'Удалить все прежние версии?' : 'Удалить версию?', all ? 'Файлы сохраняются. Операция необратима.' : 'Операция необратима.', 'Удалить'))) return;
     await fsApi(all ? { Action: 'version-delete', Name: 'all' } : { Action: 'version-delete', IDs: [d.fverdel] });
     toast('Удалено');
     loadUsage(true);
@@ -1128,13 +1280,14 @@ const fsClick = {
     loadUsage(true);
   },
   async flost() {
-    const files = lostNow();
-    if (!(await ask(`Убрать недоступные файлы: ${files.length}?`, `Файлы попадут в корзину и будут стёрты через ${data.Storage?.TrashDays || 7} дней. Если устройства вернутся раньше, файлы можно восстановить.`, 'Убрать'))) return;
-    await fsApi({ Action: 'delete', IDs: files.map((f) => f.ID) });
+    const n = data.Storage?.Totals?.Lost || 0;
+    if (!(await ask(`Удалить недоступные файлы: ${n}?`, `Файлы попадут в корзину и будут удалены окончательно через ${data.Storage?.TrashDays || 7} дней. При возвращении устройств до этого срока файлы можно восстановить.`, 'Убрать'))) return;
+    const lost = await listFiles({ Section: 'lost', Limit: 50000 });
+    await fsApi({ Action: 'delete', IDs: lost.Files.map((f) => f.ID) });
     toast('Перемещено в корзину');
   },
   async faway(d) {
-    if (!(await ask('Не ждать устройство ' + d.faway + '?', 'Main забудет об удалённых данных на нём. Если устройство вернётся, они появятся в неучтённых.', 'Не ждать'))) return;
+    if (!(await ask('Прекратить ожидание ' + d.faway + '?', 'Main прекратит учёт удалённых данных устройства. При его возвращении они будут отнесены к неучтённым.', 'Прекратить'))) return;
     await api('storage/away-forget', { Name: d.faway });
     toast('Записи удалены');
     loadUsage(true);
@@ -1184,14 +1337,29 @@ const fsClick = {
     toast(d.on === '1' ? 'Хранилище освобождается' : 'Хранилище снова принимает данные');
   },
   async fs3remove(d) {
-    if (!(await ask('Удалить хранилище?', 'Бакет и его содержимое у провайдера не изменятся; Orbita перестанет его использовать.', 'Удалить'))) return;
+    if (!(await ask('Отключить хранилище S3?', 'Содержимое бакета сохраняется у поставщика. Папка бакета будет убрана из хранилища кластера.', 'Отключить'))) return;
     await api('storage/s3-target-delete', { Name: d.fs3remove });
-    toast('Хранилище удалено');
+    toast('Хранилище отключено');
   },
   async fdrain(d) {
     if (d.on === '1' && !(await ask('Очистить ' + d.fdrain + ' навсегда?', 'Данные переносятся на другие компьютеры и удаляются с этого устройства. Единственные копии сохраняются до появления места для переноса.', 'Очистить'))) return;
     await api('storage/drain', { Name: d.fdrain, Replicas: +d.on });
     toast(d.on === '1' ? 'Данные переносятся, устройство очищается' : 'Устройство снова хранит данные');
+  },
+  async fs3refresh(d) {
+    toast((await api('storage/s3-refresh', { Name: d.fs3refresh })) ? 'Список объектов обновлён' : 'Список объектов обновляется');
+  },
+  async fs3ops(d) {
+    await api('storage/s3-ops', { Name: d.fs3ops, Action: d.act });
+    toast(d.act === 'retry' ? 'Операции поставлены в очередь' : 'Записи удалены');
+  },
+  fgo(d) {
+    fsState.section = 'mine';
+    cd(d.fgo);
+  },
+  fmorerows() {
+    fsState.rows = (fsState.rows || 300) + 500;
+    renderStorage();
   },
   fjob: (d) => createJob('', d.fjob),
   fget: (d) => download({ IDs: [d.fget] }),
@@ -1208,17 +1376,27 @@ const fsClick = {
     openFile(sheetState.id, true);
   },
   async fmore(d, e, b) {
-    const f = data.Storage.Files.find((x) => x.ID === sheetState.id);
+    const f = storedItems.get(sheetState.id)?.file;
     const p = await api('storage/preview', { IDs: [sheetState.id], Offset: +d.fmore });
     b.remove();
     $('fpView').insertAdjacentHTML('beforeend', renderPreview(f, p));
     sheetState.previewHTML = $('fpView').innerHTML;
   },
   ucancel(d) {
-    const u = uploads.find((x) => x.id === d.ucancel);
-    u.state = 'cancel';
-    u.xhr?.abort();
-    if (u.session) api('storage/session-cancel', { Name: u.session }).catch(() => {});
+    cancelUpload(uploads.find((x) => x.id === d.ucancel));
+    renderUploads();
+  },
+  uretryall() {
+    for (const u of uploads) if (u.state === 'error') u.state = 'wait';
+    pumpUploads();
+    renderUploads();
+  },
+  ucancelall() {
+    for (const u of uploads) if (u.state === 'run' || u.state === 'wait') cancelUpload(u);
+    renderUploads();
+  },
+  ufold() {
+    uploadsFolded = !uploadsFolded;
     renderUploads();
   },
   uretry(d) {
@@ -1259,7 +1437,7 @@ document.addEventListener('dragstart', (e) => {
 // Files from the computer may be dropped anywhere in the window while the
 // storage is open; an overlay names the folder they go to.
 const fromComputer = (e) => [...(e.dataTransfer?.types || [])].includes('Files');
-const canUpload = () => fsState.section === 'mine' || fsState.section === 'shared';
+const canUpload = () => ['mine', 'shared'].includes(fsState.section) && !bucketAt(fsState.cwd)?.ReadOnly;
 function dropOverlay(folder) {
   let o = $('dropOverlay');
   if (folder === null) return o?.remove();
@@ -1271,7 +1449,7 @@ function dropOverlay(folder) {
   }
   const text = canUpload()
     ? `<b>Отпустите для загрузки</b><span>в папку «${esc(folder || (fsState.section === 'shared' ? 'Доступные мне' : 'Мои файлы'))}»</span>`
-    : '<b>Загрузка доступна в разделе «Мои файлы»</b>';
+    : bucketAt(fsState.cwd) ? '<b>Папка S3 доступна только для чтения</b>' : '<b>Загрузка доступна в разделе «Мои файлы»</b>';
   if (o.dataset.text !== text) {
     o.innerHTML = `<div>${icon('upload', 32)}${text}</div>`;
     o.dataset.text = text;
@@ -1306,12 +1484,12 @@ document.addEventListener('drop', async (e) => {
       const sel = JSON.parse(moved).filter((x) => x !== 'D:' + target);
       const ids = sel.filter((x) => !x.startsWith('D:')),
         folders = sel.filter((x) => x.startsWith('D:')).map((x) => x.slice(2));
-      if (fsState.section === 'trash' || (!ids.length && !folders.length) || ids.every((id) => parentPath(data.Storage.Files.find((f) => f.ID === id)?.Name || '') === target) && !folders.length) return;
+      if (fsState.section === 'trash' || (!ids.length && !folders.length) || ids.every((id) => parentPath(storedItems.get(id)?.file?.Name || '') === target) && !folders.length) return;
       await fsApi({ Action: 'move', IDs: ids, Folders: folders, To: target });
       fsState.selected.clear();
       return toast('Перемещено в «' + (target || 'Мои файлы') + '»');
     }
-    if (!canUpload()) return toast('Чтобы загрузить файлы, откройте «Мои файлы»');
+    if (!canUpload()) return toast(bucketAt(fsState.cwd) ? 'Папка S3 доступна только для чтения' : 'Чтобы загрузить файлы, откройте «Мои файлы»');
     const items = await collectEntries([...e.dataTransfer.items]);
     uploadDialog(items.map((it) => ({ file: it.file, rel: it.path })), target);
   } catch (err) {

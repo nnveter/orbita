@@ -27,8 +27,6 @@ import (
 // -allow-code. The owner of the device opts in; the code runs with the
 // rights of the agent, so a container or a dedicated account is advised.
 
-const maxUnpacked = 1 << 30 // total size of an extracted zip project
-
 // cleanFile keeps a safe base name for the uploaded file.
 func cleanFile(name string) string {
 	name = filepath.Base(strings.ReplaceAll(name, "\\", "/"))
@@ -121,7 +119,7 @@ func python() string {
 var unpackMu sync.Mutex
 
 // unpack prepares the project directory for a module digest once per agent.
-func unpack(m *cachedModule, file string) (string, error) {
+func unpack(m *cachedModule, file string, mostMiB int) (string, error) {
 	dir := filepath.Join(workDir("code"), m.digest)
 	unpackMu.Lock()
 	defer unpackMu.Unlock()
@@ -133,30 +131,45 @@ func unpack(m *cachedModule, file string) (string, error) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", err
 	}
-	if bytes.HasPrefix(m.binary, []byte("PK\x03\x04")) && strings.EqualFold(filepath.Ext(file), ".zip") {
-		if err := extract(m.binary, dir); err != nil {
+	if isZip(m.path) && strings.EqualFold(filepath.Ext(file), ".zip") {
+		if err := extract(m.path, dir, mostMiB); err != nil {
 			os.RemoveAll(dir)
 			return "", err
 		}
-	} else if err := os.WriteFile(filepath.Join(dir, file), m.binary, 0o755); err != nil {
+	} else if err := copyTo(m.path, filepath.Join(dir, file), 0o755); err != nil {
 		return "", err
 	}
 	return dir, os.WriteFile(filepath.Join(dir, ".ready"), nil, 0o644)
 }
 
 // extract unpacks a zip, refusing paths that leave dir.
-func extract(data []byte, dir string) error {
-	r, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
+func extract(file, dir string, mostMiB int) error {
+	r, err := zip.OpenReader(file)
 	if err != nil {
 		return fmt.Errorf("zip: %w", err)
 	}
-	return extractFiles(r.File, dir, false)
+	defer r.Close()
+	return extractFiles(r.File, dir, false, mostMiB)
+}
+
+func isZip(file string) bool {
+	f, err := os.Open(file)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	b := make([]byte, 4)
+	_, err = io.ReadFull(f, b)
+	return err == nil && string(b) == "PK\x03\x04"
 }
 
 // extractFiles unpacks entries into dir. With strip, a single top-level folder
 // shared by all entries (as in GitHub archives) is removed. Symbolic links are
 // kept only when they point inside dir, which node_modules/.bin needs.
-func extractFiles(files []*zip.File, dir string, strip bool) error {
+func extractFiles(files []*zip.File, dir string, strip bool, mostMiB int) error {
+	if mostMiB <= 0 {
+		mostMiB = 1 << 30 // checked elsewhere
+	}
 	prefix := ""
 	if strip {
 		prefix = commonTop(files)
@@ -198,8 +211,8 @@ func extractFiles(files []*zip.File, dir string, strip bool) error {
 			continue
 		}
 		total += int64(f.UncompressedSize64)
-		if total > maxUnpacked {
-			return errors.New("zip: размер распакованного проекта превышает 1 ГиБ")
+		if total > bytesOf(mostMiB) {
+			return fmt.Errorf("zip: распакованный проект больше %d МиБ", mostMiB)
 		}
 		in, err := f.Open()
 		if err != nil {
@@ -207,7 +220,7 @@ func extractFiles(files []*zip.File, dir string, strip bool) error {
 		}
 		out, err := os.OpenFile(target, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o755)
 		if err == nil {
-			_, err = io.Copy(out, io.LimitReader(in, maxUnpacked))
+			_, err = io.Copy(out, io.LimitReader(in, int64(f.UncompressedSize64)))
 			if e := out.Close(); err == nil {
 				err = e
 			}
@@ -294,7 +307,7 @@ func runProgram(ctx context.Context, run *runner, m *cachedModule, j Job, stdin 
 	for k, v := range j.SecretEnv {
 		cmd.Env = append(cmd.Env, k+"="+v)
 	}
-	cmd.Env = append(cmd.Env, run.env(run.dir)...)
+	cmd.Env = append(append(cmd.Env, run.env(run.dir)...), run.streams...)
 	drop, err := run.openMounts(ctx, cmd)
 	if err != nil {
 		return err

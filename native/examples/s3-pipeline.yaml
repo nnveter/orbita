@@ -1,0 +1,30 @@
+# cluster run examples/s3-pipeline.yaml -p source=folder:Архив/2026 -p result=Результаты/2026 -wait
+# Обе папки — подключённые бакеты S3 («Хранилище → Размещение → Хранилища S3»):
+# у первого достаточно назначения «Чтение», у второго нужна «Запись». Это может
+# быть и один бакет. Ключи доступа остаются на Main: устройства читают и
+# записывают отдельные объекты по временным ссылкам.
+orbita: 1
+name: Обработка файлов S3
+description: Каждый файл папки обрабатывается отдельным запуском, результат сохраняется в другую папку или бакет.
+params:
+  - {name: source, title: Исходная папка, type: folder, required: true}
+  - {name: result, title: Папка результата, type: string, required: true}
+task:
+  program:
+    language: py
+    code: |
+      import gzip, os, shutil
+
+      # Имя файла относительно исходной папки приходит на стандартный ввод.
+      # Замените сжатие собственной обработкой.
+      name = input()
+      target = os.path.join(os.environ["CLUSTER_OUTPUT"], name + ".gz")
+      os.makedirs(os.path.dirname(target), exist_ok=True)
+      with open(name, "rb") as source, gzip.open(target, "wb") as packed:
+          shutil.copyfileobj(source, packed, 1 << 20)
+      print(f"{name}: {os.path.getsize(name)} -> {os.path.getsize(target)} байт")
+  input: {files: ["${{ source }}"], per_file: true}
+  distribute: {merge: lines, keep_going: true}
+  resources: {cpu: 1, memory_mib: 256}
+  control: {retries: 2}
+  result: {folder: "${{ result }}"}

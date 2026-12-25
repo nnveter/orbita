@@ -197,6 +197,13 @@ func (q *queue) davAPI(w http.ResponseWriter, r *http.Request, admin string) {
 			}
 		}
 		q.Lock()
+		fixed := slices.ContainsFunc(paths, func(x string) bool { return q.readOnly(owner, x) })
+		q.Unlock()
+		if fixed {
+			http.Error(w, string(errReadOnly), http.StatusForbidden)
+			return
+		}
+		q.Lock()
 		code := q.davGuard(r, owner, now, r.Method == "DELETE" || r.Method == "MOVE", paths...)
 		q.Unlock()
 		if code == http.StatusLocked {
@@ -268,6 +275,18 @@ func (q *queue) davAPI(w http.ResponseWriter, r *http.Request, admin string) {
 		e, exists := q.davStat(owner, p)
 		if !exists || p == "" {
 			http.NotFound(w, r)
+			return
+		}
+		if q.holdsSource(owner, p) {
+			a := fsRequest{Action: "delete", Folders: []string{p}}
+			if !e.folder {
+				a = fsRequest{Action: "delete", IDs: []string{e.file.ID}}
+			}
+			if _, err := q.fsAction(a, nil, now); err != nil {
+				http.Error(w, err.Error(), http.StatusForbidden)
+				return
+			}
+			w.WriteHeader(http.StatusNoContent)
 			return
 		}
 		db := q.database
@@ -562,12 +581,20 @@ func (q *queue) davLock(w http.ResponseWriter, r *http.Request, owner, p string,
 			l.who = "<D:owner>" + t + "</D:owner>"
 		}
 		if _, exists := q.davStat(owner, p); !exists {
+			if q.readOnly(owner, p) {
+				http.Error(w, string(errReadOnly), http.StatusForbidden)
+				return
+			}
 			if parent, ok := q.davStat(owner, parentOf(p)); !ok || !parent.folder {
 				http.Error(w, "Нет родительской папки", http.StatusConflict)
 				return
 			}
 			db := q.database
-			q.commitFile(&db, StoredFile{ID: rand.Text(), Name: p, Owner: owner, Replicas: q.folderReplicas(owner, p), Created: now.Unix(), Encrypted: true})
+			if _, bucket := q.bucketAt(owner, p); bucket {
+				db.newFile = nil // the object appears with its contents
+			} else {
+				q.commitFile(&db, StoredFile{ID: rand.Text(), Name: p, Owner: owner, Replicas: q.folderReplicas(owner, p), Created: now.Unix(), Encrypted: true})
+			}
 			if err := q.save(db); err != nil {
 				http.Error(w, err.Error(), 500)
 				return
@@ -609,7 +636,7 @@ func (q *queue) davPut(w http.ResponseWriter, r *http.Request, owner, p string, 
 	}
 	_, existed := q.davStat(owner, p)
 	limit := q.storageLimit(owner)
-	f := StoredFile{ID: rand.Text(), Name: p, Owner: owner, Replicas: q.folderReplicas(owner, p), Created: now.Unix()}
+	f := StoredFile{ID: rand.Text(), Name: p, Owner: owner, Replicas: q.folderReplicas(owner, p), Created: now.Unix(), exact: true}
 	if t, err := strconv.ParseInt(r.Header.Get("X-OC-Mtime"), 10, 64); err == nil && t > 0 {
 		f.Modified = t
 		w.Header().Set("X-OC-Mtime", "accepted")
@@ -671,6 +698,14 @@ func (q *queue) davRelocate(w http.ResponseWriter, r *http.Request, owner, src s
 	_, taken := q.davStat(owner, dst)
 	if taken && r.Header.Get("Overwrite") == "F" {
 		http.Error(w, "Назначение занято", http.StatusPreconditionFailed)
+		return
+	}
+	if q.holdsSource(owner, src) || q.holdsSource(owner, dst) {
+		if err := q.davTransfer(owner, src, dst, e, copying, now); err != nil {
+			http.Error(w, err.Error(), http.StatusForbidden)
+			return
+		}
+		w.WriteHeader(map[bool]int{true: http.StatusNoContent, false: http.StatusCreated}[taken])
 		return
 	}
 	db := q.database
@@ -745,4 +780,38 @@ func newUUID() string {
 	rand.Read(b[:])
 	b[6], b[8] = b[6]&15|64, b[8]&63|128
 	return fmt.Sprintf("%x-%x-%x-%x-%x", b[:4], b[4:6], b[6:8], b[8:10], b[10:])
+}
+
+// davTransfer moves or copies files out of or into the folder of a bucket.
+// It is done in a moment, not at once. Called with q locked.
+func (q *queue) davTransfer(owner, src, dst string, e davEntry, copying bool, now time.Time) error {
+	if slices.ContainsFunc(q.S3Targets, func(t S3Target) bool {
+		return t.Folder != "" && !copying && under(t.Folder, src) || t.Folder != "" && t.Folder == dst
+	}) {
+		return bad("Папку подключённого бакета переместить нельзя")
+	}
+	var list []transfer
+	remote := false
+	for _, f := range q.Files {
+		if f.live() && f.Owner == owner && (f.Name == src || e.folder && strings.HasPrefix(f.Name, src+"/")) {
+			list = append(list, transfer{f, dst + strings.TrimPrefix(f.Name, src)})
+			remote = remote || f.Remote != nil
+		}
+	}
+	if _, into := q.bucketAt(owner, dst); !into {
+		if !copying {
+			return bad("Файлы S3 в кластер копируются, а не перемещаются")
+		}
+		return q.takeIn(list, nil, now)
+	}
+	db := q.database
+	if err := q.sendToBuckets(&db, list, !copying, now); err != nil {
+		return err
+	}
+	if e.folder {
+		db.Folders = slices.DeleteFunc(slices.Clone(db.Folders), func(f Folder) bool { return !copying && f.Owner == owner && under(f.Path, src) })
+		db.Folders = append(db.Folders, Folder{Path: dst, Owner: owner, Created: now.Unix()})
+	}
+	q.kickStorage()
+	return q.save(db)
 }

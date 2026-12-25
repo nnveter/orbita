@@ -48,6 +48,10 @@ type UploadSession struct {
 	// on only with the same Sum, and the file appears only if it matches.
 	Sum  string `json:",omitempty"`
 	Hash []byte `json:",omitempty"`
+	// An upload into a bucket keeps the parts there (s3bucket.go).
+	S3Target, S3Key, S3Upload string   `json:",omitempty"`
+	S3Tags                    []string `json:",omitempty"`
+	S3Name                    string   `json:",omitempty"` // when the name asked for was taken
 }
 
 // resumable: the stored chunks belong to these contents.
@@ -110,6 +114,11 @@ func (q *queue) visible(f StoredFile, owner *string) bool {
 
 // writable reports whether the viewer may change files of owner under p.
 func (q *queue) writable(fileOwner, p string, owner *string) bool {
+	return !q.readOnly(fileOwner, p) && q.manages(fileOwner, p, owner)
+}
+
+// manages also covers folders that are only read.
+func (q *queue) manages(fileOwner, p string, owner *string) bool {
 	return owner == nil || fileOwner == *owner || q.granted(fileOwner, p, *owner, true)
 }
 
@@ -338,8 +347,9 @@ type fsRequest struct {
 	Size     int64
 	Folder   string
 	Offset   int64
-	sum      string    // SHA-256 of the file, from a device that syncs
-	Target   *S3Target `json:",omitempty"` // an external bucket to save
+	sum      string       // SHA-256 of the file, from a device that syncs
+	Target   *S3Target    `json:",omitempty"` // an external bucket to save
+	List     *listRequest `json:",omitempty"` // a page of files
 }
 
 // moveFile gives the file i a new path; its earlier versions follow.
@@ -390,6 +400,9 @@ func (q *queue) fsAction(a fsRequest, owner *string, now time.Time) (any, error)
 	if !ok {
 		return nil, bad("Некорректный путь папки")
 	}
+	if out, done, err := q.sourceAction(a, dest, owner, me, now); done || err != nil {
+		return out, err
+	}
 	switch a.Action {
 	case "mkdir":
 		p, ok := cleanStorePath(a.Path)
@@ -404,8 +417,8 @@ func (q *queue) fsAction(a fsRequest, owner *string, now time.Time) (any, error)
 		}
 	case "folder-settings":
 		p, ok := cleanStorePath(a.Path)
-		if !ok || p == "" || a.Replicas < 0 || a.Replicas > maxCopies {
-			return nil, bad(fmt.Sprintf("Копий от 1 до %d; 0 — как у родительской папки", maxCopies))
+		if !ok || p == "" || a.Replicas < 0 || a.Replicas > maxCount {
+			return nil, bad("Копий — от 1; 0 — как у родительской папки")
 		}
 		i := slices.IndexFunc(db.Folders, func(f Folder) bool { return f.Owner == me && f.Path == p })
 		if i < 0 {
@@ -606,6 +619,13 @@ type fileReader struct {
 }
 
 func (q *queue) openFile(f StoredFile) *fileReader {
+	if f.Remote != nil {
+		f.Sizes = []int64{f.Size}
+		return &fileReader{f: f, open: func(_ int, offset, length int64) (io.ReadCloser, int64, error) {
+			rd, err := q.openRemote(f, offset, length)
+			return rd, length, err
+		}}
+	}
 	return &fileReader{f: f, open: func(i int, offset, length int64) (io.ReadCloser, int64, error) {
 		return q.openChunk(f, i, offset, length)
 	}}

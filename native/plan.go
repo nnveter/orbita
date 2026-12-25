@@ -52,6 +52,8 @@ func (q *queue) refusal(j Job, n Node) refused {
 		return no("agent", "агент устарел, требуется обновление")
 	case j.needsNew() && n.Level < 13:
 		return no("agent", "агент устарел, требуется обновление")
+	case n.Level < streamLevel && j.Slice != nil, n.Level < streamLevel && slices.ContainsFunc(j.Attach, func(a Attachment) bool { return a.Stream }):
+		return no("agent", "агент устарел, требуется обновление")
 	case len(j.Secrets) > 0 && !q.Agents[n.Name].Trusted:
 		return no("trust", "не отмечено доверенным, а задаче нужны секреты")
 	case lacksTool(j, n) != "":
@@ -86,7 +88,37 @@ func (q *queue) refusal(j Job, n Node) refused {
 	case j.DiskMiB > n.DiskMiB:
 		return no("disk", "предоставлено "+gibText(n.DiskMiB)+" диска")
 	}
+	if need := q.filesNeed(j, n); need > n.FreeDiskMiB {
+		return no("disk-files", "для файлов задачи нужно "+gibText(need)+" на диске, свободно "+gibText(n.FreeDiskMiB))
+	}
 	return refused{}
+}
+
+// filesNeed is the free disk a device must have for the attached files it
+// does not keep yet, 0 when it has them all. Older agents do not tell which
+// they keep. Called with q locked.
+func (q *queue) filesNeed(j Job, n Node) int {
+	if !n.TellsFiles {
+		return 0
+	}
+	size, some := int64(0), false
+	add := func(list []Attachment) {
+		for _, a := range list {
+			if (!a.Stream || j.Kind == "image") && !slices.Contains(n.KeptFiles, a.File) {
+				size, some = size+a.Size, true
+			}
+		}
+	}
+	add(j.Attach)
+	if j.Parent != "" {
+		if i := q.position(j.Parent); i >= 0 {
+			add(q.Jobs[i].Attach)
+		}
+	}
+	if !some {
+		return 0
+	}
+	return int(size>>20) + attachReserve
 }
 
 func cardNeed(j Job) string {
@@ -242,7 +274,7 @@ func (q *queue) planRequest(who *Tenant, a request, err error, now time.Time) ta
 // explainJobs places new tasks on the devices, as far as Main can know.
 // Called with q locked.
 func (q *queue) explainJobs(made []Job, now time.Time) taskPlan {
-	p := taskPlan{Devices: []devicePlan{}, QueueFree: maxActive - len(q.index().pending), Text: "Задача готова к запуску"}
+	p := taskPlan{Devices: []devicePlan{}, QueueFree: limits().Queue - len(q.index().pending), Text: "Задача готова к запуску"}
 	var runs []Job
 	var root *Job
 	for i := range made {
@@ -286,7 +318,7 @@ func (q *queue) explainJobs(made []Job, now time.Time) taskPlan {
 		if no := q.refusal(sample, n.Node); no.Code != "" {
 			d.Code, d.Reason = no.Code, no.Text
 		} else {
-			for empty := q.emptyRoom(n.Node); d.Max < maxAssigned && empty.occupied(sample).Code == ""; d.Max++ {
+			for empty := q.emptyRoom(n.Node); empty.occupied(sample).Code == ""; d.Max++ {
 				empty.take(sample)
 			}
 			room := q.roomOf(session)
@@ -294,7 +326,7 @@ func (q *queue) explainJobs(made []Job, now time.Time) taskPlan {
 			if r := q.taskRest(n.Node, now); r.Code != "" {
 				why, room.slots = r, 0
 			}
-			for ; d.Now < maxAssigned && room.occupied(sample).Code == ""; d.Now++ {
+			for ; room.occupied(sample).Code == ""; d.Now++ {
 				room.take(sample)
 			}
 			if d.Max == 0 { // e.g. project copies never leave
@@ -321,6 +353,7 @@ func (q *queue) explainJobs(made []Job, now time.Time) taskPlan {
 		p.Start += n
 		left -= n
 	}
+	stuck := q.placeKinds(&p, runs, root, min(p.Parallel, max(0, pool)), now)
 	deps := q.depsState(sample)
 	switch {
 	case deps == "failed":
@@ -330,6 +363,8 @@ func (q *queue) explainJobs(made []Job, now time.Time) taskPlan {
 		p.State, p.Text = "none", "Устройства не подключены. Задача останется в очереди."
 	case fits == 0:
 		p.State, p.Text = "none", "Подходящие устройства отсутствуют. Задача останется в очереди."
+	case stuck != "":
+		p.State, p.Text = "none", stuck
 	case root != nil && root.Plan.Mesh && fits < p.Runs:
 		p.State, p.Text = "none", fmt.Sprintf("Запуски, обменивающиеся данными, должны работать одновременно: нужно %d, помещается %d.", p.Runs, fits)
 	case deps == "wait":
@@ -364,6 +399,66 @@ func (q *queue) explainJobs(made []Job, now time.Time) taskPlan {
 	return p
 }
 
+// placeKinds looks at every kind of parts when they differ: how many start
+// now on all devices together, and which could never run. Called with q
+// locked.
+func (q *queue) placeKinds(p *taskPlan, runs []Job, root *Job, left int, now time.Time) string {
+	type kind struct {
+		sample Job
+		n      int
+	}
+	var kinds []*kind
+	by := map[string]*kind{}
+	for _, r := range runs {
+		key := needsKey(r.Task)
+		if by[key] == nil {
+			by[key] = &kind{sample: r}
+			if root != nil {
+				by[key].sample.Attach = append(slices.Clone(root.Attach), r.Attach...)
+			}
+			kinds = append(kinds, by[key])
+		}
+		by[key].n++
+	}
+	if len(kinds) < 2 || len(q.nodes) == 0 {
+		return ""
+	}
+	rooms := map[string]*deviceRoom{}
+	for session, n := range q.nodes {
+		if q.taskRest(n.Node, now).Code == "" {
+			room := q.roomOf(session)
+			rooms[session] = &room
+		}
+	}
+	p.Start = 0
+	stuck := 0
+	why := ""
+	for _, k := range kinds {
+		if no := q.nobodyRuns(k.sample); no != "" {
+			if stuck += k.n; why == "" {
+				why = "часть " + k.sample.partID() + ": " + no
+			}
+			continue
+		}
+		for session, room := range rooms {
+			if q.refusal(k.sample, q.nodes[session].Node).Code != "" {
+				continue
+			}
+			for ; k.n > 0 && left > 0 && room.occupied(k.sample).Code == ""; k.n-- {
+				room.take(k.sample)
+				p.Start++
+				left--
+			}
+		}
+	}
+	if stuck == 0 {
+		return ""
+	}
+	text := fmt.Sprintf("Для частей (%d из %d) нет подходящих устройств: %s", stuck, len(runs), why)
+	p.Warnings = append(p.Warnings, text)
+	return text + ". Они останутся в очереди."
+}
+
 // explain finds the first wrong parameter of a task.
 func (t Task) explain() error {
 	switch {
@@ -374,11 +469,11 @@ func (t Task) explain() error {
 	case len(t.Name) > 160:
 		return badAt("Name", "Название слишком длинное")
 	case t.Timeout < 0 || t.Timeout > maxTimeout:
-		return badAt("Timeout", "Ограничение времени — до 30 дней")
+		return badAt("Timeout", "Некорректное ограничение времени")
 	case !validPackages(t.Packages):
 		return badAt("Packages", "Библиотеки Python указываются как в pip: numpy или pandas==2.2.*")
-	case t.Retries < 0 || t.Retries > maxRetries:
-		return badAt("Retries", "Повторов — от 0 до 10")
+	case t.Retries < 0 || t.Retries > maxCount:
+		return badAt("Retries", "Число повторов не может быть отрицательным")
 	case t.Priority < -maxPriority || t.Priority > maxPriority:
 		return badAt("Priority", "Приоритет от -10 до 10")
 	case t.DiskMiB < 0 || t.DiskMiB > 1<<30:

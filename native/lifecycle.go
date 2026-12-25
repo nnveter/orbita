@@ -8,7 +8,6 @@ import (
 	"archive/zip"
 	"context"
 	"crypto/rand"
-	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -17,12 +16,11 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 const (
-	maxLifeRules = 100
 	maxLifeFiles = 2000 // of one pass
-	maxArchive   = 20 << 30
 )
 
 type LifeRule struct {
@@ -154,7 +152,7 @@ func (q *queue) lifePlan(r LifeRule, now time.Time) []lifeItem {
 	var out []lifeItem
 	for i := range q.Files {
 		f := &q.Files[i]
-		if !f.live() || f.Owner != r.Owner || !under(f.Name, r.Folder) || !matchExt(f.Name, r.Exts) || r.Match != "" && !strings.Contains(strings.ToLower(path.Base(f.Name)), strings.ToLower(r.Match)) {
+		if !f.live() || f.Remote != nil || f.Owner != r.Owner || !under(f.Name, r.Folder) || !matchExt(f.Name, r.Exts) || r.Match != "" && !strings.Contains(strings.ToLower(path.Base(f.Name)), strings.ToLower(r.Match)) {
 			continue
 		}
 		if r.Do != "delete" && to != "" && to != r.Folder && under(f.Name, to) {
@@ -290,13 +288,13 @@ func (q *queue) lifeApplyLocked(r LifeRule, list []lifeItem, now time.Time) erro
 func (q *queue) archiveFiles(r LifeRule, list []lifeItem, now time.Time) ([]lifeItem, string, error) {
 	total := int64(0)
 	for i, x := range list {
-		if total += x.Size; total > maxArchive {
+		if total += x.Size; total > bytesOf(limits().ArchiveMiB) {
 			list = list[:i]
 			break
 		}
 	}
 	if len(list) == 0 {
-		return nil, "", errors.New("файл больше 20 ГиБ и не помещается в архив")
+		return nil, "", tooLarge("Файл для архива", limits().ArchiveMiB)
 	}
 	q.Lock()
 	var files []StoredFile
@@ -416,6 +414,9 @@ func (q *queue) lifeAction(action, id string, in *LifeRule, t *Tenant, now time.
 		if err := r.check(); err != nil {
 			return nil, err
 		}
+		if r.Do != "delete" && q.readOnly(owner, strings.Trim(r.To, "/")) || q.readOnly(owner, strings.Trim(r.Folder, "/")) {
+			return nil, errReadOnly
+		}
 		plan := q.lifePlan(r, now)
 		if action == "life-preview" {
 			var bytes int64
@@ -436,9 +437,6 @@ func (q *queue) lifeAction(action, id string, in *LifeRule, t *Tenant, now time.
 		if at >= 0 {
 			db.LifeRules[at] = r
 		} else {
-			if len(db.LifeRules) >= maxLifeRules {
-				return nil, bad("Слишком много правил")
-			}
 			db.LifeRules = append(db.LifeRules, r)
 		}
 		return map[string]string{"ID": r.ID}, q.save(db)
@@ -460,7 +458,7 @@ func (q *queue) lifeAction(action, id string, in *LifeRule, t *Tenant, now time.
 
 func (r *LifeRule) check() error {
 	var ok bool
-	if r.Name = strings.TrimSpace(r.Name); r.Name == "" || len(r.Name) > 100 {
+	if r.Name = strings.TrimSpace(r.Name); r.Name == "" || utf8.RuneCountInString(r.Name) > 100 {
 		return badAt("Name", "Название правила — до 100 символов")
 	}
 	if r.Folder, ok = cleanStorePath(strings.TrimPrefix(r.Folder, "folder:")); !ok {

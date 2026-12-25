@@ -363,9 +363,6 @@ func fetchInto(ctx context.Context, j Job, base, key string, node Node, out io.W
 		}
 		parts = append(parts, part{d, hex.EncodeToString(civ), n})
 		fmt.Fprintf(out, "часть %d: %.1f МиБ\n", len(parts), float64(n)/(1<<20))
-		if len(parts) > maxChunks {
-			return errors.New("файл делится больше чем на 512 частей")
-		}
 		if _, err := br.Peek(1); err == io.EOF {
 			break
 		}
@@ -396,7 +393,7 @@ func (q *queue) receiveImported(w http.ResponseWriter, r *http.Request, key stri
 		Digest, IV string
 		Size       int64
 	}
-	if json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&parts) != nil || len(parts) == 0 || len(parts) > maxChunks {
+	if json.NewDecoder(io.LimitReader(r.Body, 64<<20)).Decode(&parts) != nil || len(parts) == 0 {
 		http.Error(w, "Некорректный список кусков", 400)
 		return
 	}
@@ -406,7 +403,7 @@ func (q *queue) receiveImported(w http.ResponseWriter, r *http.Request, key stri
 	j, ok := q.find(r.URL.Query().Get("job"))
 	p := q.nodes[session]
 	if !ok || j.Kind != "fetch" || j.State != "pending" || q.leases[j.ID].Owner != session || p.Key != key {
-		http.Error(w, "Нет такой задачи", http.StatusForbidden)
+		http.Error(w, "Задача не найдена", http.StatusForbidden)
 		return
 	}
 	f := StoredFile{ID: rand.Text(), Name: j.Root, Owner: j.Owner, Replicas: max(1, j.Index), Created: time.Now().Unix(), Encrypted: true}

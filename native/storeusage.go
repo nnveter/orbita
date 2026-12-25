@@ -248,7 +248,7 @@ func (q *queue) usageView(viewer *string) storageUsageView {
 			} else if f.Deleted > 0 {
 				kind = 2
 			}
-			if kind != pass || !mine(f.Owner) {
+			if kind != pass || !mine(f.Owner) || f.Remote != nil {
 				continue
 			}
 			g.Count++

@@ -7,6 +7,7 @@ package main
 //	{"progress": 0.4, "step": "эпоха 3", "message": "…", "metrics": {"loss": 0.12}}
 //	{"checkpoint": "0003"}     a finished folder inside CLUSTER_CHECKPOINTS
 //	{"file": "report.csv"}     send this file of CLUSTER_OUTPUT at once
+//	{"redo": ["000003"]}       with a failure: parts whose results are unusable
 
 import (
 	"archive/zip"
@@ -32,10 +33,9 @@ import (
 )
 
 const (
-	maxRunLog     = 8 << 20 // of one attempt, on Main
-	maxMetrics    = 50
-	controlInBox  = "/orbita"
-	maxCheckpoint = 4 << 30
+	maxRunLog    = 8 << 20 // of one attempt, on Main
+	maxMetrics   = 50
+	controlInBox = "/orbita"
 )
 
 // runUse is what a run took. Zero means unknown.
@@ -45,6 +45,9 @@ type runUse struct {
 	GPUPeakMiB int     `json:",omitempty"`
 	DiskMiB    float64 `json:",omitempty"`
 	PrepareMS  int64   `json:",omitempty"` // files, libraries and setup
+	// NetInMiB came over the network for the run, NetOutMiB are its files.
+	NetInMiB  float64 `json:",omitempty"`
+	NetOutMiB float64 `json:",omitempty"`
 }
 
 // logLine is a line of the log of a run.
@@ -81,6 +84,9 @@ type runner struct {
 	errTail string
 	sent    []string // output files already sent
 	noLog   bool     // Main is older than this agent
+	redo    []string // parts to send back
+	net     moved
+	streams []string // addresses of files read in ranges
 	old     *logStream
 
 	stop chan struct{}
@@ -125,6 +131,9 @@ func (r *runner) env(dir string) []string {
 		return filepath.Join(dir, name)
 	}
 	out := []string{"CLUSTER_PROGRESS=" + at("progress")}
+	if len(r.j.Attach) > 0 {
+		out = append(out, "CLUSTER_FILES_MAP="+at("files.json"))
+	}
 	if r.j.Checkpoints {
 		out = append(out, "CLUSTER_CHECKPOINTS="+at("checkpoints"))
 		if r.j.Checkpoint != nil {
@@ -132,6 +141,31 @@ func (r *runner) env(dir string) []string {
 		}
 	}
 	return out
+}
+
+// mapFiles writes where the files of the run are, by their IDs: a path inside
+// CLUSTER_FILES, or the address of a file read in ranges. Names may repeat or
+// change in the storage, IDs do not.
+func (r *runner) mapFiles() {
+	if len(r.j.Attach) == 0 {
+		return
+	}
+	urls := map[string]string{}
+	for _, e := range r.streams {
+		if list, ok := strings.CutPrefix(e, "CLUSTER_STREAMS="); ok {
+			json.Unmarshal([]byte(list), &urls)
+		}
+	}
+	out := map[string]string{}
+	for _, a := range r.j.Attach {
+		if at := urls[a.Name]; a.Stream && at != "" {
+			out[a.File] = at
+		} else {
+			out[a.File] = localName(a.Name)
+		}
+	}
+	b, _ := json.Marshal(out)
+	os.WriteFile(filepath.Join(r.dir, "files.json"), b, 0o644)
 }
 
 func (r *runner) sys(format string, args ...any) { r.add("sys", fmt.Sprintf(format, args...)) }
@@ -297,10 +331,21 @@ func (r *runner) event(line []byte) {
 	var e struct {
 		runReport
 		Checkpoint, File string
+		Redo             []string
 	}
 	if err := json.Unmarshal(line, &e); err != nil {
 		r.sys("Нераспознанная строка в CLUSTER_PROGRESS: %s", clipName(string(line), 200))
 		return
+	}
+	if len(e.Redo) > 0 {
+		if validRedo(e.Redo) {
+			r.mu.Lock()
+			r.redo = e.Redo
+			r.mu.Unlock()
+			r.sys("Непригодные части: %s", clipName(strings.Join(e.Redo, ", "), 500))
+		} else {
+			r.sys("В redo ожидаются id частей манифеста")
+		}
 	}
 	if e.File != "" {
 		if err := r.sendFile(e.File); err != nil {
@@ -375,7 +420,7 @@ func (r *runner) flush() {
 		x := struct {
 			runReport
 			Use runUse `json:"use"`
-		}{r.last, r.use}
+		}{r.last, r.used()}
 		rep, _ = json.Marshal(x)
 		r.fresh = false
 	}
@@ -438,7 +483,8 @@ func (r *runner) sendFile(name string) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Hour)
 	defer cancel()
-	if err := uploadOutput(ctx, r.base, r.key, r.node, r.j.ID, rel, p); err != nil {
+	r.sentBytes(p)
+	if err := uploadOutput(ctx, r.base, r.key, r.node, r.j, rel, p); err != nil {
 		return err
 	}
 	r.mu.Lock()
@@ -472,8 +518,8 @@ func (r *runner) sendCheckpoint(name string) error {
 	}
 	defer f.Close()
 	info, _ := f.Stat()
-	if info.Size() > maxCheckpoint {
-		return errors.New("больше 4 ГиБ")
+	if most := r.j.caps().CheckpointMiB; info.Size() > bytesOf(most) {
+		return fmt.Errorf("больше %d МиБ", most)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Hour)
 	defer cancel()
@@ -563,7 +609,7 @@ func (r *runner) restore(ctx context.Context) error {
 		return err
 	}
 	defer z.Close()
-	if err := extractFiles(z.File, filepath.Join(r.dir, "restore"), false); err != nil {
+	if err := extractFiles(z.File, filepath.Join(r.dir, "restore"), false, 0); err != nil {
 		return err
 	}
 	filepath.WalkDir(filepath.Join(r.dir, "restore"), func(p string, d fs.DirEntry, err error) error {
@@ -586,7 +632,7 @@ type environmentError struct{ error }
 func (e networkError) Unwrap() error     { return e.error }
 func (e environmentError) Unwrap() error { return e.error }
 
-var noMemory = regexp.MustCompile(`(?i)\bMemoryError\b|out of memory|cannot allocate memory|std::bad_alloc|No space left on device|not enough space on the disk|Not enough memory resources`)
+var noMemory = regexp.MustCompile(`(?i)\bMemoryError\b|out of memory|cannot allocate memory|std::bad_alloc|No space left on device|not enough space on the disk|Not enough memory resources|WinError 1455|WinError 8\b|paging file is too small`)
 var noModule = regexp.MustCompile(`ModuleNotFoundError|Cannot find module|command not found|is not recognized as an internal|error while loading shared libraries`)
 
 // failureKind sorts an error by who has to do something about it.
@@ -615,7 +661,7 @@ func failureKind(err error, output string, timeout bool) string {
 		case code == 125 || code == 126 || code == 127 || noModule.MatchString(tail):
 			return "environment"
 		}
-	case noMemory.MatchString(err.Error()):
+	case noMemory.MatchString(err.Error()), strings.Contains(err.Error(), noRoomText):
 		return "resources"
 	}
 	return "program"
@@ -627,7 +673,7 @@ func failureKind(err error, output string, timeout bool) string {
 // the code, system, interpreter and owner. It returns the working folder.
 func (r *runner) prepareProject(ctx context.Context, m *cachedModule) (string, error) {
 	j := r.j
-	dir, err := unpack(m, j.File)
+	dir, err := unpack(m, j.File, j.caps().UnpackMiB)
 	if err != nil {
 		return "", err
 	}
@@ -636,10 +682,10 @@ func (r *runner) prepareProject(ctx context.Context, m *cachedModule) (string, e
 		dir, err = cacheEntry(name, func(dir string) error {
 			r.sys("Подготовка окружения: %s", j.Setup)
 			if strings.EqualFold(filepath.Ext(j.File), ".zip") {
-				if err := extract(m.binary, dir); err != nil {
+				if err := extract(m.path, dir, j.caps().UnpackMiB); err != nil {
 					return err
 				}
-			} else if err := os.WriteFile(filepath.Join(dir, j.File), m.binary, 0o755); err != nil {
+			} else if err := copyTo(m.path, filepath.Join(dir, j.File), 0o755); err != nil {
 				return err
 			}
 			shell := []string{"sh", "-c", j.Setup}
@@ -712,6 +758,19 @@ func (r *runner) runMeasured(cmd *exec.Cmd, dirs ...string) error {
 	stop()
 	kill()
 	return err
+}
+
+// used is what the run took so far. Called with r.mu locked.
+func (r *runner) used() runUse {
+	u := r.use
+	u.NetInMiB, u.NetOutMiB = float64(r.net.in.Load())/(1<<20), float64(r.net.out.Load())/(1<<20)
+	return u
+}
+
+func (r *runner) sentBytes(file string) {
+	if info, err := os.Stat(file); err == nil {
+		r.net.out.Add(info.Size())
+	}
 }
 
 func (r *runner) took(seconds, mib float64, gpu int, disk float64) {

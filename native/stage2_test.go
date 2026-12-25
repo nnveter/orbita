@@ -370,7 +370,7 @@ func TestParametersCannotReplaceCode(t *testing.T) {
 func TestBuiltinTemplates(t *testing.T) {
 	q, url := newMain(t)
 	list := builtinTemplates()
-	if len(list) != 9 {
+	if len(list) != 10 {
 		t.Fatal("templates:", len(list))
 	}
 	plain := addUser(t, q, "plain", false)

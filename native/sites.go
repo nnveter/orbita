@@ -28,7 +28,7 @@ func (q *queue) sitesNamed() bool {
 			return true
 		}
 	}
-	return len(q.S3Targets) > 0 && q.Settings.SiteSpread > 1
+	return len(q.chunkBuckets()) > 0 && q.Settings.SiteSpread > 1
 }
 
 // spreadSites orders devices so that every next one is in a new place while

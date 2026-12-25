@@ -62,9 +62,6 @@ func (q *queue) checkExtras(t *Task, user *Tenant) error {
 	if err := q.checkExtra(t, user); err != nil {
 		return err
 	}
-	if len(t.After) > 20 {
-		return badAt("After", "Задача может ожидать не более 20 других задач")
-	}
 	for _, id := range t.After {
 		j, ok := q.find(id)
 		if !ok || j.Parent != "" || user != nil && j.Owner != user.ID {
@@ -157,12 +154,12 @@ func (q *queue) failBrokenDeps(now time.Time) {
 			continue
 		}
 		if db == nil {
-			c := q.database
-			c.Jobs = slices.Clone(q.Jobs)
+			c := q.edit()
 			db = &c
 		}
-		db.Jobs[i].State, db.Jobs[i].Finished = "failed", now.Unix()
-		db.Jobs[i].Error = "Не запущена: " + q.brokenDep(*j)
+		x := db.touch(i)
+		x.State, x.Finished = "failed", now.Unix()
+		x.Error = "Не запущена: " + q.brokenDep(*j)
 	}
 	if db != nil {
 		q.finishGroups(db, now)
@@ -190,17 +187,17 @@ var notifyClient = &http.Client{Timeout: 15 * time.Second, CheckRedirect: func(*
 // for one, retrying three times. Called with q locked.
 func (q *queue) sendNotifications() {
 	var db *database
-	for i, j := range q.Jobs {
+	for i := range q.Jobs {
+		j := &q.Jobs[i]
 		if j.Notify == "" || j.Notified || j.Parent != "" || j.State == "pending" {
 			continue
 		}
 		if db == nil {
-			c := q.database
-			c.Jobs = slices.Clone(q.Jobs)
+			c := q.edit()
 			db = &c
 		}
-		db.Jobs[i].Notified = true
-		out := q.output(j)
+		db.touch(i).Notified = true
+		out := q.output(*j)
 		if len(out) > 64<<10 {
 			out = out[:64<<10]
 		}

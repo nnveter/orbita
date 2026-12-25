@@ -43,7 +43,7 @@ func TestFilesOutOfReach(t *testing.T) {
 	if v := q.revokeStake("a", ""); v.Files != 0 {
 		t.Fatal("nothing more to lose", v)
 	}
-	files := q.storageView(nil)["Files"].([]fileView)
+	files := q.fileViews(nil)
 	q.Unlock()
 	i := slices.IndexFunc(files, func(f fileView) bool { return f.ID == "f" })
 	if files[i].Available != 0 || !slices.Equal(files[i].Away, []string{"a", "b"}) || len(files[1-i].Away) != 0 {
@@ -92,7 +92,7 @@ func TestFileInBucketIsAvailable(t *testing.T) {
 	if err := q.save(db); err != nil {
 		t.Fatal(err)
 	}
-	if f := q.storageView(nil)["Files"].([]fileView)[0]; f.Available != 1 || f.Copies != 1 {
+	if f := q.fileViews(nil)[0]; f.Available != 1 || f.Copies != 1 {
 		t.Fatalf("%+v", f)
 	}
 }

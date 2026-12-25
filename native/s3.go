@@ -29,6 +29,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // S3Key is an access key for the S3 API; Owner "" is the administrator.
@@ -716,6 +717,14 @@ func (q *queue) s3Object(w http.ResponseWriter, r *http.Request, s s3Req, now ti
 	if p, ok := cleanStorePath(s.path()); !ok || p != s.path() {
 		return s3Error{400, "InvalidArgument", "Keys may not contain empty parts, \".\" or \"..\""}
 	}
+	if r.Method != "GET" && r.Method != "HEAD" {
+		q.Lock()
+		fixed := q.readOnly(s.owner, s.path())
+		q.Unlock()
+		if fixed {
+			return errS3Fixed
+		}
+	}
 	switch r.Method {
 	case "GET", "HEAD":
 		if id := s.query.Get("uploadId"); id != "" {
@@ -764,6 +773,9 @@ func (q *queue) s3Object(w http.ResponseWriter, r *http.Request, s s3Req, now ti
 		if s.query.Has("uploads") {
 			q.Lock()
 			defer q.Unlock()
+			if _, ok := q.bucketAt(s.owner, s.path()); ok {
+				return s3Error{501, "NotImplemented", "Large objects of this folder are uploaded to its own service"}
+			}
 			db := q.database
 			u := S3Upload{ID: rand.Text(), Owner: s.owner, Name: s.path(), Created: now.Unix(), Encrypted: r.Header.Get("X-Amz-Server-Side-Encryption") != ""}
 			db.S3Uploads = append(slices.Clone(q.S3Uploads), u)
@@ -784,9 +796,22 @@ func (q *queue) s3Object(w http.ResponseWriter, r *http.Request, s s3Req, now ti
 	return s3Error{405, "MethodNotAllowed", "Method not allowed"}
 }
 
+var errS3Fixed = s3Error{403, "AccessDenied", "This folder is connected from another bucket and can only be read"}
+
 // s3Delete moves an object to the trash: S3 has no undo, the panel has.
 // Deleting a missing key succeeds, as in S3. Called with q locked.
 func (q *queue) s3Delete(owner, p string, folder bool, now time.Time) error {
+	if q.readOnly(owner, p) {
+		return errS3Fixed
+	}
+	if _, ok := q.bucketAt(owner, p); ok && !folder {
+		if i := q.liveFile(q.Files, owner, p); i >= 0 {
+			if _, err := q.fsAction(fsRequest{Action: "delete", IDs: []string{q.Files[i].ID}}, nil, now); err != nil {
+				return s3Error{403, "AccessDenied", err.Error()}
+			}
+		}
+		return nil
+	}
 	db := q.database
 	if folder {
 		db.Folders = slices.DeleteFunc(slices.Clone(q.Folders), func(d Folder) bool { return d.Owner == owner && d.Path == p })
@@ -870,6 +895,11 @@ func (q *queue) s3Store(r *http.Request, s s3Req, f StoredFile, chunk int64) (St
 	return out, hex.EncodeToString(sum.Sum(nil)), nil
 }
 
+var errS3Taken = s3Error{412, "PreconditionFailed", "At least one of the pre-conditions you specified did not hold"}
+
+// onlyIfNew: the object must not exist yet.
+func onlyIfNew(r *http.Request) bool { return strings.TrimSpace(r.Header.Get("If-None-Match")) == "*" }
+
 func (q *queue) s3Put(w http.ResponseWriter, r *http.Request, s s3Req, now time.Time) error {
 	if strings.HasSuffix(s.key, "/") {
 		// A folder marker.
@@ -886,6 +916,27 @@ func (q *queue) s3Put(w http.ResponseWriter, r *http.Request, s s3Req, now time.
 		w.Header().Set("ETag", `"d41d8cd98f00b204e9800998ecf8427e"`)
 		return nil
 	}
+	fresh := onlyIfNew(r)
+	q.Lock()
+	_, bucket := q.bucketAt(s.owner, s.path())
+	taken := fresh && q.liveFile(q.Files, s.owner, s.path()) >= 0
+	q.Unlock()
+	if taken {
+		drainBody(r)
+		return errS3Taken
+	}
+	if bucket { // of another service: the bytes go straight there
+		body, size, err := s3Body(r, s.signed)
+		if err != nil {
+			return err
+		}
+		out, err := q.bucketUpload(r.Context(), body, StoredFile{Name: s.path(), exact: true, fresh: fresh}, size)
+		if err != nil {
+			return s3Error{403, "AccessDenied", err.Error()}
+		}
+		w.Header().Set("ETag", s3ETag(out))
+		return nil
+	}
 	q.Lock()
 	f := StoredFile{ID: rand.Text(), Name: s.path(), Owner: s.owner, Replicas: q.folderReplicas(s.owner, s.path()), Created: now.Unix(),
 		Encrypted: r.Header.Get("X-Amz-Server-Side-Encryption") != ""}
@@ -894,12 +945,17 @@ func (q *queue) s3Put(w http.ResponseWriter, r *http.Request, s s3Req, now time.
 	if err != nil {
 		return err
 	}
-	q.Lock()
-	db := q.database
-	out.ETag = etag
-	q.commitFile(&db, out)
-	err = q.save(db)
-	q.Unlock()
+	err = func() error {
+		q.Lock()
+		defer q.Unlock()
+		if fresh && q.liveFile(q.Files, s.owner, out.Name) >= 0 {
+			return errS3Taken // it came while the body was read
+		}
+		db := q.database
+		out.ETag = etag
+		q.commitFile(&db, out)
+		return q.save(db)
+	}()
 	if err != nil {
 		return err
 	}
@@ -920,8 +976,14 @@ func (q *queue) s3Copy(w http.ResponseWriter, s s3Req, src string, now time.Time
 	if err != nil {
 		return err
 	}
+	if from.Remote != nil {
+		return s3Error{501, "NotImplemented", "Objects of a connected bucket are copied in the panel"}
+	}
 	q.Lock()
 	defer q.Unlock()
+	if _, ok := q.bucketAt(s.owner, s.path()); ok {
+		return s3Error{501, "NotImplemented", "Files are copied into this folder in the panel"}
+	}
 	if from.Size > q.storageLimit(s.owner) {
 		return s3Error{403, "QuotaExceeded", "Превышен лимит хранилища учётной записи"}
 	}
@@ -1011,6 +1073,9 @@ func (q *queue) s3Complete(w http.ResponseWriter, r *http.Request, s s3Req, id s
 	u, err := q.s3Upload(s, id)
 	if err != nil {
 		return err
+	}
+	if onlyIfNew(r) && q.liveFile(q.Files, u.Owner, u.Name) >= 0 {
+		return errS3Taken
 	}
 	f := StoredFile{ID: rand.Text(), Name: u.Name, Owner: u.Owner, Replicas: q.folderReplicas(u.Owner, u.Name), Created: now.Unix(), Encrypted: u.Encrypted, Raw: true}
 	sum := md5.New()
@@ -1120,7 +1185,7 @@ func (q *queue) s3Keys(owner string) []s3KeyView {
 // createS3Key makes a key; the secret is shown once. Called with q locked.
 func (q *queue) createS3Key(owner, name string, now time.Time) (any, error) {
 	name = strings.TrimSpace(name)
-	if len(name) > 64 || strings.ContainsAny(name, "<>\"'&\x00\n\r") {
+	if utf8.RuneCountInString(name) > 64 || strings.ContainsAny(name, "<>\"'&\x00\n\r") {
 		return nil, bad("Название ключа — до 64 символов")
 	}
 	if len(q.s3Keys(owner)) >= 20 {

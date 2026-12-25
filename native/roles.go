@@ -42,7 +42,6 @@ const (
 	permBackup           = "cluster.backup"
 	permTemplates        = "templates.approve" // code others may run
 
-	maxRoles = 50
 	// accessNone marks a user with roles but without own resources.
 	accessNone = "none"
 )
@@ -349,8 +348,6 @@ func (q *queue) adminRequest(who role, a hostingAdmin, now time.Time) (any, erro
 			}
 			i = slices.IndexFunc(q.Roles, func(x Role) bool { return x.ID == r.ID })
 			before, r.Created = q.Roles[i].Perms, q.Roles[i].Created
-		} else if len(q.Roles) >= maxRoles {
-			return nil, bad("Допускается не более 50 ролей")
 		}
 		// Only permissions the author has can be switched on or off.
 		var changed []string
@@ -501,7 +498,7 @@ func (q *queue) addStaffStatus(t *Tenant, out, full map[string]any) {
 		s["S3Keys"] = q.s3Keys(t.ID)
 		out["Storage"] = s
 	} else if p.may(permStorageManage) && out["Storage"] == nil {
-		out["Storage"] = map[string]any{"Files": []fileView{}, "Folders": []folderView{}, "Grants": []grantView{}, "Shares": []shareView{}, "MaxCopies": maxCopies}
+		out["Storage"] = map[string]any{"Totals": &storeTotals{LostFiles: []fileView{}}, "Buckets": []bucketFolder{}, "Folders": []folderView{}, "Grants": []grantView{}, "Shares": []shareView{}, "MaxCopies": maxCount}
 	}
 	if s, ok := out["Storage"].(map[string]any); ok {
 		for _, k := range []string{"Devices", "OnMainMiB", "Scrub", "Repair", "S3Targets"} {

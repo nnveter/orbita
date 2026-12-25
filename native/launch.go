@@ -5,18 +5,16 @@ package main
 // of rights, quotas and parameters as a plain submission.
 
 import (
-	"archive/zip"
-	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"maps"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"gopkg.in/yaml.v3"
 )
@@ -61,6 +59,11 @@ type TaskExtra struct {
 	GPUVendors []string `json:",omitempty"`
 	// GPUCards are the cards Main assigned to this run.
 	GPUCards []int `json:",omitempty"`
+	// PartID names a part made by a splitter, Weight is its share of the work
+	// and Near the chunks it reads: a device that has them goes first.
+	PartID string   `json:",omitempty"`
+	Weight float64  `json:",omitempty"`
+	Near   []string `json:",omitempty"`
 }
 
 // needsNew tells whether an agent must know parameters newer than 1.8.
@@ -104,11 +107,14 @@ type launch struct {
 	// the templates of stages to keep.
 	sum  string
 	pins map[string]int
+	// parts is the manifest of the task, read before the launch.
+	parts *fetchedManifest
 }
 
 // fromOutside drops what only Main itself may set.
 func (x TaskExtra) fromOutside() TaskExtra {
 	x.SecretEnv, x.Template, x.TemplateVersion, x.Params, x.Chain, x.Stage, x.GPUCards, x.Git, x.Vars = nil, "", 0, nil, "", "", nil, nil, nil
+	x.PartID, x.Weight, x.Near = "", 0, nil
 	return x
 }
 
@@ -131,7 +137,7 @@ func (q *queue) checkExtra(t *Task, user *Tenant) error {
 		return badAt("Tools", "Требований к устройству — до 20")
 	}
 	for _, x := range t.Tools {
-		if _, _, _, ok := parseTool(x); !ok {
+		if !validTool(x) {
 			return badAt("Tools", "Требование вида python>=3.12, node==22 или ffmpeg, а не «"+clipName(x, 60)+"»")
 		}
 	}
@@ -167,7 +173,7 @@ func (q *queue) checkExtra(t *Task, user *Tenant) error {
 	if t.Stdout != "" && t.Stdout != "data" {
 		return badAt("Stdout", "Вывод — data или пусто")
 	}
-	if len(t.Project) > 100 || strings.ContainsAny(t.Project, "\n\r\x00") {
+	if utf8.RuneCountInString(t.Project) > 100 || strings.ContainsAny(t.Project, "\n\r\x00") {
 		return badAt("Project", "Название проекта — до 100 символов")
 	}
 	return nil
@@ -225,10 +231,7 @@ func (l *launch) taskRequest(q *queue, s TaskSpec, at string, n *yaml.Node, now 
 		t.Timeout = 600
 	}
 	if g := res.GPU; g != nil {
-		t.GPU, t.GPUMiB, t.GPUModel, t.GPUIndex, t.GPUVendors = true, g.Memory, g.Model, g.Index, g.Vendors
-		if g.Count > 1 {
-			t.GPUCount = g.Count
-		}
+		t.setGPU(g)
 	}
 	t.Retries, t.Priority, t.After, t.Retry, t.Checkpoints = s.Control.Retries, s.Control.Priority, slices.Clone(s.Control.After), s.Control.Retry, s.Control.Checkpoints
 	if t.Project = s.Control.Project; t.Project == "" {
@@ -266,7 +269,7 @@ func (l *launch) taskRequest(q *queue, s TaskSpec, at string, n *yaml.Node, now 
 		g := *p.Git
 		t.Kind, t.File, t.Command = "program", "repo.zip", p.Command
 		if l.fetched != nil {
-			g.SHA, r.Binary, r.useModule = l.fetched.sha, l.fetched.data, l.fetched.module
+			g.SHA, r.useModule = l.fetched.sha, l.fetched.module
 		} else if l.check {
 			r.HasBinary = true
 		} else {
@@ -366,13 +369,15 @@ func (l *launch) taskRequest(q *queue, s TaskSpec, at string, n *yaml.Node, now 
 			r.AttachIDs = append(r.AttachIDs, q.fileRef(f, l.owner))
 		}
 	}
-	// Input decides how many runs there are.
-	limit := maxParts
-	if d.Mode == "separate" {
-		limit = 500
+	for _, f := range e.Streams {
+		if f != "" {
+			r.StreamIDs = append(r.StreamIDs, q.fileRef(f, l.owner))
+		}
 	}
+	// Input decides how many runs there are.
+	limit := limits().Queue // what the queue holds
 	tooMany := func(field string, n int) error {
-		return fail(field, fmt.Sprintf("получится запусков: %d, допускается до %d", n, limit))
+		return fail(field, fmt.Sprintf("число запусков: %d, предел очереди: %d", n, limit))
 	}
 	many := false
 	switch {
@@ -453,6 +458,17 @@ func (l *launch) taskRequest(q *queue, s TaskSpec, at string, n *yaml.Node, now 
 		many = true
 	case in.From != "":
 		t.InputFrom = in.From
+	case in.Manifest != "":
+		if l.parts == nil {
+			return r, errNoManifest
+		}
+		var err error
+		if r.parts, err = l.parts.plan(q, l.owner); err != nil {
+			return r, fail("input.manifest", err.Error())
+		}
+		r.eachPart = partEach{each, t.DiskMiB, t.Timeout}
+		r.variants, r.partsAtOnce = l.parts.Variants, d.Parallel
+		many = true
 	default:
 		t.Input = in.Text
 	}
@@ -511,9 +527,9 @@ func (l *launch) taskRequest(q *queue, s TaskSpec, at string, n *yaml.Node, now 
 	default:
 		r.Mode = "distributed"
 		conc := d.Parallel
-		n := len(r.Batch)
+		n := len(r.Batch) + len(r.parts)
 		if n == 0 {
-			n = maxParts
+			n = limits().Queue
 		}
 		if conc == 0 || conc > n {
 			conc = n
@@ -524,6 +540,9 @@ func (l *launch) taskRequest(q *queue, s TaskSpec, at string, n *yaml.Node, now 
 	}
 	if s := l.spec.Schedule; s != nil && l.trial == nil && l.chain == "" && s.Cron != "" {
 		r.Cron, r.scheduleOptions = s.Cron, scheduleOptions{s.Zone, s.Overlap, s.Later}
+	}
+	if r.parts != nil {
+		r.countParts() // again when a variant is chosen
 	}
 	if l.trial != nil {
 		t.Trial, t.Notify, t.After, t.Priority = true, "", nil, max(t.Priority, 1)
@@ -598,8 +617,8 @@ func (l *launch) pickTrial(q *queue, r *request) error {
 		r.Steps, r.Parts = min(r.Steps, 20_000_000), 2
 		return nil
 	}
-	if r.Dataset != "" {
-		if f := l.trial.File; f != "" {
+	if r.Dataset != "" || r.parts != nil {
+		if f := l.trial.File; f != "" && r.parts == nil {
 			r.Dataset = q.fileRef(f, l.owner)
 		}
 		r.only = i
@@ -836,7 +855,7 @@ func lookup(params, more map[string]any, chain bool) func(string) (any, error) {
 		}
 		if steps[0] == "params" && len(steps) > 1 {
 			steps = steps[1:]
-		} else if steps[0] == "stages" || steps[0] == "run" {
+		} else if _, own := params[steps[0]]; steps[0] == "stages" || steps[0] == "run" || steps[0] == "cluster" && !own {
 			if chain {
 				return "${{ " + expr + " }}", nil
 			}
@@ -934,63 +953,20 @@ func (q *queue) fetchGit(g GitSource, token string) (*gitFetched, error) {
 		return &gitFetched{sha: sha, module: m}, nil
 	}
 	q.Unlock()
-	data, err := q.gh.archive(repo, sha, token, 4*maxCode)
+	module, err := q.repoArchive(repo, sha, token, "", true)
 	if err != nil {
 		if g.SHA != "" {
 			return nil, badAt("program.git.sha", "Точная версия "+clipName(sha, 10)+" недоступна: "+err.Error())
 		}
 		return nil, badAt("program.git.repo", err.Error())
 	}
-	if data, err = stripArchive(data); err != nil {
-		return nil, badAt("program.git.repo", err.Error())
-	}
 	q.Lock()
 	if q.gitCache == nil || len(q.gitCache) > 1000 {
 		q.gitCache = map[string]string{}
 	}
-	q.gitCache[id] = digest(data)
+	q.gitCache[id] = module
 	q.Unlock()
-	return &gitFetched{sha: sha, data: data}, nil
-}
-
-// stripArchive removes the folder GitHub wraps a repository in, so paths in
-// commands are those of the repository.
-func stripArchive(data []byte) ([]byte, error) {
-	r, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
-	if err != nil {
-		return nil, fmt.Errorf("архив репозитория повреждён: %w", err)
-	}
-	top := commonTop(r.File)
-	var b bytes.Buffer
-	w := zip.NewWriter(&b)
-	for _, f := range r.File {
-		name := strings.TrimPrefix(f.Name, top)
-		if name == "" {
-			continue
-		}
-		h := f.FileHeader
-		h.Name = name
-		h.Modified = time.Time{}
-		h.Extra = nil
-		out, err := w.CreateRaw(&h)
-		if err != nil {
-			return nil, err
-		}
-		in, err := f.OpenRaw()
-		if err != nil {
-			return nil, err
-		}
-		if _, err := io.Copy(out, in); err != nil {
-			return nil, err
-		}
-	}
-	if err := w.Close(); err != nil {
-		return nil, err
-	}
-	if b.Len() > maxCode {
-		return nil, fmt.Errorf("репозиторий больше %d МиБ", maxCode>>20)
-	}
-	return b.Bytes(), nil
+	return &gitFetched{sha: sha, module: module}, nil
 }
 
 // gitRefs describes a repository for the form.
@@ -1132,7 +1108,11 @@ func (q *queue) describeJob(j Job, code string) (string, error) {
 		}
 	}
 	for _, a := range j.Attach {
-		e.Files = append(e.Files, a.File)
+		if a.Stream {
+			e.Streams = append(e.Streams, a.File)
+		} else {
+			e.Files = append(e.Files, a.File)
+		}
 	}
 	t.Result = ResultSpec{Folder: j.OutputDir, Notify: j.Notify, Stdout: j.Stdout}
 	after := slices.DeleteFunc(slices.Clone(j.After), func(id string) bool { return id == j.InputFrom })
@@ -1185,7 +1165,7 @@ func namedInput(runs []Job, columns []string) *yaml.Node {
 				lists[k] = append(lists[k], r.Vars[c])
 			}
 		}
-		total = min(total*len(lists[k]), maxParts+1)
+		total = min(total*len(lists[k]), limits().Queue+1)
 	}
 	whole := total == len(runs)
 	for i := 0; i < len(runs) && whole; i++ {

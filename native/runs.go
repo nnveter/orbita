@@ -6,18 +6,21 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"io"
 	"log"
+	"math"
 	"net/http"
 	"os"
 	"path"
 	"path/filepath"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -72,7 +75,7 @@ func (q *queue) checkpointKey(j Job) string {
 	if j.Stream != nil {
 		stream = j.Stream.ID
 	}
-	b, _ := json.Marshal([]any{j.Kind, j.Module, j.Command, j.Image, j.Args, j.Profile, j.Folder, j.Setup, j.Input, stream, j.Blob, j.Vars, env, files, j.Packages})
+	b, _ := json.Marshal([]any{j.Kind, j.Module, j.Command, j.Image, j.Args, j.Profile, j.Folder, j.Setup, j.Input, stream, j.Blob, j.Slice, j.Vars, env, files, j.Packages})
 	return digest(b)
 }
 
@@ -87,7 +90,7 @@ func guessKind(r Result) string {
 		return "network"
 	case strings.Contains(e, "библиотеки Python") || strings.Contains(e, "executable file not found") || strings.Contains(e, "не выполняет загружаемый код"):
 		return "environment"
-	case strings.Contains(e, "exit status 137") || noMemory.MatchString(e):
+	case strings.Contains(e, noRoomText) || strings.Contains(e, "exit status 137") || noMemory.MatchString(e):
 		return "resources"
 	}
 	return "program"
@@ -120,12 +123,11 @@ func (q *queue) loseLeases(ids []string, now time.Time) {
 			continue
 		}
 		if db == nil {
-			c := q.database
-			c.Jobs = slices.Clone(q.Jobs)
+			c := q.edit()
 			db = &c
 		}
 		l := q.leases[id]
-		j := &db.Jobs[i]
+		j := db.touch(i)
 		name := q.nodes[l.Owner].Name
 		if name == "" {
 			name = q.lastNames[l.Owner]
@@ -137,6 +139,11 @@ func (q *queue) loseLeases(ids []string, now time.Time) {
 			continue
 		}
 		try := attempt{Worker: name, Started: l.Started.Unix(), Finished: now.Unix(), Kind: "agent", Error: "устройство перестало отвечать", Why: l.Why}
+		if x, ok := q.live[id]; ok {
+			use := x.Use
+			try.Use = &use
+			q.addMoved(db, j, use)
+		}
 		j.Tries = append(slices.Clone(j.Tries), try)
 		j.trimTries()
 	}
@@ -161,7 +168,7 @@ func (q *queue) leasedJob(r *http.Request, key string) (Job, lease, bool) {
 func (q *queue) runAgent(w http.ResponseWriter, r *http.Request, what, key string) {
 	j, l, ok := q.leasedJob(r, key)
 	if !ok {
-		http.Error(w, "Нет такой задачи", http.StatusForbidden)
+		http.Error(w, "Задача не найдена", http.StatusForbidden)
 		return
 	}
 	switch what {
@@ -227,8 +234,8 @@ func (q *queue) receiveCheckpoint(w http.ResponseWriter, r *http.Request, j Job)
 	i := q.position(j.ID)
 	old := ""
 	if i >= 0 && q.Jobs[i].State == "pending" {
-		db := q.database
-		db.Jobs = slices.Clone(q.Jobs)
+		db := q.edit()
+		db.touch(i)
 		if c := db.Jobs[i].Checkpoint; c != nil {
 			old = c.File
 		}
@@ -341,6 +348,7 @@ type logSource struct {
 	Started int64
 	Worker  string `json:",omitempty"`
 	State   string
+	ended   int64 // 0 while it runs
 }
 
 type logEntry struct {
@@ -380,7 +388,7 @@ func (q *queue) logSources(id string) []logSource {
 		}
 		starts := []logSource{}
 		for n, t := range j.Tries {
-			starts = append(starts, logSource{job: j.ID, Part: j.Index, Stage: stage[j.ID], Attempt: n + 1, Started: t.Started, Worker: t.Worker, State: map[bool]string{true: "done", false: "failed"}[t.Kind == ""]})
+			starts = append(starts, logSource{job: j.ID, Part: j.Index, Stage: stage[j.ID], Attempt: n + 1, Started: t.Started, ended: max(1, t.Finished), Worker: t.Worker, State: map[bool]string{true: "done", false: "failed"}[t.Kind == ""]})
 		}
 		if l, ok := q.leases[j.ID]; ok && j.State == "pending" {
 			starts = append(starts, logSource{job: j.ID, Part: j.Index, Stage: stage[j.ID], Attempt: len(j.Tries) + 1, Started: l.Started.Unix(), Worker: q.nodes[l.Owner].Name, State: "running"})
@@ -390,46 +398,96 @@ func (q *queue) logSources(id string) []logSource {
 	return out
 }
 
+const (
+	logReaders = 8
+	logBatch   = 64
+	logTime    = 10 * time.Second // to look for lines before an answer
+	logSkew    = 5000             // ms between the clocks of devices and Main
+)
+
 // readRunLogs merges logs by time. keep tells which lines are wanted; only
-// the last limit of them are returned.
-func (q *queue) readRunLogs(list []logSource, keep func(logSource, logLine) bool, limit int) (out []logEntry, more bool) {
-	for _, s := range list {
-		logMu.Lock()
-		f, err := os.Open(q.runLogPrefix(s.job) + strconv.FormatInt(s.Started, 10))
-		logMu.Unlock()
-		if err != nil {
+// the last limit of them are returned. The latest logs are read first, and
+// those that ended before the lines found are not opened at all: a group may
+// have a hundred thousand of them. unread counts logs left out for want of
+// time, which only a limit allows.
+func (q *queue) readRunLogs(list []logSource, keep func(logSource, logLine) bool, limit int) (out []logEntry, more bool, unread int) {
+	list = slices.Clone(list)
+	if limit > 0 {
+		end := func(s logSource) int64 {
+			if s.ended == 0 {
+				return math.MaxInt64
+			}
+			return s.ended
+		}
+		slices.SortStableFunc(list, func(a, b logSource) int { return cmp.Compare(end(b), end(a)) })
+	}
+	byTime := func(a, b logEntry) int {
+		return cmp.Or(cmp.Compare(a.T, b.T), cmp.Compare(a.Part, b.Part), cmp.Compare(a.Attempt, b.Attempt))
+	}
+	start := time.Now()
+	for at := 0; at < len(list); at += logBatch {
+		if limit > 0 && at > 0 {
+			if len(out) >= limit && list[at].ended > 0 && list[at].ended*1000+logSkew < out[0].T {
+				more = true
+				break
+			}
+			if time.Since(start) > logTime {
+				more, unread = true, len(list)-at
+				break
+			}
+		}
+		batch := list[at:min(at+logBatch, len(list))]
+		got, cut := make([][]logEntry, len(batch)), make([]bool, len(batch))
+		var next atomic.Int64
+		var wg sync.WaitGroup
+		for range min(logReaders, len(batch)) {
+			wg.Go(func() {
+				for i := int(next.Add(1)) - 1; i < len(batch); i = int(next.Add(1)) - 1 {
+					got[i], cut[i] = q.readRunLog(batch[i], keep, limit)
+				}
+			})
+		}
+		wg.Wait()
+		for i := range got {
+			out, more = append(out, got[i]...), more || cut[i]
+		}
+		if limit > 0 {
+			slices.SortStableFunc(out, byTime)
+			if len(out) > limit {
+				out, more = slices.Clone(out[len(out)-limit:]), true
+			}
+		}
+	}
+	slices.SortStableFunc(out, byTime)
+	return out, more, unread
+}
+
+func (q *queue) readRunLog(s logSource, keep func(logSource, logLine) bool, limit int) (mine []logEntry, more bool) {
+	logMu.Lock()
+	f, err := os.Open(q.runLogPrefix(s.job) + strconv.FormatInt(s.Started, 10))
+	logMu.Unlock()
+	if err != nil {
+		return nil, false
+	}
+	defer f.Close()
+	sc := bufio.NewScanner(f)
+	sc.Buffer(nil, 1<<20)
+	for sc.Scan() {
+		var l logLine
+		if json.Unmarshal(bytes.TrimSpace(sc.Bytes()), &l) != nil || !keep(s, l) {
 			continue
 		}
-		sc := bufio.NewScanner(f)
-		sc.Buffer(nil, 1<<20)
-		var mine []logEntry
-		for sc.Scan() {
-			var l logLine
-			if json.Unmarshal(bytes.TrimSpace(sc.Bytes()), &l) != nil || !keep(s, l) {
-				continue
-			}
-			mine = append(mine, logEntry{logLine: l, Part: s.Part, Stage: s.Stage, Attempt: s.Attempt, Worker: s.Worker})
-			if limit > 0 && len(mine) > 2*limit {
-				mine, more = slices.Clone(mine[len(mine)-limit:]), true
-			}
-		}
-		f.Close()
-		out = append(out, mine...)
-		if limit > 0 && len(out) > 8*limit {
-			sort.SliceStable(out, func(i, j int) bool { return out[i].T < out[j].T })
-			out, more = slices.Clone(out[len(out)-limit:]), true
+		mine = append(mine, logEntry{logLine: l, Part: s.Part, Stage: s.Stage, Attempt: s.Attempt, Worker: s.Worker})
+		if limit > 0 && len(mine) > 2*limit {
+			mine, more = slices.Clone(mine[len(mine)-limit:]), true
 		}
 	}
-	sort.SliceStable(out, func(i, j int) bool { return out[i].T < out[j].T })
-	if limit > 0 && len(out) > limit {
-		out, more = out[len(out)-limit:], true
-	}
-	return out, more
+	return mine, more
 }
 
 // runText is the output of a running task for older ways to read it.
 func (q *queue) runText(id string) string {
-	list, _ := q.readRunLogs(q.logSources(id), func(_ logSource, l logLine) bool { return l.S == "out" || l.S == "err" }, 2000)
+	list, _, _ := q.readRunLogs(q.logSources(id), func(_ logSource, l logLine) bool { return l.S == "out" || l.S == "err" }, 2000)
 	var b strings.Builder
 	for _, l := range list {
 		b.WriteString(l.M)

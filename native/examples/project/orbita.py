@@ -8,6 +8,7 @@ import math
 import os
 import re
 import shutil
+import sys
 import uuid
 import zipfile
 from pathlib import Path
@@ -85,7 +86,7 @@ PACK_SKIP = """.git/ .hg/ .svn/ node_modules/ venv/ .venv/ __pycache__/ *.pyc .m
 PACK_SECRETS = """.env .env.* *.env !.env.example !.env.sample !.env.template !*.example.env *.pem *.key *.p12 *.pfx *.jks
 *.keystore *.kdbx id_rsa* id_dsa* id_ecdsa* id_ed25519* .netrc _netrc .npmrc .pypirc .git-credentials credentials.json
 client_secret*.json service-account*.json .aws/ .ssh/ .kube/ .gnupg/ .docker/""".split()
-MAX_CODE = 32 << 20
+MAX_PROJECT = 2 << 30  # it is packed in memory; Main has a limit of its own
 
 
 def _pack_rules(base, lines):
@@ -159,7 +160,7 @@ def pack_project(folder):
             executable = name.endswith('.sh') or os.name != 'nt' and item.stat().st_mode & 0o111
             info.external_attr = (0o100755 if executable else 0o100644) << 16
             z.writestr(info, item.read_bytes())
-    if out.tell() > MAX_CODE:
+    if out.tell() > MAX_PROJECT:
         raise ValueError(f"The archive is {out.tell() >> 20} MiB, the limit is 32: use .orbitaignore and the storage")
     return out.getvalue(), secrets
 
@@ -183,13 +184,14 @@ class Cluster:
         self.http = request.build_opener(NoRedirect)
 
     def _send(self, path, body, retry):
-        data = json.dumps(body, ensure_ascii=False).encode()
+        raw = isinstance(body, bytes)
+        data = body if raw else json.dumps(body, ensure_ascii=False).encode()
         for attempt in range(4 if retry else 1):
             req = request.Request(self.base + '/' + path, data=data,
                                   headers={'Authorization': 'Bearer ' + self.token,
-                                           'Content-Type': 'application/json'})
+                                           'Content-Type': 'application/octet-stream' if raw else 'application/json'})
             try:
-                with self.http.open(req, timeout=300 if path == 'work' else 30) as resp:
+                with self.http.open(req, timeout=300 if path.startswith('work') else 30) as resp:
                     return resp.read()
             except error.HTTPError as ex:
                 if retry and ex.code >= 500 and attempt < 3:
@@ -248,6 +250,22 @@ class Cluster:
                 raise SpecError(json.loads(cause)['Errors']) from None
             raise
 
+    def _program(self, name, data, part=16 << 20):
+        """Send a program of any size in parts; a broken part is sent again."""
+        kept = {}
+        at = 0
+        while True:
+            piece = data[at:at + part]
+            query = dict(offset=at, file=name)
+            if kept.get('Upload'):
+                query['upload'] = kept['Upload']
+            if at + len(piece) >= len(data):
+                query['done'] = 1
+            kept = json.loads(self._send('work/program?' + parse.urlencode(query), piece, bool(kept) and 'done' not in query))
+            if 'done' in query:
+                return kept
+            at = kept['Committed']
+
     def _launch(self, source, params, name, project, check, trial, request_id):
         body = dict(Params=params or {}, Name=name, RequestID=request_id or uuid.uuid4().hex, Check=check)
         if trial:
@@ -282,9 +300,7 @@ class Cluster:
                 file = 'project.zip'
             else:
                 data, file = at.read_bytes(), at.name
-            if len(data) > MAX_CODE:
-                raise ValueError("A program must be at most 32 MiB")
-            kept = self.work('module', retry=True, File=file, Binary=base64.b64encode(data).decode())
+            kept = self._program(file, data)
             p['file'], p['module'] = kept['File'], kept['Module']
         body.pop('Text', None)
         return dict(body, Spec=doc)
@@ -319,6 +335,12 @@ class Cluster:
     def export(self, job, format='yaml'):
         """Return a task or a chain as a description. Values of secrets are never in it."""
         return self.work('export', retry=True, ID=job, Format='' if format == 'yaml' else format)['Text']
+
+    def redo(self, run, parts=(), stage=''):
+        """Run parts of a task, or of a `stage` of a chain, again in their places;
+        without `parts` those that did not succeed. The others keep their results,
+        and the stages after them run again."""
+        return self.work('chain-redo', ID=run, Stage=stage, Parts=[str(p) for p in parts])
 
     def templates(self):
         return self.work('templates', retry=True)
@@ -508,6 +530,104 @@ class Progress:
             shutil.copyfile(file, to)
         self._write(file=to.resolve().relative_to(Path(out).resolve()).as_posix())
         return str(to)
+
+
+_MISSING = object()
+
+
+class Split:
+    """Split work into any number of parts, run each as a task of its own and
+    join the results. One stage of a chain writes the manifest, another has
+    `input: {manifest: "${{ stages.split.job }}"}`, a third reads the results:
+
+        from orbita import Split
+        split = Split()                       # the splitter
+        for i in range(100):
+            split.part(f"{i:03}", {"from": i * 10, "to": (i + 1) * 10}, weight=10)
+        split.write()
+
+        part = Split.read()                   # a worker: the input of its part
+        name = Split.id()
+
+        for r in Split.results():             # the reducer, in the order of the manifest
+            r["id"], r["state"], r["output"], r["files"]
+        Split.redo(["007"], "a damaged file") # these parts run again, then the reducer
+    """
+
+    def __init__(self):
+        self.parts, self.variants = [], []
+
+    def part(self, id, input=_MISSING, *, weight=None, files=(), streams=(), bytes=None, tools=(), **resources):
+        """Add a part. `files` and `streams` name files the splitter wrote or was
+        given, else files of the storage; `resources` replace those of the task:
+        cpu, memory_mib, disk_mib, timeout, gpu={...}, labels=[...]."""
+        id = str(id)
+        if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]{0,63}', id, re.ASCII):
+            raise ValueError("The id of a part: up to 64 of A-Z a-z 0-9 . _ -")
+        if any(p['id'].lower() == id.lower() for p in self.parts):
+            raise ValueError(f"Part {id} is already there")
+        line = {'id': id}
+        if input is not _MISSING:  # None is a value of its own; text keeps its quotes on the way
+            line.update(input=input, format='json')
+        for key, value in (('weight', weight), ('files', list(files)), ('streams', list(streams)),
+                           ('bytes', bytes and list(bytes)), ('tools', list(tools)), ('resources', resources)):
+            if value is not None and value != [] and value != {}:
+                line[key] = value
+        self.parts.append(line)
+        return line
+
+    def variant(self, name='', *, input=None, tools=(), **resources):
+        """Add a way to run the parts, the best first: the cluster takes the first
+        one a connected device can run. `input` joins the input of every part."""
+        line = {k: v for k, v in (('name', name), ('input', input), ('tools', list(tools)), ('resources', resources)) if v}
+        self.variants.append(line)
+        return line
+
+    def write(self):
+        """Save the manifest among the files of the run; returns its path."""
+        if not self.parts:
+            raise ValueError("A manifest has at least one part")
+        path = Path(os.environ['CLUSTER_OUTPUT']) / 'manifest.json'
+        path.write_text(json.dumps({'version': 1, 'parts': self.parts} | ({'variants': self.variants} if self.variants else {}), ensure_ascii=False), encoding='utf-8')
+        return str(path)
+
+    @staticmethod
+    def id():
+        return os.environ['CLUSTER_PART_ID']
+
+    @staticmethod
+    def read(stream=None):
+        """The input of this part: JSON as it was given, or text."""
+        text = (stream or sys.stdin).read()
+        try:
+            return json.loads(text)
+        except ValueError:
+            return text
+
+    results = read  # distribute.merge: parts
+
+    @staticmethod
+    def path(file):
+        """Where a file of the results lies next to this run: r["files"][0], or its
+        ID. Names of files may repeat, IDs do not."""
+        file = file['file'] if isinstance(file, dict) else file
+        at = json.loads(Path(os.environ['CLUSTER_FILES_MAP']).read_text(encoding='utf-8'))[file]
+        return at if at.startswith('http://') else str(Path(os.environ['CLUSTER_FILES']) / at)
+
+    @staticmethod
+    def redo(ids, why):
+        """End the reducer and send parts back; its stage allows it with `redo: N`."""
+        Progress()._write(redo=[str(i) for i in ids])
+        raise SystemExit(why)
+
+
+def stream(name=None):
+    """The address of a file of environment.streams: any program reads and seeks
+    it over HTTP, and only the ranges it asks for are brought to the device."""
+    files = json.loads(os.environ.get('CLUSTER_STREAMS') or '{}')
+    if not files:
+        raise RuntimeError("The task has no environment.streams")
+    return files[name] if name else next(iter(files.values()))
 
 
 class Checkpoint:

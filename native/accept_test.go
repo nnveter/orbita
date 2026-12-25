@@ -1054,6 +1054,7 @@ func TestPanelForm(t *testing.T) {
 		"{program: {code: x}, input: {rows: [{a: 1}, {a: 2}]}}",
 		"{program: {code: x}, input: {values: [\"a\\nb\", c]}}",
 		"{program: {code: x}, control: {retry: {on: [agent]}}}",
+		"{program: {code: x}, input: {manifest: m.json}, distribute: {merge: parts}}",
 	}
 	var docs []json.RawMessage
 	texts := append(slices.Clone(fits), odd...)

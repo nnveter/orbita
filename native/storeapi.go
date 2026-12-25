@@ -42,12 +42,15 @@ type fileView struct {
 	Version int  `json:",omitempty"` // number of earlier versions
 	// Away are the devices with the parts that are out of reach.
 	Away []string `json:",omitempty"`
+	// Source: the file is read from this connected bucket.
+	Source string `json:",omitempty"`
 }
 
 type folderView struct {
 	Path, Owner string
 	Replicas    int  `json:",omitempty"`
 	Shared      bool `json:",omitempty"`
+	ReadOnly    bool `json:",omitempty"`
 }
 
 type grantView struct {
@@ -62,65 +65,13 @@ type shareView struct {
 	Downloads               int
 }
 
-// storageView lists files, folders, the trash, shared folders and links for
-// the panel. Called with q locked.
+// storageView describes the storage for the panel: totals, folders, shared
+// folders and links. The files come in pages (storelist.go). Called with q locked.
 func (q *queue) storageView(owner *string) map[string]any {
-	online := map[string]bool{}
-	for _, p := range q.nodes {
-		if p.Storage {
-			online[p.Name] = true
-		}
-	}
-	for _, t := range q.S3Targets {
-		online[t.holder()] = true
-	}
-	versions := map[string]int{}
-	for _, f := range q.Files {
-		if f.Superseded > 0 {
-			versions[f.Owner+"\x00"+f.Name]++
-		}
-	}
-	files := []fileView{}
-	for _, f := range q.Files {
-		if f.Superseded > 0 || !q.visible(f, owner) {
-			continue
-		}
-		v := fileView{ID: f.ID, Name: f.Name, Owner: f.Owner, Size: f.Size, Chunks: len(f.Chunks), Replicas: f.Replicas, Created: f.modTime().Unix(), Copies: 1 << 30,
-			Deleted: f.Deleted, Encrypted: f.Encrypted, Raw: f.Raw, Shared: owner != nil && f.Owner != *owner, Version: versions[f.Owner+"\x00"+f.Name]}
-		if t := q.tenant(f.Owner); t != nil {
-			v.OwnerName = t.Name
-		}
-		avail := 0
-		for _, c := range f.Chunks {
-			live := 0
-			for _, h := range q.Blobs[c].Holders {
-				if h == mainHolder {
-					v.OnMain++
-					live++
-				} else if online[h] {
-					live++
-				}
-			}
-			if live > 0 {
-				avail++
-			}
-			v.Copies = min(v.Copies, live)
-		}
-		if len(f.Chunks) == 0 {
-			v.Copies, v.Available = f.Replicas, 1
-		} else {
-			v.Available = float64(avail) / float64(len(f.Chunks))
-			if avail < len(f.Chunks) && owner == nil {
-				v.Away, _ = q.awayOf(f, func(h string) bool { return h == mainHolder || online[h] })
-			}
-		}
-		files = append(files, v)
-	}
-	sort.Slice(files, func(i, j int) bool { return files[i].Created > files[j].Created })
 	folders := []folderView{}
 	for _, f := range q.Folders {
 		if owner == nil || f.Owner == *owner || q.granted(f.Owner, f.Path, *owner, false) {
-			folders = append(folders, folderView{Path: f.Path, Owner: f.Owner, Replicas: f.Replicas, Shared: owner != nil && f.Owner != *owner})
+			folders = append(folders, folderView{Path: f.Path, Owner: f.Owner, Replicas: f.Replicas, Shared: owner != nil && f.Owner != *owner, ReadOnly: q.readOnly(f.Owner, f.Path)})
 		}
 	}
 	grants := []grantView{}
@@ -147,21 +98,10 @@ func (q *queue) storageView(owner *string) map[string]any {
 	if me != "" {
 		free = min(free, max(0, q.storageLimit(me)))
 	}
-	out := map[string]any{"Free": free, "Used": used, "Files": files, "Folders": folders, "Grants": grants, "Shares": shares, "MaxCopies": maxCopies, "TrashDays": int(q.trashKeep().Hours() / 24), "S3Keys": q.s3Keys(me)}
+	out := map[string]any{"Free": free, "Used": used, "Totals": q.totals(owner, time.Now()), "Buckets": q.bucketFolders(owner), "Folders": folders, "Grants": grants, "Shares": shares, "MaxCopies": maxCount, "TrashDays": int(q.trashKeep().Hours() / 24), "S3Keys": q.s3Keys(me)}
 	if owner == nil {
 		stored := q.storedBy()
-		perDevice := map[string]int{}
-		for _, f := range q.Files {
-			on := map[string]bool{}
-			for _, c := range f.Chunks {
-				for _, h := range q.Blobs[c].Holders {
-					on[h] = true
-				}
-			}
-			for h := range on {
-				perDevice[h]++
-			}
-		}
+		perDevice := q.fileStats(time.Now()).perDevice
 		devices := []map[string]any{}
 		for session, p := range q.nodes {
 			if p.Storage {
@@ -327,7 +267,7 @@ func (q *queue) storageAPI(w http.ResponseWriter, r *http.Request, admin string)
 	}
 	// Devices and buckets that keep data have a permission of their own.
 	manage := who.may(permStorageManage)
-	cluster := slices.Contains([]string{"unknown-delete", "away-forget", "s3-target-save", "drain", "maintenance", "s3-target-drain", "s3-target-undrain", "s3-target-delete", "scrub"}, route)
+	cluster := slices.Contains([]string{"unknown-delete", "away-forget", "s3-target-save", "drain", "maintenance", "s3-target-drain", "s3-target-undrain", "s3-target-delete", "scrub", "s3-refresh", "s3-ops"}, route)
 	allowed := who.admin || who.tenant != nil && !who.tenant.Suspended && (who.tenant.can(accessStorage) || who.may(permStorageFiles) || cluster && manage)
 	// Keys outlive a role, so they always belong to the user in person.
 	keyOwner := ""
@@ -377,10 +317,33 @@ func (q *queue) storageAPI(w http.ResponseWriter, r *http.Request, admin string)
 			writeReply(w, nil, errNoPerm)
 			return
 		}
-		out, err := q.saveS3Target(*a.Target)
+		out, err := q.saveS3Target(*a.Target, time.Now())
 		if err == nil {
 			q.record(r, "storage-s3-target", a.Target.Name, a.Target.Bucket, a.Target.Endpoint)
 		}
+		writeReply(w, out, err)
+		return
+	}
+	if route == "s3-refresh" {
+		if !manage {
+			writeReply(w, nil, errNoPerm)
+			return
+		}
+		done := make(chan error, 1)
+		go func() { done <- q.refreshSource(a.Name, time.Now()) }()
+		select {
+		case err := <-done:
+			writeReply(w, true, err)
+		case <-time.After(15 * time.Second): // a large bucket: the panel shows the rest
+			writeReply(w, false, nil)
+		}
+		return
+	}
+	if route == "list" {
+		if a.List == nil {
+			a.List = &listRequest{}
+		}
+		out, err := q.listFiles(*a.List, owner)
 		writeReply(w, out, err)
 		return
 	}
@@ -401,8 +364,10 @@ func (q *queue) storageAPI(w http.ResponseWriter, r *http.Request, admin string)
 	var out any
 	var err error
 	switch route {
-	case "files":
-		out = q.storageView(owner)
+	case "files": // everything at once, for clients of earlier versions
+		view := q.storageView(owner)
+		view["Files"] = q.fileViews(owner)
+		out = view
 	case "fs":
 		out, err = q.fsAction(a, owner, now)
 		if err == nil {
@@ -423,8 +388,8 @@ func (q *queue) storageAPI(w http.ResponseWriter, r *http.Request, admin string)
 	case "update":
 		var f *StoredFile
 		if f, err = fileFor(firstID(a.IDs)); err == nil {
-			if !q.writable(f.Owner, f.Name, owner) || a.Replicas < 1 || a.Replicas > maxCopies {
-				err = bad(fmt.Sprintf("Копий от 1 до %d", maxCopies))
+			if !q.writable(f.Owner, f.Name, owner) || a.Replicas < 1 || a.Replicas > maxCount {
+				err = bad("Копий — от 1")
 				break
 			}
 			db := q.database
@@ -588,6 +553,12 @@ func (q *queue) storageAPI(w http.ResponseWriter, r *http.Request, admin string)
 			break
 		}
 		out, err = q.s3TargetAction(a.Name, strings.TrimPrefix(route, "s3-target-"))
+	case "s3-ops":
+		if !manage {
+			err = errNoPerm
+			break
+		}
+		out, err = true, q.settleS3Ops(a.Name, a.Action == "retry")
 	case "scrub":
 		if !manage {
 			err = errNoPerm
@@ -621,6 +592,12 @@ func (q *queue) startSession(a fsRequest, viewer *string, now time.Time) (any, e
 	if !q.writable(owner, name, viewer) {
 		return nil, bad("Нет доступа к папке")
 	}
+	if t, ok := q.bucketAt(owner, name); ok {
+		// Other files get a free name; a folder in sync needs this one.
+		if _, exists := q.keyOf(t, name); exists && !t.Replace && a.sum != "" {
+			return nil, errExists(name)
+		}
+	}
 	if a.Size > q.storageLimit(owner) {
 		return nil, bad("Превышен лимит хранилища учётной записи")
 	}
@@ -628,8 +605,8 @@ func (q *queue) startSession(a fsRequest, viewer *string, now time.Time) (any, e
 	if replicas == 0 {
 		replicas = q.folderReplicas(owner, name)
 	}
-	if replicas < 1 || replicas > maxCopies {
-		return nil, bad(fmt.Sprintf("Копий от 1 до %d", maxCopies))
+	if replicas < 1 || replicas > maxCount {
+		return nil, bad("Копий — от 1")
 	}
 	s := UploadSession{ID: rand.Text(), Name: name, Owner: owner, Size: a.Size, Replicas: replicas, Created: now.Unix(), Sum: a.sum}
 	db := q.database
@@ -656,6 +633,7 @@ func (q *queue) receiveUpload(w http.ResponseWriter, r *http.Request, viewer *st
 	rc := http.NewResponseController(w)
 	rc.SetReadDeadline(time.Time{})
 	rc.SetWriteDeadline(time.Time{})
+	defer drainBody(r)
 	chunkMiB, _ := strconv.Atoi(query.Get("chunk"))
 	encrypt := query.Get("encrypt") == "1"
 	var f StoredFile
@@ -704,9 +682,9 @@ func (q *queue) receiveUpload(w http.ResponseWriter, r *http.Request, viewer *st
 		if replicas == 0 {
 			replicas = q.folderReplicas(owner, name)
 		}
-		if replicas < 1 || replicas > maxCopies || chunkMiB < 0 || chunkMiB > 4096 {
+		if replicas < 1 || replicas > maxCount || chunkMiB < 0 || chunkMiB > 4096 {
 			q.Unlock()
-			writeReply(w, nil, bad(fmt.Sprintf("Копий от 1 до %d, кусок до 4096 МиБ", maxCopies)))
+			writeReply(w, nil, bad("Копий — от 1, кусок до 4096 МиБ"))
 			return
 		}
 		f = StoredFile{ID: rand.Text(), Name: name, Owner: owner, Replicas: replicas, Created: time.Now().Unix(), Encrypted: encrypt}
@@ -715,7 +693,30 @@ func (q *queue) receiveUpload(w http.ResponseWriter, r *http.Request, viewer *st
 		}
 	}
 	limit := q.storageLimit(f.Owner)
+	_, bucket := q.bucketAt(f.Owner, f.Name)
 	q.Unlock()
+	if bucket {
+		f.exact = f.want != ""
+		out, err := f, error(nil)
+		if session != nil {
+			if out, err = q.bucketSession(r.Context(), r.Body, *session, f); err == nil {
+				q.Lock()
+				err = q.dropSession(session.ID)
+				q.Unlock()
+			}
+		} else {
+			out, err = q.bucketUpload(r.Context(), r.Body, f, r.ContentLength)
+		}
+		if err == nil {
+			q.record(r, "storage-upload", out.ID, out.Name, fmt.Sprintf("%d МиБ, S3", out.Size>>20))
+		}
+		if errors.Is(err, errSyncChanged) || errors.Is(err, errAppeared) && session != nil {
+			http.Error(w, err.Error(), http.StatusConflict)
+			return
+		}
+		writeReply(w, out, err)
+		return
+	}
 	if limit <= 0 || r.ContentLength > limit {
 		writeReply(w, nil, bad("Превышен лимит хранилища учётной записи"))
 		return
@@ -779,7 +780,7 @@ func (q *queue) createShare(a fsRequest, owner *string, now time.Time) (any, err
 	}
 	if len(a.IDs) > 0 {
 		f := q.storedFile(a.IDs[0])
-		if f == nil || !q.writable(f.Owner, f.Name, owner) {
+		if f == nil || !q.manages(f.Owner, f.Name, owner) {
 			return nil, bad("Файл не найден")
 		}
 		s.File = f.ID
@@ -937,7 +938,7 @@ func (q *queue) fileDetail(id string, owner *string) (any, error) {
 			online[p.Name] = true
 		}
 	}
-	for _, t := range q.S3Targets {
+	for _, t := range q.chunkBuckets() {
 		online[t.holder()] = true
 	}
 	machines := q.machines()
@@ -978,12 +979,11 @@ func (q *queue) fileDetail(id string, owner *string) (any, error) {
 	}
 	sort.Slice(versions, func(i, j int) bool { return versions[i].Created > versions[j].Created })
 	var fv fileView
-	for _, x := range q.storageView(owner)["Files"].([]fileView) {
-		if x.ID == id {
-			fv = x
-		}
+	if x := q.storedFile(id); x != nil {
+		q.storeStat = nil
+		fv = q.fileView(*x, owner, q.fileStats(time.Now()))
 	}
-	return map[string]any{"File": fv, "Chunks": chunks, "Devices": perDevice, "MaxCopies": maxCopies, "Versions": versions,
+	return map[string]any{"File": fv, "Chunks": chunks, "Devices": perDevice, "MaxCopies": maxCount, "Versions": versions,
 		"Writable": q.writable(f.Owner, f.Name, owner), "Type": strings.TrimPrefix(path.Ext(f.Name), ".")}, nil
 }
 

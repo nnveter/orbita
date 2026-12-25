@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"reflect"
@@ -116,7 +117,9 @@ func (c *storageCatalog) addFile(i int, f StoredFile) {
 	if f.Deleted != 0 && (c.oldestTrash == 0 || f.Deleted < c.oldestTrash) {
 		c.oldestTrash = f.Deleted
 	}
-	c.usage[f.Owner] += f.Size
+	if f.Remote == nil {
+		c.usage[f.Owner] += f.Size
+	}
 	for _, d := range f.Chunks {
 		n := c.needs[d]
 		n.replicas = max(n.replicas, f.Replicas)
@@ -221,6 +224,44 @@ func (q *queue) jobChanges(db database) (map[string]*Job, []string, error) {
 	return rowChanges(q.Jobs, db.Jobs, func(j *Job) string { return j.ID }, q.position, sameJob)
 }
 
+// outputChanges tells which files of results to write, and takes tasks that
+// differ in nothing else out of the changed ones.
+func outputChanges(jobs map[string]*Job, before func(string) *Job) map[string]outputsChange {
+	out := map[string]outputsChange{}
+	for id, j := range jobs {
+		if j == nil {
+			continue // its files go with it
+		}
+		var was []OutputFile
+		old := before(id)
+		if old != nil {
+			was = old.Outputs
+		}
+		if sameSlice(was, j.Outputs) {
+			continue
+		}
+		same := 0
+		if len(was) > 0 && len(j.Outputs) >= len(was) && &was[0] == &j.Outputs[0] {
+			same = len(was) // one list that has grown
+		}
+		for same < min(len(was), len(j.Outputs)) && was[same] == j.Outputs[same] {
+			same++
+		}
+		if same == len(was) && same == len(j.Outputs) {
+			continue
+		}
+		out[id] = outputsChange{same, j.Outputs[same:]}
+		if old != nil {
+			a, b := *old, *j
+			a.Outputs, b.Outputs = nil, nil
+			if sameJob(&a, &b) {
+				delete(jobs, id)
+			}
+		}
+	}
+	return out
+}
+
 // sameJob compares memory first: most tasks of a new list are plain copies
 // of the old ones, and comparing them field by field would take longer than
 // writing them. Different memory may still hold equal values.
@@ -284,6 +325,26 @@ func applyBlobs(blobs map[string]Blob, writes map[string]*Blob) map[string]Blob 
 // replica movement. All callers hold q.Lock. Do not publish speculative state.
 func (q *queue) save(db database) error { return q.commit(db, false) }
 func (q *queue) commit(db database, onlyChunks bool) error {
+	e := db.edit
+	if e == nil {
+		return q.commitAll(db, onlyChunks)
+	}
+	err := errors.New("a list of tasks was replaced while it changed in place")
+	if sameSlice(db.Jobs, q.Jobs) {
+		err = q.commitAll(db, onlyChunks)
+	}
+	if err != nil {
+		e.undo(q.Jobs)
+		return err
+	}
+	q.jobs.apply(e, q.Jobs)
+	if e.before != nil {
+		e.verify(q)
+	}
+	return nil
+}
+
+func (q *queue) commitAll(db database, onlyChunks bool) error {
 	start := time.Now()
 	if q.catalog == nil {
 		q.initStorage()
@@ -292,6 +353,15 @@ func (q *queue) commit(db database, onlyChunks bool) error {
 	if err != nil {
 		return err
 	}
+	if err := q.guardSources(&db, files); err != nil {
+		return err
+	}
+	db.listing = false
+	edit := db.edit
+	if len(q.Uploads) > 0 && !sameSlice(q.Uploads, db.Uploads) {
+		q.abandonParts(q.Uploads, db.Uploads)
+	}
+	defer func() { q.database.edit = nil }()
 	// A wholesale replacement (legacy imports or bulk edits) is uncommon.
 	// Normal uploads and repairs supply explicit writes without cloning a map.
 	if reflect.ValueOf(db.Blobs).Pointer() != reflect.ValueOf(q.Blobs).Pointer() {
@@ -320,22 +390,28 @@ func (q *queue) commit(db database, onlyChunks bool) error {
 			if data, err = json.Marshal(core); err != nil {
 				return err
 			}
-			if change.jobs, change.jobOrder, err = q.jobChanges(db); err != nil {
+			before := func(id string) *Job {
+				if i := q.position(id); i >= 0 {
+					return &q.Jobs[i]
+				}
+				return nil
+			}
+			if db.edit != nil {
+				change.jobs = db.edit.changes(db.Jobs)
+				before = func(id string) *Job { was := db.edit.was[q.position(id)]; return &was }
+			} else if change.jobs, change.jobOrder, err = q.jobChanges(db); err != nil {
 				return err
 			}
+			for id, j := range change.jobs {
+				if q.claims != nil {
+					if _, held := q.claims[id]; held && (j == nil || j.State != "pending" || j.Attempts != before(id).Attempts) {
+						change.release = append(change.release, id)
+					}
+				}
+			}
+			change.outputs = outputChanges(change.jobs, before)
 			if !bytes.Equal(data, q.savedCore) {
 				change.core = data
-			}
-		}
-		if q.claims != nil {
-			for id, j := range change.jobs {
-				if _, held := q.claims[id]; !held {
-					continue
-				}
-				old, _ := q.find(id)
-				if j == nil || j.State != "pending" || j.Attempts != old.Attempts {
-					change.release = append(change.release, id)
-				}
 			}
 		}
 		if err = q.pg.save(change); err != nil {
@@ -392,7 +468,9 @@ func (q *queue) commit(db database, onlyChunks bool) error {
 	}
 	q.database = db
 	if !onlyChunks {
-		q.refreshReferencesLocked()
+		if edit == nil { // results do not change what programs are in use
+			q.refreshReferencesLocked()
+		}
 		q.syncTopologyLocked(time.Now())
 	}
 	q.stats.Saves++

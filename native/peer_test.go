@@ -71,7 +71,7 @@ func TestPeerTransfers(t *testing.T) {
 			q.Jobs = []Job{j}
 			q.leases[j.ID] = lease{Owner: b.Session, Until: time.Now().Add(time.Minute), Started: time.Now()}
 			q.Unlock()
-			if rd, err := openInput(t.Context(), s.URL, "worker", a, j); err == nil {
+			if rd, err := openInput(t.Context(), s.URL, "worker", a, j, nil); err == nil {
 				rd.Close()
 				t.Fatal("unleased worker got data")
 			}
@@ -79,7 +79,7 @@ func TestPeerTransfers(t *testing.T) {
 				if err := os.WriteFile(filepath.Join(dirs["a"], d), plain, 0600); err != nil {
 					t.Fatal(err)
 				}
-				if rd, err := openInput(t.Context(), s.URL, "worker", b, j); err != errPeerChecksum {
+				if rd, err := openInput(t.Context(), s.URL, "worker", b, j, nil); err != errPeerChecksum {
 					if rd != nil {
 						rd.Close()
 					}
@@ -96,7 +96,7 @@ func TestPeerTransfers(t *testing.T) {
 				}
 				return
 			}
-			rd, err := openInput(t.Context(), s.URL, "worker", b, j)
+			rd, err := openInput(t.Context(), s.URL, "worker", b, j, nil)
 			if err != nil {
 				t.Fatal(err)
 			}

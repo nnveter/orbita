@@ -26,7 +26,7 @@ function start() {
   try {
     name = new TextDecoder().decode(Uint8Array.from(atob(part[2].replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0)));
   } catch {}
-  $('lead').textContent = part[5].includes('s') || !name ? 'Телефон станет устройством кластера.' : `Телефон станет устройством кластера с именем ${name}.`;
+  $('lead').textContent = part[5].includes('s') || !name ? 'Телефон будет подключён к кластеру.' : `Телефон будет подключён к кластеру под именем ${name}.`;
   $('steps').hidden = $('manual').hidden = false;
   if (!/Android/.test(navigator.userAgent)) problem('Откройте эту страницу на телефоне с Android.');
   else if (missing) problem('Приложение не найдено. Сначала установите его.');
@@ -55,7 +55,7 @@ function start() {
       a.click();
       setTimeout(() => URL.revokeObjectURL(a.href), 60000);
     } catch (e) {
-      problem(e instanceof TypeError ? 'Нет связи с Main. Проверьте интернет и попробуйте снова.' : e.message);
+      problem(e instanceof TypeError ? 'Нет связи с Main. Проверьте подключение к интернету и повторите попытку.' : e.message);
     }
     b.disabled = false;
     b.textContent = 'Скачать приложение';

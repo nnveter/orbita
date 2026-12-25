@@ -61,7 +61,7 @@ func TestLifecycleKeepsWhatIsNeeded(t *testing.T) {
 		}
 	}
 	db.Jobs = []Job{
-		{ID: "wait", State: "pending", Task: Task{Kind: "program", Name: "ждёт", Attach: []Attachment{{used.ID, "b.log", 1}}}},
+		{ID: "wait", State: "pending", Task: Task{Kind: "program", Name: "ждёт", Attach: []Attachment{{File: used.ID, Name: "b.log", Size: 1}}}},
 		{ID: "past", State: "done", Task: Task{Name: "прошлая"}, Outputs: []OutputFile{{Name: "c.log", File: result.ID}}, Checkpoint: &checkpoint{File: point.ID}},
 	}
 	if err := q.save(db); err != nil {

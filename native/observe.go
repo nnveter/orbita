@@ -165,7 +165,8 @@ func (q *queue) metrics(w io.Writer) {
 	put("orbita_node_gpu_memory_used_mib", "Video memory in use.", "gauge", gpuUsed...)
 	put("orbita_node_paused", "1 when new work is paused for the agent.", "gauge", paused...)
 	states := map[string]int{"pending": 0, "running": 0, "done": 0, "failed": 0, "cancelled": 0}
-	for _, j := range q.Jobs {
+	for at := range q.Jobs {
+		j := &q.Jobs[at]
 		s := j.State
 		if _, ok := q.leases[j.ID]; ok && s == "pending" {
 			s = "running"
@@ -184,6 +185,7 @@ func (q *queue) metrics(w io.Writer) {
 	put("orbita_job_retries_total", "Failed attempts sent back to the queue.", "counter", fmt.Sprintf(" %d", c.Retried))
 	put("orbita_job_timeouts_total", "Tasks stopped by Main after their timeout.", "counter", fmt.Sprintf(" %d", c.Timeouts))
 	put("orbita_speculative_copies_total", "Copies of slow parts started on other devices.", "counter", fmt.Sprintf(" %d", c.Speculated))
+	put("orbita_direct_results_total", "Files of results devices sent to a bucket themselves.", "counter", fmt.Sprintf(" %d", c.Direct))
 	put("orbita_submissions_total", "Accepted submissions.", "counter", fmt.Sprintf(" %d", c.Submitted))
 	put("orbita_queue_saves_total", "Queue snapshots written.", "counter", fmt.Sprintf(" %d", c.Saves))
 	put("orbita_queue_save_seconds_total", "Time spent writing snapshots.", "counter", fmt.Sprintf(" %g", c.SaveSeconds))

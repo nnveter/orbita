@@ -11,10 +11,10 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 const (
-	maxSecrets     = 500
 	maxSecretBytes = 32 << 10
 )
 
@@ -115,7 +115,7 @@ func (q *queue) secretAction(action, id string, r secretRequest, t *Tenant, now 
 		if len(r.Value) > maxSecretBytes || strings.ContainsRune(r.Value, 0) {
 			return nil, badAt("Value", "Значение секрета — до 32 КиБ текста")
 		}
-		if len(r.Note) > 300 {
+		if utf8.RuneCountInString(r.Note) > 300 {
 			return nil, badAt("Note", "Примечание — до 300 символов")
 		}
 		for _, u := range r.Users {
@@ -126,9 +126,6 @@ func (q *queue) secretAction(action, id string, r secretRequest, t *Tenant, now 
 		if i < 0 {
 			if r.Value == "" {
 				return nil, badAt("Value", "Введите значение секрета")
-			}
-			if len(db.Secrets) >= maxSecrets {
-				return nil, bad("Слишком много секретов")
 			}
 			db.Secrets = append(db.Secrets, Secret{ID: rand.Text(), Owner: owner, Created: now.Unix()})
 			i = len(db.Secrets) - 1

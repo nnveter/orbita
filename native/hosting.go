@@ -31,11 +31,10 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 )
 
 const (
-	maxServices         = 200
-	maxReplicas         = 16
 	tunnelPool          = 16
 	replicaStartTimeout = 90 * time.Second
 	avoidFor            = 5 * time.Minute
@@ -1315,9 +1314,6 @@ func (q *queue) changeService(who role, a serviceRequest, now time.Time) (any, e
 	switch a.Action {
 	case "create", "update":
 		if a.Action == "create" {
-			if len(db.Services) >= maxServices {
-				return nil, bad("Достигнут предел в 200 сервисов")
-			}
 			if !serviceName.MatchString(a.Name) {
 				return nil, bad("Имя: от 1 до 40 латинских букв в нижнем регистре, цифр и дефисов, например my-site")
 			}
@@ -1354,15 +1350,15 @@ func (q *queue) changeService(who role, a serviceRequest, now time.Time) (any, e
 			return nil, bad("Объём переменных окружения превышает 16 КиБ")
 		}
 		s.Env = a.Env
-		if a.Replicas < 1 || a.Replicas > maxReplicas || a.CPU < 0 || a.CPU > 64 || a.MiB < 64 || a.MiB > 1<<20 {
-			return nil, bad("Допустимо от 1 до 16 копий, от 0 до 64 CPU и не менее 64 МиБ памяти")
+		if a.Replicas < 1 || a.Replicas > maxCount || a.CPU < 0 || a.CPU > 64 || a.MiB < 64 || a.MiB > 1<<20 {
+			return nil, bad("Допустимо от 1 копии, от 0 до 64 CPU и не менее 64 МиБ памяти")
 		}
 		if a.DiskMiB < 0 || a.DiskMiB > 1<<30 {
 			return nil, bad("Диск на копию не может быть отрицательным")
 		}
 		s.Resources, s.Replicas, s.DiskMiB = a.Resources, a.Replicas, a.DiskMiB
 		if len(a.Binary) > 0 {
-			if len(a.Binary) > maxCode {
+			if len(a.Binary) > maxInline {
 				return nil, bad("Размер архива превышает 32 МиБ")
 			}
 			s.File = cleanFile(a.File)
@@ -1382,8 +1378,8 @@ func (q *queue) changeService(who role, a serviceRequest, now time.Time) (any, e
 		db.Services[i].Stopped = a.Action == "stop"
 		db.Services[i].Updated = now.Unix()
 	case "scale":
-		if a.Replicas < 1 || a.Replicas > maxReplicas {
-			return nil, bad("Допустимо от 1 до 16 копий")
+		if a.Replicas < 1 || a.Replicas > maxCount {
+			return nil, bad("Допустимо от 1 копии")
 		}
 		db.Services[i].Replicas = a.Replicas
 		s = db.Services[i]
@@ -1455,7 +1451,7 @@ func (q *queue) hostingAdmin(a hostingAdmin, now time.Time) (any, error) {
 			return nil, bad("Пользователь не найден, либо лимиты заданы некорректно: требуется доступ хотя бы к одному разделу")
 		}
 		if a.Name = strings.TrimSpace(a.Name); a.Name != "" {
-			if len(a.Name) < 2 || len(a.Name) > 64 || strings.ContainsAny(a.Name, "<>\"'&\x00\n\r") {
+			if utf8.RuneCountInString(a.Name) < 2 || utf8.RuneCountInString(a.Name) > 64 || strings.ContainsAny(a.Name, "<>\"'&\x00\n\r") {
 				return nil, bad("Имя от 2 до 64 символов")
 			}
 			db.Tenants[i].Name = a.Name
@@ -1562,14 +1558,14 @@ func validQuota(u Quota) bool {
 			return false
 		}
 	}
-	return ok(u.Services, maxServices) && ok(u.Replicas, 1000) && ok(u.CPU, 4096) && ok(u.MiB, 1<<30) && ok(u.DiskMiB, 1<<30) &&
-		ok(u.Domains, 1000) && ok(u.BuildMinutes, 1440) && ok(u.Tasks, maxJobs) && ok(u.CPUHours, 1_000_000) && ok(u.StorageMiB, 1<<40)
+	return ok(u.Services, maxCount) && ok(u.Replicas, maxCount) && ok(u.CPU, 4096) && ok(u.MiB, 1<<30) && ok(u.DiskMiB, 1<<30) &&
+		ok(u.Domains, 1000) && ok(u.BuildMinutes, 1440) && ok(u.Tasks, maxCount) && ok(u.CPUHours, 1_000_000) && ok(u.StorageMiB, 1<<40)
 }
 
 // join registers a user with an invite code and returns the user's key once.
 func (q *queue) join(code, name string, now time.Time) (any, error) {
 	name = strings.TrimSpace(name)
-	if len(name) < 2 || len(name) > 64 || strings.ContainsAny(name, "<>\"'&\x00\n\r") {
+	if utf8.RuneCountInString(name) < 2 || utf8.RuneCountInString(name) > 64 || strings.ContainsAny(name, "<>\"'&\x00\n\r") {
 		return nil, bad("Имя от 2 до 64 символов")
 	}
 	h := digest([]byte(code))
@@ -1996,10 +1992,14 @@ func (q *queue) hostingAgent(w http.ResponseWriter, r *http.Request, path, worke
 	switch path {
 	case "storage-tunnel":
 		q.storageTunnel(w, r, h)
+	case "storage-direct":
+		q.serveDirect(w, r, h)
 	case "storage-output":
 		q.receiveOutput(w, r, h)
 	case "storage-imported":
 		q.receiveImported(w, r, h)
+	case "storage-map":
+		q.serveMap(w, r, h)
 	case "storage-attached":
 		q.serveAttached(w, r, h)
 	case "keep-get", "keep-put", "keep-report":
@@ -2043,7 +2043,7 @@ func (q *queue) hostingAgent(w http.ResponseWriter, r *http.Request, path, worke
 		io.Copy(w, rd)
 	case "sync":
 		var m hostSync
-		if json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<20)).Decode(&m) != nil || len(m.Secret) < 16 || len(m.Secret) > 128 || len(m.Replicas) > 256 || m.Listen < 0 || m.Listen > 65535 {
+		if json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<20)).Decode(&m) != nil || len(m.Secret) < 16 || len(m.Secret) > 128 || m.Listen < 0 || m.Listen > 65535 {
 			http.Error(w, "Некорректный запрос", 400)
 			return
 		}

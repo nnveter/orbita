@@ -55,17 +55,17 @@ ${last ? `<small${last.Error ? ' class="badText"' : ''}>${stamp(last.At)}: ${las
 function storeAutoSection() {
   loadStoreAuto();
   if (autoState.error) return `<p class="fit wait">${esc(autoState.error)}</p>`;
-  if (!autoState.syncs) return '<p class="quiet">Загрузка…</p>';
+  if (!autoState.syncs) return loading;
   const open = Object.keys(autoState.dirs).length;
   return `<div class="block"><div class="head"><h2>Синхронизация папок</h2>${open || autoState.syncs.length ? `<button class="ghost" data-sync="new">${icon('plus', 16)}Добавить</button>` : ''}</div>
-${autoState.syncs.length ? `<div class="cards2">${autoState.syncs.map(syncCard).join('')}</div>` : open ? '<p class="quiet">Содержимое папки устройства и папки хранилища поддерживается идентичным. Перед первым обменом показывается список изменений.</p>' : `<p class="quiet">Устройства с открытой папкой отсутствуют. Владелец устройства запускает агент с параметром <code>-sync-dir имя=путь</code>, после чего папку можно выбрать здесь.</p>`}</div>
+${autoState.syncs.length ? `<div class="cards2">${autoState.syncs.map(syncCard).join('')}</div>` : open ? '<p class="quiet">Синхронизируемые папки отсутствуют.</p>' : `<p class="quiet">Устройства с открытой папкой отсутствуют. Владелец устройства запускает агент с параметром <code>-sync-dir имя=путь</code>, после чего папку можно выбрать здесь.</p>`}</div>
 <div class="block"><div class="head"><h2>Жизненный цикл файлов</h2><button class="ghost" data-life="new">${icon('plus', 16)}Новое правило</button></div>
-${autoState.life.length ? `<div class="cards2">${autoState.life.map(lifeCard).join('')}</div>` : '<p class="quiet">Правило переносит, архивирует или удаляет старые файлы. Входные данные ожидающих задач, контрольные точки и файлы расписаний не затрагиваются.</p>'}</div>
-<div class="block"><div class="head"><h2>Обработка новых файлов</h2><a class="button ghost" href="#jobs/auto">${icon('repeat', 16)}Правила событий</a></div><p class="quiet">Правило запускает шаблон для каждого файла, появившегося в папке. Создаётся также из меню папки (⋯).</p></div>`;
+${autoState.life.length ? `<div class="cards2">${autoState.life.map(lifeCard).join('')}</div>` : '<p class="quiet">Правила отсутствуют. Правило переносит, архивирует или удаляет файлы по истечении срока.</p>'}</div>
+<div class="block"><div class="head"><h2>Обработка новых файлов</h2><a class="button ghost" href="#jobs/auto">${icon('repeat', 16)}Правила событий</a></div><p class="quiet">Правило запускает шаблон для каждого нового файла папки.</p></div>`;
 }
 
 /* Synchronisation */
-const folderField = (id, value, title, req = true) => `<label>${title}<input id="${id}" list="${id}L" value="${esc(value || '')}" ${req ? 'required' : 'placeholder="Всё хранилище"'} autocomplete="off"><datalist id="${id}L">${knownFolders().map((p) => `<option value="${esc(p)}">`).join('')}</datalist></label>`;
+const folderField = (id, value, title, req = true) => `<label>${title}<input id="${id}" list="${id}L" value="${esc(value || '')}" ${req ? 'required' : 'placeholder="Всё хранилище"'} autocomplete="off"><datalist id="${id}L" data-folders>${folderOptions()}</datalist></label>`;
 const cleanFolder = (id) => $(id).value.trim().replace(/^\/+|\/+$/g, '');
 function syncDialog(r = {}) {
   const dirs = Object.entries(autoState.dirs).flatMap(([d, list]) => list.map((x) => [d + '\n' + x, `${d}: ${x}`]));
@@ -78,7 +78,7 @@ ${folderField('syFolder', r.Folder, 'Папка хранилища')}
 <label>Направление<select id="syWay">${Object.entries(syncWays).map(([k, t]) => opt(k, t[0].toUpperCase() + t.slice(1), r.Way || 'both')).join('')}</select></label>
 <label>Исключения<input id="syEx" value="${esc((r.Exclude || []).join(', '))}" placeholder="Например: *.tmp, node_modules/, .git/"></label>
 <label class="check"><input type="checkbox" id="syDel" ${r.Deletes ? 'checked' : ''}>Переносить удаления</label>
-<p class="hint">Удалённые файлы попадают в корзину с обеих сторон. Если файл изменён с двух сторон, сохраняются обе версии. При первом подключении ничего не удаляется.</p>
+<p class="hint">Удалённые файлы перемещаются в корзину. При изменении файла с обеих сторон сохраняются обе версии.</p>
 <div class="actions"><button class="primary">${r.ID ? 'Сохранить' : 'Показать изменения'}</button></div></form>`,
     async () => {
       const [Device, Dir] = $('syDir').value.split('\n');
@@ -112,8 +112,8 @@ async function syncAct(what, id) {
   const r = autoState.syncs.find((x) => x.ID === id);
   if (what === 'edit') return syncDialog(r);
   if (what === 'look') return syncLook(r);
-  if (what === 'allow' && !(await ask('Разрешить удаление?', (r.Report?.Error || 'Изменения удаляют много файлов сразу.') + ' Файлы попадут в корзину.', 'Разрешить'))) return;
-  if (what === 'delete' && !(await ask('Удалить синхронизацию?', 'Файлы останутся и на устройстве, и в хранилище.', 'Удалить'))) return;
+  if (what === 'allow' && !(await ask('Разрешить удаление?', (r.Report?.Error || 'Изменения предусматривают удаление большого числа файлов.') + ' Файлы попадут в корзину.', 'Разрешить'))) return;
+  if (what === 'delete' && !(await ask('Удалить синхронизацию?', 'Файлы на устройстве и в хранилище сохраняются.', 'Удалить'))) return;
   await work('sync-' + what, { ID: id });
   toast({ pause: 'Синхронизация приостановлена', resume: 'Синхронизация продолжена', delete: 'Синхронизация удалена', allow: 'Удаление разрешено один раз' }[what]);
   return loadStoreAuto(true);
@@ -126,7 +126,7 @@ function lifeDialog(r = {}) {
     r.ID ? 'Правило хранения' : 'Новое правило хранения',
     `<form class="grid"><label>Название<input id="lfName" required maxlength="100" value="${esc(r.Name || '')}" placeholder="Например: старые журналы"></label>
 ${folderField('lfFolder', r.Folder, 'Папка', false)}
-<div class="cols"><label>Расширения<input id="lfExts" value="${esc((r.Exts || []).join(', '))}" placeholder="Любые, например: log, tmp"></label><label>В имени есть<input id="lfMatch" value="${esc(r.Match || '')}" placeholder="Любое имя"></label></div>
+<div class="cols"><label>Расширения<input id="lfExts" value="${esc((r.Exts || []).join(', '))}" placeholder="Любые"></label><label>В имени есть<input id="lfMatch" value="${esc(r.Match || '')}" placeholder="Любое имя"></label></div>
 <div class="cols"><label>Старше, дней<input id="lfDays" type="number" min="1" max="3650" required value="${r.Days || 30}"></label><label>Действие<select id="lfDo">${Object.entries(lifeDo).map(([k, t]) => opt(k, t[0].toUpperCase() + t.slice(1), r.Do || 'move')).join('')}</select></label></div>
 <div id="lfToBox">${folderField('lfTo', r.To, 'Папка назначения', false)}</div>
 <label class="check"><input type="checkbox" id="lfKeep" ${r.KeepResults ?? true ? 'checked' : ''}>Не обрабатывать результаты задач</label>

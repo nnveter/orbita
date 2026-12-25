@@ -49,7 +49,8 @@ func (q *queue) codeUses() map[string][]codeUse {
 	}
 	needed := q.neededRuns()
 	active := map[string]bool{}
-	for _, j := range q.Jobs {
+	for at := range q.Jobs {
+		j := &q.Jobs[at]
 		if j.State == "pending" {
 			active[j.root()] = true
 		}
@@ -74,7 +75,8 @@ func (q *queue) codeUses() map[string][]codeUse {
 			add(d.Artifact, u)
 		}
 	}
-	for _, j := range q.Jobs {
+	for at := range q.Jobs {
+		j := &q.Jobs[at]
 		u := codeUse{Kind: "task", ID: j.root(), Name: j.Name, owner: j.Owner, time: j.Created}
 		if active[u.ID] {
 			u.Keep = "задача не завершена"

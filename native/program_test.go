@@ -6,6 +6,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
@@ -50,11 +51,11 @@ func TestSplitCommandAndNames(t *testing.T) {
 func TestZipCannotEscape(t *testing.T) {
 	dir := t.TempDir()
 	for _, name := range []string{"../escape.txt", "a/../../escape.txt"} {
-		if err := extract(zipOf(t, map[string]string{name: "x"}), filepath.Join(dir, "p")); err == nil {
+		if err := extract(onDisk(t, zipOf(t, map[string]string{name: "x"})), filepath.Join(dir, "p"), 100); err == nil {
 			t.Fatal("zip slip accepted:", name)
 		}
 	}
-	if err := extract(zipOf(t, map[string]string{"src/main.py": "print(1)"}), filepath.Join(dir, "ok")); err != nil {
+	if err := extract(onDisk(t, zipOf(t, map[string]string{"src/main.py": "print(1)"})), filepath.Join(dir, "ok"), 100); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -170,4 +171,13 @@ func TestRunningTaskOutputIsLive(t *testing.T) {
 	if d.State != "done" || !strings.Contains(d.Output, "second line") {
 		t.Fatal(d.State, d.Output)
 	}
+}
+
+func onDisk(t *testing.T, b []byte) string {
+	t.Helper()
+	name := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(name, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return name
 }

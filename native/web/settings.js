@@ -4,7 +4,7 @@
 
 function settingsLede() {
   const s = data.Settings || {};
-  return s.PublicURL ? `${esc(s.Name || 'Орбита')}, <code>${esc(s.PublicURL)}</code>` : esc(s.Name || 'Орбита');
+  return s.PublicURL ? `<code>${esc(s.PublicURL)}</code>` : '';
 }
 
 const setSections = [
@@ -12,6 +12,7 @@ const setSections = [
   ['storage', 'storage', 'Хранилище'],
   ['hosting', 'globe', 'Хостинг'],
   ['security', 'key', 'Безопасность'],
+  ['limits', 'overview', 'Пределы'],
   ['system', 'devices', 'Система'],
 ];
 const setTab = () => {
@@ -19,9 +20,11 @@ const setTab = () => {
   return setSections.some(([id]) => id === t) ? t : 'general';
 };
 // setRow is one setting: its name and explanation, then the control.
+// A short hint is read in place, a long plain one waits behind a button.
 const setRow = (label, hint, control, id = '') =>
-  `<div class="setRow"><div class="setText"><label ${id ? `for="${id}"` : ''}>${label}</label>${hint ? `<small>${hint}</small>` : ''}</div><div class="setControl">${control}</div></div>`;
-const unitInput = (id, value, unit, attrs = '') => `<span class="unitInput"><input id="${id}" type="number" value="${value}" ${attrs}><span>${unit}</span></span>`;
+  `<div class="setRow"><div class="setText"><span class="setName"><label ${id ? `for="${id}"` : ''}>${label}</label>${hint && hint.length > 72 && !hint.includes('<') ? tip(hint) : ''}</span>${hint && !(hint.length > 72 && !hint.includes('<')) ? `<small>${hint}</small>` : ''}</div><div class="setControl">${control}</div></div>`;
+const unitInput = (id, value, unit, attrs = '') =>
+  !unit ? `<input id="${id}" type="number" value="${value}" ${attrs}>` : `<span class="unitInput"><input id="${id}" type="number" value="${value}" ${attrs}><span>${unit}</span></span>`;
 const options = (id, list, value) => `<select id="${id}">${list.map(([v, t]) => `<option value="${v}" ${String(v) === String(value) ? 'selected' : ''}>${t}</option>`).join('')}</select>`;
 const toggle = (id, on, label) => `<label class="switch"><input type="checkbox" id="${id}" ${on ? 'checked' : ''}><span aria-hidden="true"></span><b class="sr">${label}</b></label>`;
 
@@ -45,9 +48,22 @@ const securityRows = (sec) =>
     }</div>` +
     setRow(
       'Сеансы панели',
-      'Продолжительность сеанса составляет 12 часов.',
+      'Продолжительность сеанса — 12 часов.',
       `<button type="button" data-logout-all>${icon('exit', 16)}Завершить другие сеансы</button>`,
     );
+
+// Limits of the cluster: a name, what it is for, a unit.
+const limitFields = [
+  ['Queue', 'Задач и частей в очереди', 'Main хранит очередь в памяти: около 2 КБ на запись.', ''],
+  ['FileParts', 'Частей у файла', 'Крупные файлы делятся на более крупные части. Большее число частей увеличивает число параллельных запусков и записей в базе данных.', ''],
+  ['ProgramMiB', 'Размер программы', 'Архив проекта или модуль WASM одной задачи.', 'МиБ'],
+  ['UnpackMiB', 'Размер программы после распаковки', 'Защищает диск устройства от архивов с чрезмерным сжатием.', 'МиБ'],
+  ['RepoMiB', 'Архив репозитория', 'Исходный код, загружаемый из GitHub.', 'МиБ'],
+  ['BuildMiB', 'Результат сборки проекта', '', 'МиБ'],
+  ['ArchiveMiB', 'Архив правила хранения', 'Архив собирается на диске Main перед сохранением.', 'МиБ'],
+  ['CheckpointMiB', 'Контрольная точка задачи', '', 'МиБ'],
+];
+const limitValue = (s, k) => s.Raw?.Limits?.[k] || '';
 
 function renderSettings() {
   // The form is not rebuilt under the administrator's hands.
@@ -84,16 +100,16 @@ ${section(
       options('csHistory', [[0, 'Без ограничения'], [7, '7 дней'], [30, '30 дней'], [90, '90 дней'], [365, '1 год']], s.HistoryDays || 0),
       'csHistory',
     ) +
-    setRow('Хранение журналов запусков', 'Подробные журналы удаляются раньше самих задач.', options('csLogDays', [[0, 'Вместе с задачей'], [3, '3 дня'], [7, '7 дней'], [30, '30 дней'], [90, '90 дней']], s.Raw?.LogDays || 0), 'csLogDays') +
+    setRow('Хранение журналов запусков', 'Журналы могут удаляться раньше самих задач.', options('csLogDays', [[0, 'Вместе с задачей'], [3, '3 дня'], [7, '7 дней'], [30, '30 дней'], [90, '90 дней']], s.Raw?.LogDays || 0), 'csLogDays') +
     setRow('Журнал одного запуска', 'При превышении сохраняются начало и конец.', unitInput('csLogMiB', s.Raw?.LogMiB || '', 'МиБ', 'min="1" max="1024" placeholder="8"'), 'csLogMiB') +
     setRow('Автоматическое обновление агентов', 'Выполняется при отсутствии задач на устройстве. Агенты в Docker обновляются вместе с образом.', toggle('csUpdates', s.AgentUpdates !== false, 'Автоматическое обновление агентов'), 'csUpdates'),
 )}
 ${section(
   'storage',
   'Хранилище',
-  setRow('Число копий', 'Копии размещаются на разных компьютерах. Для папки можно задать отдельное значение.', unitInput('csCopies', s.Copies || 2, 'шт.', `min="1" max="${s.MaxCopies || 10}"`), 'csCopies') +
-    setRow('Площадок для копий', 'Наименьшее число разных площадок. Площадка указывается в настройках устройства.', unitInput('csSites', s.Raw?.SiteSpread || '', 'шт.', `min="0" max="${s.MaxCopies || 10}" placeholder="Не учитывать"`), 'csSites') +
-    setRow('Число версий файла', 'Прежние версии, сохраняемые при перезаписи. Значение 0 отключает хранение версий.', unitInput('csVersions', s.Versions ?? 10, 'шт.', 'min="0" max="100"'), 'csVersions') +
+  setRow('Число копий', 'Копии размещаются на разных компьютерах. Для папки можно задать отдельное значение.', unitInput('csCopies', s.Copies || 2, '', `min="1" max="${s.MaxCopies || 10}"`), 'csCopies') +
+    setRow('Площадок для копий', 'Наименьшее число разных площадок. Площадка указывается в настройках устройства.', unitInput('csSites', s.Raw?.SiteSpread || '', '', `min="0" max="${s.MaxCopies || 10}" placeholder="Не учитывать"`), 'csSites') +
+    setRow('Число версий файла', 'Прежние версии, сохраняемые при перезаписи. Значение 0 отключает хранение версий.', unitInput('csVersions', s.Versions ?? 10, '', 'min="0" max="100"'), 'csVersions') +
     setRow('Срок хранения в корзине', '', unitInput('csTrash', s.TrashDays || 7, 'дней', 'min="1" max="365"'), 'csTrash') +
     setRow(
       'Размер части файла',
@@ -131,12 +147,18 @@ ${section(
   (role === 'admin' ? securityRows(sec) : '') +
     setRow('Требовать шифрование диска', 'Код выполняется только на устройствах с BitLocker, FileVault или LUKS.', toggle('csCrypt', data.RequireDiskCrypt, 'Требовать шифрование диска'), 'csCrypt'),
 )}
+${section(
+  'limits',
+  'Пределы',
+  `<p class="hint setNote">При пустом поле действует значение по умолчанию, указанное серым цветом.</p>` +
+    limitFields.map(([k, title, text, unit]) => setRow(title, text, unitInput('csLimit' + k, limitValue(s, k), unit, `min="${{ Queue: 1000, FileParts: 16 }[k] || 1}" placeholder="${s.DefaultLimits?.[k] || ''}"`), 'csLimit' + k)).join(''),
+)}
 <section class="setSection" id="set-system"><header><h2>Система</h2></header><div class="setRows">
 ${setRow('Резервная копия', 'Содержит состояние кластера и ключ шифрования. Без ключа восстановление данных невозможно.', `<button type="button" data-cs-backup>${icon('download', 16)}Скачать</button>`)}
 ${setRow('Мастер первоначальной настройки', '', `<button type="button" data-cs-wizard>Открыть</button>`)}
 </div><dl class="facts setFacts">
 <dt>Версия</dt><dd>${esc(data.Version || '')}, ${data.InDocker ? 'контейнер Docker' : 'системная служба'}</dd>
-<dt>Состояние</dt><dd>${s.Database === 'PostgreSQL' ? 'PostgreSQL' : `файл <code>${esc(s.State || '')}</code>`}</dd>
+<dt>База данных</dt><dd>${esc(s.Database || 'PostgreSQL')}</dd>
 ${md?.Total ? `<dt>Диск</dt><dd>свободно ${gib(md.Free)} из ${gib(md.Total)}</dd>` : ''}
 <dt>Подключение агентов</dt><dd>${s.SharedKey ? '<span class="warnText">допускается общий ключ</span> (переменная CLUSTER_WORKER_TOKEN)' : 'по отдельным ключам и общим токенам'}</dd>
 </dl></section>
@@ -169,6 +191,7 @@ async function saveSettings(extra = {}) {
         Domain: v('csDomain').trim(),
         SleepMinutes: +v('csSleep') || 0,
         NoAgentUpdates: !$('csUpdates').checked,
+        Limits: Object.fromEntries(limitFields.map(([k]) => [k, +v('csLimit' + k) || 0])),
       }
     : {};
   const next = { Copies: data.Settings?.Copies || 2, TrashDays: data.Settings?.TrashDays || 7, ...raw, ...form, SetupDone: true, ...extra };
@@ -294,7 +317,7 @@ const securityActions = {
   tfaCodes: () =>
     formModal(
       'Новые резервные коды',
-      `<form class="grid"><p>Прежние резервные коды перестанут действовать.</p>${codeInput('tfaNewCode')}<div class="actions"><button type="button" class="ghost" data-close-modal>Отмена</button><button class="primary">Выпустить</button></div></form>`,
+      `<form class="grid"><p>Прежние резервные коды прекратят действовать.</p>${codeInput('tfaNewCode')}<div class="actions"><button type="button" class="ghost" data-close-modal>Отмена</button><button class="primary">Выпустить</button></div></form>`,
       async () => {
         const out = await api('auth/recovery', { Code: $('tfaNewCode').value });
         modal('Резервные коды', recoveryList(out.Recovery));
@@ -345,13 +368,20 @@ function markSetNav() {
   const current = setTab();
   for (const [id] of setSections) if ($('set-' + id)) $('set-' + id).hidden = id !== current;
   document.querySelectorAll('[data-set-nav]').forEach((a) => (a.dataset.setNav === current ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current')));
+  // On a phone the sections are a row that scrolls: the chosen one is shown.
+  const nav = document.querySelector('.setNav'),
+    link = nav?.querySelector('[aria-current]');
+  if (link && nav._shown !== current) {
+    nav._shown = current;
+    nav.scrollLeft = link.offsetLeft - nav.offsetLeft - 16;
+  }
 }
 
 /* First-run wizard */
 
 const wizardSteps = ['Кластер', 'Хранилище', 'Устройства', 'Готово'];
 const wizardHead = (n) =>
-  `<ol class="steps">${wizardSteps.map((t, i) => `<li class="${i + 1 < n ? 'done' : i + 1 === n ? 'now' : ''}"><span>${i + 1 < n ? icon('check', 14) : i + 1}</span>${t}</li>`).join('')}</ol>`;
+  `<ol class="steps">${wizardSteps.map((t, i) => `<li class="${i + 1 < n ? 'done' : i + 1 === n ? 'now' : ''}"><span>${i + 1 < n ? icon('check', 14) : i + 1}</span><b>${t}</b></li>`).join('')}</ol>`;
 // wizardState keeps answers between steps.
 const wizardState = {};
 
@@ -359,14 +389,14 @@ function setupWizard(step) {
   const s = { ...(data.Settings || {}), ...wizardState };
   const https = location.protocol === 'https:';
   const steps = {
-    1: `<p class="lead">Первоначальная подготовка кластера к работе. Все параметры доступны для изменения в разделе «Настройки».</p>
+    1: `<p class="hint">Параметры можно изменить позднее в разделе «Настройки».</p>
 <label>Название кластера<input id="wzName" maxlength="64" value="${esc(s.Name || '')}" placeholder="Орбита"></label>
 <label>Публичный адрес Main<input id="wzURL" value="${esc(s.PublicURL || (https ? location.origin : ''))}" placeholder="https://cluster.example.com" autocomplete="off" spellcheck="false"></label>
-<p class="hint">По этому адресу подключаются устройства с других компьютеров и приходят webhook GitHub. Если Main доступен только локально, поле допускается оставить пустым.</p>`,
+<p class="hint">Используется при подключении устройств и для webhook GitHub. При локальном использовании не заполняется.</p>`,
     2: `<div class="cols"><label>Копий каждого файла<input id="wzCopies" type="number" min="1" max="${s.MaxCopies || 10}" value="${s.Copies || 2}"></label><label>Корзина, дней<input id="wzTrash" type="number" min="1" max="365" value="${s.TrashDays || 7}"></label></div>
-<p class="hint">Копии размещаются на разных компьютерах: при отключении одного данные остаются доступны. Две копии подходят для большинства случаев.</p>
-<div class="wzNote">${icon('key', 18)}<div><b>Данные шифруются автоматически</b><span>Ключ шифрования хранится в состоянии Main. Скачайте резервную копию и храните её отдельно от сервера: без неё зашифрованные данные не восстановить.</span><button type="button" data-cs-backup>${icon('download', 16)}Скачать резервную копию</button></div></div>`,
-    3: `<p>Устройства выполняют задачи, хранят файлы и размещают проекты. Подключите хотя бы одно.</p>
+<p class="hint">Копии размещаются на разных компьютерах. Рекомендуемое значение — 2.</p>
+<div class="wzNote">${icon('key', 18)}<div><b>Данные шифруются автоматически</b><span>Ключ шифрования хранится в состоянии Main. Скачайте резервную копию и храните её отдельно от сервера: без неё восстановление зашифрованных данных невозможно.</span><button type="button" data-cs-backup>${icon('download', 16)}Скачать резервную копию</button></div></div>`,
+    3: `<p>Устройства выполняют задачи, хранят файлы и размещают проекты.</p>
 <div class="wzDevices">${
       data.Nodes.length
         ? data.Nodes.map((n) => `<div><i class="dot idle"></i><b>${esc(n.Name)}</b><span class="muted">${n.Total.CPU} CPU, ${mib(n.Total.MiB)}</span></div>`).join('')

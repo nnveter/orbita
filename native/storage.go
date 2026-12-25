@@ -45,7 +45,6 @@ const (
 	mainHolder      = "@main" // Main holds a chunk only until a device takes it
 	defaultReplicas = 2
 	minChunkMiB     = 64
-	maxCopies       = 10
 	storeIdle       = 2 // idle connections an agent keeps for storage
 )
 
@@ -85,6 +84,9 @@ type StoredFile struct {
 	ETag string `json:",omitempty"`
 	// Modified is the time a client set (WebDAV); 0 means Created.
 	Modified int64 `json:",omitempty"`
+	// Remote: the contents stay in a connected bucket (s3source.go); such a
+	// file has no chunks.
+	Remote *RemoteObject `json:",omitempty"`
 
 	// While a file is received: the running hash of its contents, and the
 	// one the sender announced. Neither is stored.
@@ -92,6 +94,9 @@ type StoredFile struct {
 	want string
 	// trial: a trial run made it (database.TrialFiles).
 	trial bool
+	// For a bucket that replaces nothing. exact: the file keeps its name or
+	// is refused; fresh: so it is even where replacing is allowed.
+	exact, fresh bool
 }
 
 func (q *queue) storedFile(id string) *StoredFile {
@@ -378,7 +383,8 @@ func chunkSize(total int64, requested int) int64 {
 		size = int64(requested) << 20
 	}
 	if total > 0 {
-		need := (total + maxChunks - 12) / (maxChunks - 11)
+		most := int64(limits().FileParts) - 11 // parts end at line breaks, so a few less
+		need := (total + most - 1) / most
 		size = max(size, (need+1<<20-1)>>20<<20)
 	} else if requested == 0 {
 		size = 256 << 20
@@ -389,6 +395,12 @@ func chunkSize(total int64, requested int) int64 {
 // upload reads a file and stores it chunk by chunk. A chunk ends at the
 // first line break after the chunk size, so no line is split between parts.
 func (q *queue) upload(ctx context.Context, body io.Reader, f StoredFile, chunk int64, limit int64) (StoredFile, error) {
+	q.Lock()
+	_, bucket := q.bucketAt(f.Owner, f.Name)
+	q.Unlock()
+	if bucket {
+		return q.bucketUpload(ctx, body, f, -1)
+	}
 	return q.uploadWith(ctx, body, f, chunk, limit, nil)
 }
 
@@ -505,15 +517,17 @@ func (q *queue) uploadWith(ctx context.Context, body io.Reader, f StoredFile, ch
 			go func() { defer wg.Done(); s.finish(digest, size) }()
 		}
 		wg.Wait()
+		var why error
 		for _, s := range sinks {
 			if s.err == nil {
 				holders = append(holders, s.name)
 			} else {
 				log.Printf("storage: a copy on %s failed: %v", s.name, s.err)
+				why = s.err
 			}
 		}
 		if len(holders) == 0 {
-			return f, errors.New("ни одно устройство не сохранило данные")
+			return f, fmt.Errorf("ни одно устройство не сохранило данные: %w", why)
 		}
 		q.Lock()
 		q.uploading[digest]++
@@ -543,8 +557,8 @@ func (q *queue) uploadWith(ctx context.Context, body io.Reader, f StoredFile, ch
 		f.Sizes = append(f.Sizes, size)
 		f.Size += size
 		q.mainBytes.Add(uint64(size))
-		if len(f.Chunks) > maxChunks {
-			return f, bad(fmt.Sprintf("Файл делится больше чем на %d частей; увеличьте размер части", maxChunks))
+		if n := limits().FileParts; len(f.Chunks) > n {
+			return f, bad(fmt.Sprintf("Файл делится больше чем на %d частей; увеличьте размер части", n))
 		}
 		if progress != nil {
 			if err := progress(f); err != nil {
@@ -1080,6 +1094,10 @@ func (s *storer) serve(line string, r *bufio.Reader, w io.Writer) bool {
 		}
 		defer file.Close()
 		info, _ := file.Stat()
+		if (off > 0 || n < info.Size()) && !soundChunk(file.Name(), f[1]) {
+			io.WriteString(w, "ERR damaged\n") // Main asks another holder
+			return false
+		}
 		if off < 0 || n < 0 || off+n > info.Size() {
 			io.WriteString(w, "ERR range\n")
 			return false
@@ -1285,6 +1303,7 @@ func (q *queue) putBlob(r io.Reader, owner string, limit int64) (string, int64, 
 	}
 	d := hex.EncodeToString(h.Sum(nil))
 	var holders []string
+	var why error
 	for _, s := range sinks {
 		if s.file != nil {
 			s.path = q.mainBlob(d)
@@ -1292,10 +1311,12 @@ func (q *queue) putBlob(r io.Reader, owner string, limit int64) (string, int64, 
 		s.finish(d, size)
 		if s.err == nil {
 			holders = append(holders, s.name)
+		} else {
+			why = s.err
 		}
 	}
 	if len(holders) == 0 {
-		return "", size, errors.New("ни одно устройство не сохранило данные")
+		return "", size, fmt.Errorf("ни одно устройство не сохранило данные: %w", why)
 	}
 	q.Lock()
 	defer q.Unlock()
@@ -1390,7 +1411,8 @@ func (q *queue) moduleRefs(out map[string]blobNeed) {
 		}
 		out[d] = n
 	}
-	for _, j := range q.Jobs {
+	for at := range q.Jobs {
+		j := &q.Jobs[at]
 		add(j.Module, j.Owner)
 	}
 	for _, s := range q.Services {

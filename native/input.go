@@ -42,8 +42,8 @@ func (a *request) assignInput(t *Task, i int, data string) {
 
 // Stage outside the queue lock. The user-supplied filename is never used.
 func (a *request) stage(q *queue, r io.Reader) error {
-	if len(a.Batch) >= maxParts {
-		return bad(fmt.Sprintf("Слишком много запусков: можно до %d", maxParts))
+	if len(a.Batch) >= limits().Queue { // more would not fit into the queue anyway
+		return bad(fmt.Sprintf("Число запусков превышает предел очереди: %d", limits().Queue))
 	}
 	b, err := io.ReadAll(io.LimitReader(r, inlineInput+1))
 	if err != nil {
@@ -167,19 +167,17 @@ func (q *queue) serveInput(w http.ResponseWriter, r *http.Request, p Poll, key s
 	id := r.URL.Query().Get("id")
 	var f *os.File
 	// Called with q locked. Release before streaming the body.
-	var from string
+	var from jobText
 	if n := q.nodes[p.Session]; n.Name == p.Name && n.Key == key && q.leases[id].Owner == p.Session {
-		for _, j := range q.Jobs {
+		for at := range q.Jobs {
+			j := &q.Jobs[at]
 			if j.ID == id && j.Stream != nil && j.State == "pending" {
 				f, _ = os.Open(q.inputPath(j.Stream))
 				break
 			}
 			if j.ID == id && j.InputFrom != "" && j.State == "pending" {
 				if d, ok := q.find(j.InputFrom); ok {
-					from = q.output(d)
-					if from == "" && d.Pi != 0 {
-						from = fmt.Sprintf("%.15f", d.Pi)
-					}
+					from = q.said(d)
 					f = nil
 				}
 				id = "" // marks the result as found
@@ -190,8 +188,11 @@ func (q *queue) serveInput(w http.ResponseWriter, r *http.Request, p Poll, key s
 	q.Unlock()
 	if id == "" {
 		w.Header().Set("Content-Type", "application/octet-stream")
-		w.Header().Set("Content-Length", fmt.Sprint(len(from)))
-		io.WriteString(w, from)
+		w.Header().Set("Content-Length", fmt.Sprint(from.size))
+		http.NewResponseController(w).SetWriteDeadline(time.Time{})
+		rd := q.openText(from)
+		defer rd.Close()
+		io.Copy(w, rd)
 		return
 	}
 	if f == nil {
@@ -212,7 +213,10 @@ func (q *queue) serveInput(w http.ResponseWriter, r *http.Request, p Poll, key s
 
 var streamClient = &http.Client{CheckRedirect: client.CheckRedirect}
 
-func openInput(ctx context.Context, base, key string, n Node, j Job) (io.ReadCloser, error) {
+func openInput(ctx context.Context, base, key string, n Node, j Job, run *runner) (io.ReadCloser, error) {
+	if j.Slice != nil {
+		return openSlice(ctx, base, key, n, j, run)
+	}
 	if j.Blob != "" {
 		mode := ""
 		if !j.BlobRelay {

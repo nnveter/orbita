@@ -1,0 +1,943 @@
+orbita: 1
+name: Распределённая обработка видео
+description: Перекодирует один видеофайл силами нескольких устройств и собирает готовый файл со звуком, субтитрами и главами.
+about:
+  category: Изображения и видео
+  icon: image
+  inputs: Один видеофайл хранилища. Устройства читают из него только свои диапазоны.
+  outputs: Видео MP4 или MKV (H.264, H.265, AV1) в папке результата.
+  needs: Программы ffmpeg и ffprobe 5.0+ и Python 3.9+.
+  devices: Любые с ffmpeg, FUSE не требуется. Чем больше устройств, тем быстрее; видеокарта выбирается среди проверенных кодированием.
+  limits: Короткие видео быстрее обрабатывает одно устройство. Метаданные Dolby Vision сохраняет только кодирование процессором (FFmpeg 7.1 и новее), HDR10+ не переносится; чересстрочное видео остаётся чересстрочным.
+params:
+  - {name: source, title: Исходный видеофайл, type: file, required: true}
+  - {name: output, title: Папка результата, type: string, default: Видео}
+  - {name: container, title: Формат файла, type: list, default: mp4, options: [mp4, mkv], labels: [MP4, MKV]}
+  - {name: codec, title: Видеокодек, type: list, default: h264, options: [h264, h265, av1], labels: [H.264, H.265, AV1]}
+  - {name: quality, title: Уровень качества, type: number, default: 23, min: 0, max: 63, integer: true, hint: "CRF или CQ: меньшее значение соответствует более высокому качеству. Обычно 18–28, для AV1 — 25–40."}
+  - {name: preset, title: Скорость кодирования, type: list, default: medium, options: [veryfast, faster, fast, medium, slow, slower], labels: [Максимальная, Очень высокая, Высокая, Средняя, Низкая, Минимальная], hint: При меньшей скорости файл занимает меньше места.}
+  - {name: height, title: Высота кадра, type: number, default: 0, min: 0, max: 8640, integer: true, hint: "В пикселях; 0 — без изменения."}
+  - {name: device, title: Устройство кодирования, type: list, default: cpu, options: [cpu, gpu, auto], labels: [Процессор, Видеокарта, Определяется автоматически]}
+  - {name: audio, title: Звуковые дорожки, type: list, default: auto, options: [auto, aac, opus, none], labels: [Без изменений, Преобразовать в AAC, Преобразовать в Opus, Исключить], hint: "Дорожки, несовместимые с форматом файла, преобразуются в AAC."}
+  - {name: subtitles, title: Сохранить субтитры, type: switch, default: true}
+  - {name: bitrate, title: "Битрейт, кбит/с", type: number, default: 0, min: 0, max: 1000000, integer: true, more: true, hint: "При ненулевом значении уровень качества не учитывается."}
+  - {name: fps, title: Частота кадров, type: string, more: true, hint: "Например, 25, 23.976 или 30000/1001; пустое поле — без изменения."}
+  - {name: depth, title: Глубина цвета, type: list, default: auto, options: [auto, "8", "10"], labels: [Как в исходном файле, 8 бит, 10 бит], more: true}
+  - {name: segment, title: "Длительность части, с", type: number, default: 45, min: 2, max: 3600, more: true, hint: Рекомендуется от 30 до 60 секунд.}
+  - {name: parallel, title: Наибольшее число одновременных частей, type: number, default: 0, min: 0, integer: true, more: true, hint: 0 — без ограничения.}
+  - {name: cpu, title: Процессорных ядер на часть, type: number, default: 4, min: 1, max: 256, integer: true, more: true}
+  - {name: split, title: Чтение исходного файла, type: list, default: virtual, options: [virtual, physical, copy], labels: [По диапазонам, Предварительная нарезка, Полная копия на устройстве], more: true}
+  - {name: labels, title: Метки устройств, type: string, more: true, hint: "Через запятую; кодирование выполняется только на устройствах с этими метками."}
+  - {name: mix, title: Разрешить разные модели видеокарт, type: switch, default: false, more: true}
+  - {name: verify, title: Проверять декодирование, type: switch, default: true, more: true}
+  - {name: keep, title: Сохранить промежуточные части, type: switch, default: false, more: true}
+stages:
+  - id: analyze
+    type: split
+    name: Анализ и разделение
+    task:
+      program:
+        language: py
+        code: |
+          import json, os, re, subprocess, sys
+          from fractions import Fraction
+
+          NET = ["-reconnect", "1", "-reconnect_delay_max", "10"]
+
+          def located():
+              """Files of the run by their IDs: names may repeat or change."""
+              path = os.environ.get("CLUSTER_FILES_MAP")
+              return json.load(open(path, encoding="utf-8")) if path else {}
+
+          def source(ref):
+              """How FFmpeg opens a file of the run: its address, or the file itself."""
+              at = located().get(ref) or json.loads(os.environ.get("CLUSTER_STREAMS") or "{}").get(ref) or ref
+              return NET + ["-i", at] if at.startswith("http://") else ["-i", os.path.join(os.environ.get("CLUSTER_FILES", "."), at)]
+
+          def probe(*args):
+              run = subprocess.run(["ffprobe", "-v", "error", *args], capture_output=True, text=True, encoding="utf-8", errors="replace")
+              probe.said = (run.stderr.strip().splitlines() or [""])[-1]
+              if run.returncode:
+                  raise RuntimeError(probe.said or "ffprobe завершился с ошибкой")
+              return run.stdout
+
+          def packets(src, index, *args):
+              """(pts, dts, key, pos, duration) of the packets of a stream; None where there is none."""
+              out = []
+              for line in probe(*args, "-select_streams", str(index), "-show_entries", "packet=pts,dts,pos,duration,flags", "-of", "compact=p=0", *src).splitlines():
+                  x = dict(f.split("=", 1) for f in line.split("|") if "=" in f)
+                  if "D" in x.get("flags", ""):
+                      continue
+                  n = [int(v) if (v := x.get(k, "")).lstrip("-").isdigit() else None for k in ("pts", "dts", "pos", "duration")]
+                  out.append((n[0], n[1], "K" in x.get("flags", ""), n[2], n[3]))
+              return out
+
+          def report(**line):
+              if path := os.environ.get("CLUSTER_PROGRESS"):
+                  with open(path, "a", encoding="utf-8") as f:
+                      f.write(json.dumps(line, ensure_ascii=False) + "\n")
+          import concurrent.futures, csv, math, shutil
+
+          P = {k[6:].lower(): v for k, v in os.environ.items() if k.startswith("PARAM_")}
+          OUT = os.environ["CLUSTER_OUTPUT"]
+          NAME = next(iter(json.loads(os.environ["CLUSTER_STREAMS"])))
+          SOURCE = next(k for k, v in located().items() if v == json.loads(os.environ["CLUSTER_STREAMS"])[NAME])
+          SRC = source(SOURCE)
+          notes = []
+
+          def number(name, low, high):
+              v = float(P.get(name) or 0)
+              if not low <= v <= high:
+                  raise SystemExit(f"Параметр {name}: от {low} до {high}")
+              return v
+
+          codec, container, accel = P["codec"], P["container"], P["device"]
+          quality, bitrate, height = int(number("quality", 0, 63)), int(number("bitrate", 0, 1_000_000)), int(number("height", 0, 8640))
+          target, cpu = number("segment", 2, 3600), int(number("cpu", 1, 256))
+          labels = [x.strip() for x in re.split(r"[,;]", P.get("labels") or "") if x.strip()]
+          rate = None
+          if text := (P.get("fps") or "").strip().replace(",", "."):
+              if not re.fullmatch(r"\d{1,3}(\.\d{1,4})?|\d{1,6}/\d{1,5}", text):
+                  raise SystemExit("Частота кадров: число, например 25 или 23.976, либо дробь 30000/1001")
+              rate = {"23.976": Fraction(24000, 1001), "23.98": Fraction(24000, 1001), "29.97": Fraction(30000, 1001), "47.952": Fraction(48000, 1001), "59.94": Fraction(60000, 1001), "119.88": Fraction(120000, 1001)}.get(text) or Fraction(text)
+              if not 1 <= rate <= 480:
+                  raise SystemExit("Частота кадров: от 1 до 480")
+
+          report(progress=0.02, step="чтение свойств видео")
+          try:
+              info = json.loads(probe("-show_format", "-show_streams", "-show_chapters", "-of", "json", *SRC))
+          except RuntimeError as e:
+              raise SystemExit(f"Файл не удалось прочитать как видео: {e}")
+          video = next((s for s in info["streams"] if s["codec_type"] == "video" and not s.get("disposition", {}).get("attached_pic")), None)
+          if not video:
+              raise SystemExit("В файле нет видеодорожки")
+          INDEX, tb = video["index"], Fraction(video["time_base"])
+          file_start = Fraction(info["format"].get("start_time") or 0)
+          head = [p for p in packets(SRC, INDEX, "-read_intervals", "%+#60") if p[0] is not None]
+          duration = Fraction(video.get("duration") or info["format"].get("duration") or 0)
+          S = min([p[0] for p in head] + ([video["start_pts"]] if "start_pts" in video else [])) if head else None
+          # When the last frame ends: the index of MP4 and the statistics of MKV say
+          # it apart from the frames, so a file that breaks off shows.
+          said_end, END, LAST = None, None, None
+          if S is not None:
+              if "mp4" in info["format"]["format_name"] and video.get("duration_ts"):
+                  said_end = video.get("start_pts", S) + int(video["duration_ts"])
+              elif tag := next((v for k, v in video.get("tags", {}).items() if k.upper().startswith("DURATION")), None):
+                  if t := re.fullmatch(r"(\d+):(\d+):(\d+(?:\.\d+)?)", tag.strip()):
+                      said_end = round((int(t[1]) * 3600 + int(t[2]) * 60 + Fraction(t[3][:12])) / tb)
+              about = said_end if said_end is not None else S + int(duration / tb) if duration > 0 else None
+              def tail_of(at, index=INDEX):
+                  return [p for p in packets(SRC, index, "-read_intervals", f"{max(float(S * tb), float(at * tb) - 10):.6f}%") if p[0] is not None]
+              if about is not None:
+                  for again in range(3):  # a broken connection looks like a short file
+                      tail = tail_of(about)
+                      LAST = max((p[0] for p in tail), default=None)
+                      real = max((p[0] + (p[4] or 0) for p in tail), default=None)
+                      slack = max(Fraction(1, 10), 2 / (Fraction(video.get("avg_frame_rate", "25/1").replace("/0", "/1")) or 25))
+                      short = real is None or said_end is not None and (said_end - real) * tb > slack
+                      if not short:
+                          break
+                  trouble = probe.said
+                  if short:
+                      # Perhaps an odd index of a whole file: count every frame.
+                      have = len(packets(SRC, INDEX))
+                      if real is None or int(video.get("nb_frames") or 0) != have:
+                          raise SystemExit("Исходный файл неполный: видео обрывается" + (f" на {float((real - S) * tb):.3f} с из {float((said_end - S) * tb):.3f} с" if real is not None and said_end is not None else "") + (f", кадров {have} из {video['nb_frames']}" if video.get("nb_frames") else ""))
+                  elif said_end is None and trouble and (about - real) * tb > slack:
+                      raise SystemExit(f"Исходный файл неполный: видео обрывается на {float((real - S) * tb):.3f} с из {float(duration):.3f} с ({trouble})")
+                  END = said_end if said_end is not None and said_end > LAST else real if real > LAST else LAST + 1
+                  duration = (END - S) * tb
+
+          pix = video.get("pix_fmt", "")
+          m = re.search(r"p0?(9|10|12|14|16)(le|be)?$", pix)
+          depth = int(m[1]) if m else 8
+          transfer = video.get("color_transfer", "")
+          hdr = transfer in ("smpte2084", "arib-std-b67")
+          def ratio(key):
+              n, _, d = video.get(key, "0/0").partition("/")
+              return Fraction(int(n), int(d)) if int(d or 0) else Fraction(0)
+          average, nominal = ratio("avg_frame_rate"), ratio("r_frame_rate")
+          vfr = bool(average and nominal and abs(average / nominal - 1) > Fraction(1, 500))
+          side = {x.get("side_data_type"): x for x in video.get("side_data_list", [])}
+          try:
+              first = json.loads(probe("-select_streams", str(INDEX), "-read_intervals", "%+#1", "-show_frames", "-of", "json", *SRC))["frames"]
+              side = {x.get("side_data_type"): x for f in first for x in f.get("side_data_list", [])} | side
+          except (RuntimeError, ValueError, KeyError):
+              pass
+          turned = abs(int(float(side.get("Display Matrix", {}).get("rotation", 0)))) % 180 == 90
+          width, tall = (video["height"], video["width"]) if turned else (video["width"], video["height"])
+          size = None
+          if height and height < tall:
+              size = [max(2, round(width * height / tall / 2) * 2), height // 2 * 2]
+          elif width % 2 or tall % 2:
+              size = [width // 2 * 2, tall // 2 * 2]
+          w, h = size or (width, tall)
+          if video.get("field_order", "progressive") not in ("progressive", "unknown"):
+              notes.append("Исходное видео чересстрочное: поля не разделяются.")
+          if any("2094" in k for k in side if k):
+              notes.append("Динамические метаданные HDR10+ не переносятся, статические сохраняются.")
+
+          # The encoder: one for all parts, and seen to work on the devices.
+          bits = {"8": 8, "10": 10}.get(P.get("depth"), min(depth, 10) if codec != "h264" else 8)
+          if hdr and bits < 10:
+              raise SystemExit("Видео HDR требует глубины 10 бит: выберите H.265 или AV1 и глубину auto или 10")
+          # Dolby Vision: FFmpeg writes the metadata anew, frame by frame, but only its
+          # software encoders do. Compatibility 0 (profile 5) means the picture itself
+          # is in colours of its own: without the metadata it would come out wrong.
+          layer = side.get("DOVI configuration record")
+          said = side.get("Dolby Vision Metadata")
+          if not layer and said:  # the record of the file is lost, the frames still tell
+              same = {"smpte2084": 1, "arib-std-b67": 4}.get(transfer, 2) if int(said.get("vdr_rpu_profile", 1)) else 0
+              layer = {"dv_profile": 8 if same else 5, "dv_bl_signal_compatibility_id": same, "el_present_flag": 0 if int(said.get("disable_residual_flag", 1)) else 1}
+          alone = bool(layer) and int(layer.get("dv_bl_signal_compatibility_id", 0)) == 0 and int(layer.get("dv_profile", 0)) in (5, 10)
+          dovi = bool(layer) and bits == 10 and accel != "gpu" and not int(layer.get("el_present_flag", 0)) and (codec == "h265" and alone or codec in ("h265", "av1") and int(layer.get("dv_bl_signal_compatibility_id", 0)) in (1, 4))
+          if alone and not dovi:
+              raise SystemExit("Видео Dolby Vision профиля 5 не содержит совместимого изображения, без метаданных цвета будут неверными. Выберите кодек H.265, кодирование процессором и глубину auto или 10")
+          if not dovi and (layer or any("Dolby Vision" in k for k in side if k)):
+              notes.append("Метаданные Dolby Vision не переносятся" + (": их записывают только программные кодировщики H.265 и AV1" if layer and not int(layer.get("el_present_flag", 0)) else " для этого профиля") + ". Сохраняется совместимое изображение.")
+          devices = json.loads(os.environ.get("DEVICE_TOOLS") or "{}")
+          stem = {"h264": "h264", "h265": "hevc", "av1": "av1"}[codec]
+          software = {"h264": ["libx264"], "h265": ["libx265"], "av1": ["libsvtav1", "libaom-av1"]}[codec]
+          VENDORS = {"nvenc": ["nvidia"], "videotoolbox": ["apple"], "qsv": ["intel"], "amf": ["amd"], "vaapi": ["intel", "amd"]}
+          def needs(encoder):
+              """The one tool that was tried with this very size and depth."""
+              large = "" if encoder in software else ".8k" if max(w, h) > 4096 else ".4k" if w * h > 1920 * 1200 else ""
+              return "ffmpeg." + encoder + large + (".10bit" if bits == 10 else "")
+          def works(encoder):
+              return devices.get(needs(encoder), 0)
+          hardware = sorted((f"{stem}_{x}" for x in VENDORS if works(f"{stem}_{x}")), key=lambda e: -works(e))
+          mixed = P.get("mix") == "true"
+          if devices.get("ffmpeg.checking"):  # some have not said yet: the cluster waits for them
+              hardware += [e for e in (f"{stem}_{x}" for x in VENDORS) if e not in hardware]
+          if accel == "gpu" and not hardware:
+              raise SystemExit(f"Нет устройства с видеокартой, которая кодирует {codec} {bits} бит {w}×{h}; для процессора выберите устройство cpu")
+          # Ways to encode, the best first. The cluster takes the first one that a
+          # device permitted to these parts can run, by its rules of placement:
+          # counting tools here would miss labels, cards and memory.
+          video_memory = 1200 if w * h <= 1920 * 1200 else 2500 if w * h <= 4096 * 2304 else 6000
+          def on_cards(encoders):
+              return {"name": " + ".join(encoders), "tools": ["|".join(needs(e) for e in encoders)], "input": {"encoders": encoders, "mixed": len(encoders) > 1},
+                      "resources": {"cpu": min(cpu, 2), "gpu": {"memory_mib": video_memory, "vendors": sorted({v for e in encoders for v in VENDORS[e.split("_")[1]]})}}}
+          variants = [{"name": e + " Dolby Vision", "tools": [needs(e) + ">=7.1"], "input": {"encoders": [e], "mixed": False, "dovi": True}, "resources": {"cpu": cpu}} for e in software if e != "libaom-av1"] if dovi else []
+          if accel != "cpu" and not alone:
+              if mixed and len(hardware) > 1:
+                  variants.append(on_cards(hardware))
+              variants += [on_cards([e]) for e in hardware]
+          if accel != "gpu" and not alone:
+              variants += [{"name": e, "tools": [needs(e)], "input": {"encoders": [e], "mixed": False}, "resources": {"cpu": cpu}} for e in software]
+
+          master, light = side.get("Mastering display metadata"), side.get("Content light level metadata")
+          def ticks(v, unit):
+              return round(Fraction(v) * unit)
+          static = {}
+          if hdr and master and "red_x" in master:
+              x = {k: ticks(master[k], 50000) for k in ("green_x", "green_y", "blue_x", "blue_y", "red_x", "red_y", "white_point_x", "white_point_y")}
+              static["master"] = [x[k] for k in ("green_x", "green_y", "blue_x", "blue_y", "red_x", "red_y", "white_point_x", "white_point_y")] + [ticks(master["max_luminance"], 10000), ticks(master["min_luminance"], 10000)]
+          if hdr and light:
+              static["light"] = [int(light.get("max_content", 0)), int(light.get("max_average", 0))]
+          color = {k: video[k] for k in ("color_range", "color_primaries", "color_transfer", "color_space") if video.get(k) not in (None, "unknown", "reserved")}
+
+          # Boundaries: a frame that starts a part. A key frame near the wanted time is
+          # best; without one any frame serves, only its part decodes more.
+          matroska = "matroska" in info["format"]["format_name"]
+          exact = matroska or "mp4" in info["format"]["format_name"]
+          INTRA = bool(head) and len(head) > 20 and all(p[2] for p in head)
+          if END is not None and duration / Fraction(target) > 1000:
+              target = float(duration / 1000)
+          step = int(Fraction(target) / tb)
+          def sec(pts):
+              return f"{float(pts * tb):.6f}"
+          def look(at):
+              try:
+                  got = [p for p in packets(SRC, INDEX, "-read_intervals", f"{sec(at)}%+#48") if p[0] is not None]
+              except RuntimeError:
+                  return at, None, False, None
+              i = next((i for i, p in enumerate(got) if p[2]), None)
+              if i is None:
+                  return at, None, False, None
+              key = got[i]
+              tail = got[i + 1:]
+              tail = tail[:next((k for k, p in enumerate(tail) if p[2]), len(tail))]
+              # Frames shown before the key frame but stored after it need the group
+              # before: an open GOP.
+              return at, key[0], any(p[0] < key[0] for p in tail), key[3]
+          def frame_near(at):
+              span = float(at * tb)
+              got = [p for p in packets(SRC, INDEX, "-read_intervals", f"{span:.6f}%{span + 3:.6f}") if p[0] is not None and p[0] >= at]
+              return min(got)[0] if got else None
+
+          cuts, opened = [], 0
+          if END is None:
+              notes.append("Длительность или метки времени неизвестны: видео обработает одно устройство.")
+          else:
+              wanted = list(range(S + step, END - step // 3, max(1, step)))
+              last = S
+              with concurrent.futures.ThreadPoolExecutor(8) as pool:
+                  for i, (at, key, leading, pos) in enumerate(pool.map(look, wanted)):
+                      report(progress=0.05 + 0.4 * (i + 1) / len(wanted), step="поиск границ частей")
+                      if key is None or key <= last + step * 2 // 5:
+                          if at <= last + step * 2 // 5:
+                              continue
+                          if (key := frame_near(at)) is None or key <= last:
+                              continue
+                          pos, leading = None, True
+                      opened += leading
+                      cuts.append((key, leading, pos))
+                      last = key
+
+          def physical():
+              """Cut the stream into files of its own that need nothing of each other;
+              None when the stream cannot be cut like that."""
+              if video["codec_name"] not in ("h264", "hevc", "av1", "vp9", "mpeg4", "mjpeg"):
+                  return None, "для кодека " + video["codec_name"] + " она не проверяется"
+              if rate:
+                  return None, "при смене частоты кадров граница сегмента не совпадает с сеткой выходных кадров"
+              closed = [c for c in cuts if not c[1]]
+              if 2 * len(closed) < len(cuts):
+                  return None, f"независимых точек {len(closed)}, а частей нужно {len(cuts) + 1}"
+              folder = os.path.join(OUT, "segments")
+              os.makedirs(folder, exist_ok=True)
+              half = float(1 / (2 * (average or 25)))
+              run = subprocess.run(["ffmpeg", "-hide_banner", "-nostdin", "-y", "-v", "error", "-copyts", *SRC, "-map", f"0:{INDEX}", "-c", "copy", "-f", "segment",
+                  *(["-segment_times", ",".join(sec(c[0]) for c in closed)] if closed else ["-segment_time", "1000000000"]), "-segment_time_delta", f"{min(half, 0.02):.4f}", "-reset_timestamps", "1", "-segment_start_number", "1",
+                  "-segment_format", "mp4", "-segment_format_options", f"video_track_timescale={tb.denominator}", "-segment_list", os.path.join(folder, "list.csv"), os.path.join(folder, "s%06d.mp4")],
+                  capture_output=True, text=True, encoding="utf-8", errors="replace")
+              if run.returncode or run.stderr.strip() or tb.numerator != 1:
+                  return None, "FFmpeg не разделил поток"
+              with open(os.path.join(folder, "list.csv"), encoding="utf-8") as f:
+                  rows = list(csv.reader(f))
+              os.remove(os.path.join(folder, "list.csv"))
+              if len(rows) != len(closed) + 1:
+                  return None, "ключевые кадры не совпали с границами"
+              starts = [S] + [c[0] for c in closed]
+              kinds = {"h264": r"nal_unit_type\s+\d+ = 5\b", "hevc": r"nal_unit_type\s+\d+ = (16|17|18|19|20|21)\b", "av1": r"frame_type\s+\d+ = 0\b"}
+              out = []
+              for i, row in enumerate(rows):
+                  file = os.path.join(folder, row[0])
+                  got = packets(["-i", file], 0)
+                  if not got or not got[0][2] or min(p[0] for p in got) != got[0][0]:
+                      return None, f"сегмент {i + 1} зависит от предыдущего"
+                  if pattern := kinds.get(video["codec_name"]):
+                      log = subprocess.run(["ffmpeg", "-hide_banner", "-nostdin", "-v", "info", "-i", file, "-map", "0:v", "-c", "copy", "-frames:v", "1", "-bsf:v", "trace_headers", "-f", "null", "-"], capture_output=True, text=True, encoding="utf-8", errors="replace").stderr
+                      if not re.search(pattern, log):
+                          return None, f"сегмент {i + 1} начинается не с кадра полного обновления"
+                  name = f"source-{i + 1:06d}.mp4"
+                  os.replace(file, os.path.join(folder, name))
+                  out.append((starts[i], len(got), name, os.path.getsize(os.path.join(folder, name))))
+              return out, ""
+
+          mode, cut = P.get("split", "virtual"), None
+          if mode == "physical" and S is not None:
+              report(progress=0.5, step="разделение без перекодирования")
+              cut, why = physical()
+              if cut is None:
+                  shutil.rmtree(os.path.join(OUT, "segments"), ignore_errors=True)
+                  notes.append("Физическое разделение неприменимо или небезопасно (" + why + "): части читают исходный файл по диапазонам.")
+                  mode = "virtual"
+          if cut:
+              marks = [c[0] for c in cut]
+          else:
+              marks = [S if S is not None else 0] + [c[0] for c in cuts]
+
+          out_tb = 1 / rate if rate else tb
+          def grid(pts, first=False):
+              """The place of a boundary among the frames written."""
+              if not rate:
+                  return pts
+              x = pts * tb * rate
+              return math.floor(x + Fraction(1, 2)) if first else math.ceil(x)
+          scale = out_tb.denominator
+          while scale < 10000:
+              scale *= 2
+          total = float(duration) or 1.0
+          bytes_all = int(info["format"].get("size") or 0)
+          pixels = w * h
+          memory = 2048 if max(pixels, width * tall) <= 1920 * 1200 else 6144 if max(pixels, width * tall) <= 4096 * 2304 else 14336
+          parts = []
+          for i, a in enumerate(marks):
+              b = marks[i + 1] if i + 1 < len(marks) else None
+              span = float((b - a) * tb) if b is not None else max(0.1, float((END - a) * tb) if END is not None else total)
+              part = {
+                  "source": cut[i][2] if cut else SOURCE, "stream": 0 if cut else INDEX, "whole": bool(cut) or S is None,
+                  "a": a, "b": b, "first": i == 0, "tb": str(tb), "seconds": round(span, 3),
+                  "start": grid(a, i == 0), "end": grid(b) if b is not None else None, "out_tb": str(out_tb), "timescale": scale,
+                  # How long a frame lasts: MP4 leaves the last one out without it.
+                  "tick": 1 if rate else max(1, round(1 / (average or 25) / tb)),
+                  "fps": str(rate) if rate else None, "size": size, "bits": bits,
+                  "last": LAST if b is None else None, "finish": END if b is None else None,
+                  "quality": quality, "bitrate": bitrate, "preset": P.get("preset", "medium"), "color": color, "wide": w * h > 1920 * 1200, "hdr": static, "transfer": transfer,
+                  "count": (cut[i][1] if cut else None), "check": video.get("field_order", "progressive") in ("progressive", "unknown") and video["codec_name"] in ("h264", "hevc", "av1", "vp9", "mpeg4", "mjpeg", "prores", "ffv1", "mpeg2video"),
+                  "verify": P.get("verify") != "false",
+              }
+              if not cut and i > 0:
+                  # Decoding starts a group earlier: what is called a key frame may still
+                  # lean on frames before it. Files without an index need more room.
+                  back = 0 if INTRA else (Fraction(1, 100) if exact else 10)
+                  part["seek"] = f"{max(float(S * tb), float(a * tb - back)):.6f}"
+                  part["decode_start"] = float(part["seek"])
+              part["output_start"], part["output_end"] = float(a * tb), float(b * tb) if b is not None else None
+              share = span / total
+              resources = {"memory_mib": memory, "disk_mib": 512 + int(3 * bytes_all * share) // (1 << 20) + int(bitrate * span / 8 / 1024)}
+              if labels:
+                  resources["labels"] = labels
+              x = {"id": f"{i + 1:06d}", "input": part, "weight": round(span, 3), "resources": resources}
+              if cut:
+                  x["files"] = ["segments/" + part["source"]]
+              elif P.get("split") == "copy":
+                  x["files"] = [NAME]
+                  resources["disk_mib"] += bytes_all // (1 << 20)
+              else:
+                  x["streams"] = [NAME]
+                  if bytes_all:
+                      x["bytes"] = [int(bytes_all * float((a - marks[0]) * tb) / total), min(bytes_all, int(bytes_all * (float((a - marks[0]) * tb) + span) / total) + 1)]
+              parts.append(x)
+          with open(os.path.join(OUT, "manifest.json"), "w", encoding="utf-8") as f:
+              json.dump({"version": 1, "parts": parts, "variants": variants}, f, ensure_ascii=False)
+
+          # What the assembly needs besides the parts.
+          audio, titles = [], []
+          copyable = {"aac", "mp3", "ac3", "eac3", "opus", "flac", "alac"}
+          for s in info["streams"]:
+              name, n = s.get("codec_name", ""), s["index"]
+              if s["codec_type"] == "audio" and P["audio"] != "none":
+                  as_is = P["audio"] == "auto" and (container == "mkv" or name in copyable)
+                  audio.append([n, "copy" if as_is else "libopus" if P["audio"] == "opus" else "aac", int(s.get("channels") or 2)])
+              elif s["codec_type"] == "subtitle" and P.get("subtitles") != "false":
+                  text = name in ("subrip", "ass", "ssa", "webvtt", "mov_text", "text")
+                  if container == "mkv":
+                      titles.append([n, "srt" if name == "mov_text" else "copy"])
+                  elif text:
+                      titles.append([n, "mov_text"])
+                  else:
+                      notes.append(f"Субтитры {name} (дорожка {n}) не поддерживаются в MP4 и пропущены.")
+          origin = grid(marks[0], True) * out_tb
+          plan = {
+              "name": os.path.splitext(NAME)[0] + "." + container, "source": SOURCE, "container": container, "parts": len(parts), "codec": stem, "mode": mode,
+              "bits": bits, "width": w, "height": h, "fps": str(rate) if rate else None, "vfr": vfr, "hdr": hdr, "dovi": 2 if alone else 1 if dovi else 0, "static": static, "color": color,
+              "start": parts[0]["input"]["start"], "out_tb": str(out_tb), "timescale": scale, "offset": f"{float(origin - file_start):.6f}", "seconds": float(duration), "finish": END if END is not None and not rate else None, "origin": float(file_start), "video_start": float((S or 0) * tb),
+              "video": INDEX, "audio": audio, "subtitles": titles, "fonts": container == "mkv", "chapters": len(info.get("chapters", [])),
+              "disk_mib": 2048 + int(2.5 * bytes_all) // (1 << 20) + int(2 * bitrate * float(duration) / 8 / 1024),
+              "from": {"codec": video["codec_name"], "profile": video.get("profile"), "pix_fmt": pix, "width": video["width"], "height": video["height"], "time_base": str(tb), "average_fps": float(average), "open_gop": opened > 0},
+              "notes": notes,
+          }
+          report(progress=1, step=f"частей: {len(parts)}", message=" ".join(notes))
+          print(json.dumps(plan, ensure_ascii=False))
+      environment:
+        tools: ["python>=3.9", "ffmpeg>=5.0", ffprobe]
+        streams: ["${{ source }}"]
+        env: {DEVICE_TOOLS: "${{ cluster.tools }}"}
+      resources: {cpu: 2, memory_mib: 1024, timeout: 21600}
+      result: {stdout: data}
+      control: {retries: 2}
+  - id: encode
+    type: parts
+    name: Кодирование частей
+    after: [analyze]
+    task:
+      program:
+        language: py
+        code: |
+          import json, os, re, subprocess, sys
+          from fractions import Fraction
+
+          NET = ["-reconnect", "1", "-reconnect_delay_max", "10"]
+
+          def located():
+              """Files of the run by their IDs: names may repeat or change."""
+              path = os.environ.get("CLUSTER_FILES_MAP")
+              return json.load(open(path, encoding="utf-8")) if path else {}
+
+          def source(ref):
+              """How FFmpeg opens a file of the run: its address, or the file itself."""
+              at = located().get(ref) or json.loads(os.environ.get("CLUSTER_STREAMS") or "{}").get(ref) or ref
+              return NET + ["-i", at] if at.startswith("http://") else ["-i", os.path.join(os.environ.get("CLUSTER_FILES", "."), at)]
+
+          def probe(*args):
+              run = subprocess.run(["ffprobe", "-v", "error", *args], capture_output=True, text=True, encoding="utf-8", errors="replace")
+              probe.said = (run.stderr.strip().splitlines() or [""])[-1]
+              if run.returncode:
+                  raise RuntimeError(probe.said or "ffprobe завершился с ошибкой")
+              return run.stdout
+
+          def packets(src, index, *args):
+              """(pts, dts, key, pos, duration) of the packets of a stream; None where there is none."""
+              out = []
+              for line in probe(*args, "-select_streams", str(index), "-show_entries", "packet=pts,dts,pos,duration,flags", "-of", "compact=p=0", *src).splitlines():
+                  x = dict(f.split("=", 1) for f in line.split("|") if "=" in f)
+                  if "D" in x.get("flags", ""):
+                      continue
+                  n = [int(v) if (v := x.get(k, "")).lstrip("-").isdigit() else None for k in ("pts", "dts", "pos", "duration")]
+                  out.append((n[0], n[1], "K" in x.get("flags", ""), n[2], n[3]))
+              return out
+
+          def report(**line):
+              if path := os.environ.get("CLUSTER_PROGRESS"):
+                  with open(path, "a", encoding="utf-8") as f:
+                      f.write(json.dumps(line, ensure_ascii=False) + "\n")
+          import glob, hashlib, threading, time
+
+          part = json.loads(sys.stdin.read())
+          ID, OUT = os.environ["CLUSTER_PART_ID"], os.environ["CLUSTER_OUTPUT"]
+          SRC, tb, out_tb = source(part["source"]), Fraction(part["tb"]), Fraction(part["out_tb"])
+          threads = os.environ.get("CLUSTER_CPU", "0")
+          path = os.path.join(OUT, ID + ".mp4")
+          rate = Fraction(part["fps"]) if part["fps"] else None
+          found = re.search(r"version n?(\d+)\.(\d+)", subprocess.run(["ffmpeg", "-version"], capture_output=True, text=True).stdout)
+          modern = not found or (int(found[1]), int(found[2])) >= (5, 1)
+
+          def filters(encoder):
+              """Frames of [a, b) by their own time stamps, so that neighbours neither
+              overlap nor leave a gap whatever the frame rate does."""
+              f = []
+              if part["whole"] and rate:
+                  f.append(f"setpts=PTS-STARTPTS+{part['a']}")
+              if rate:
+                  # The grid is that of the whole video, not of the part.
+                  f.append(f"fps=fps={rate}:round=near" + ("" if part["first"] else f":start_time={float((part['start'] - 1) / rate):.9f}"))
+              if not (part["whole"] and not rate):
+                  limits = [f"start_pts={part['start']}"] if not part["first"] else []
+                  limits += [f"end_pts={part['end']}"] if part["end"] is not None else []
+                  if limits:
+                      f.append("trim=" + ":".join(limits))
+              if part["size"]:
+                  f.append(f"scale={part['size'][0]}:{part['size'][1]}:flags=lanczos")
+              api = encoder.partition("_")[2]
+              deep = part["bits"] == 10
+              if api == "vaapi":
+                  f.append(f"format={'p010' if deep else 'nv12'},hwupload")
+              elif api in ("nvenc", "qsv", "amf", "videotoolbox"):
+                  f.append(f"format={'p010le' if deep else 'nv12' if api != 'nvenc' else 'yuv420p'}")
+              else:
+                  f.append(f"format={'yuv420p10le' if deep else 'yuv420p'}")
+              # FFmpeg believes the frames, not the options of the encoder.
+              if named := [f"{k}={part['color'][v]}" for k, v in (("range", "color_range"), ("color_primaries", "color_primaries"), ("color_trc", "color_transfer"), ("colorspace", "color_space")) if v in part["color"]]:
+                  f.insert(-1, "setparams=" + ":".join(named))
+              return ",".join(f)
+
+          LEVELS = ["veryfast", "faster", "fast", "medium", "slow", "slower"]
+          def options(encoder):
+              q, kbit, preset = part["quality"], part["bitrate"], part["preset"] if part["preset"] in LEVELS else "medium"
+              at = LEVELS.index(preset)
+              if not encoder.startswith("av1") and "av1" not in encoder:
+                  q = min(q, 51)
+              rated = ["-b:v", f"{kbit}k"]
+              a = {
+                  "libx264": ["-preset", preset] + (rated if kbit else ["-crf", str(q)]),
+                  "libx265": ["-preset", preset] + (rated if kbit else ["-crf", str(q)]),
+                  "libsvtav1": ["-preset", str([10, 9, 8, 6, 5, 4][at])] + (rated if kbit else ["-crf", str(q)]),
+                  "libaom-av1": ["-cpu-used", str([8, 7, 6, 5, 4, 3][at]), "-row-mt", "1"] + (rated if kbit else ["-crf", str(q), "-b:v", "0"]),
+                  "nvenc": ["-preset", f"p{at + 1}", "-tune", "hq"] + (rated if kbit else ["-rc", "vbr", "-cq", str(q), "-b:v", "0"]),
+                  "qsv": ["-preset", preset] + (rated if kbit else ["-global_quality", str(q)]),
+                  "amf": ["-quality", ["speed", "speed", "speed", "balanced", "quality", "quality"][at]] + (rated if kbit else ["-rc", "cqp", "-qp_i", str(q), "-qp_p", str(q)]),
+                  "vaapi": rated if kbit else ["-rc_mode", "CQP", "-qp", str(q)],
+                  "videotoolbox": rated if kbit else ["-q:v", str(max(1, 100 - 2 * q))],
+              }[encoder if encoder.startswith("lib") else encoder.partition("_")[2]]
+              if encoder == "libx265":
+                  x = ["log-level=error", "open-gop=0", "repeat-headers=1", f"pools={threads}"]
+                  if m := part["hdr"].get("master"):
+                      x.append(f"master-display=G({m[0]},{m[1]})B({m[2]},{m[3]})R({m[4]},{m[5]})WP({m[6]},{m[7]})L({m[8]},{m[9]})")
+                  if l := part["hdr"].get("light"):
+                      x.append(f"max-cll={l[0]},{l[1]}")
+                  if part["transfer"] == "smpte2084":
+                      x.append("hdr10=1")
+                  a += ["-x265-params", ":".join(x)]
+              if encoder == "libsvtav1":
+                  if m := part["hdr"].get("master"):
+                      p = [v / 50000 for v in m[:8]]
+                      a += ["-svtav1-params", f"mastering-display=G({p[0]:.4f},{p[1]:.4f})B({p[2]:.4f},{p[3]:.4f})R({p[4]:.4f},{p[5]:.4f})WP({p[6]:.4f},{p[7]:.4f})L({m[8] / 10000:.4f},{m[9] / 10000:.4f})"
+                            + (f":content-light={part['hdr']['light'][0]},{part['hdr']['light'][1]}" if part["hdr"].get("light") else "")]
+              if "265" in encoder or "hevc" in encoder:
+                  a += ["-tag:v", "hvc1"]
+              if part.get("dovi"):
+                  a += ["-dolbyvision", "1", "-strict", "unofficial"]
+                  if encoder == "libx265":  # Dolby Vision needs a bound of the bit rate
+                      most = max(120_000 if part["wide"] else 40_000, 2 * kbit)
+                      a += ["-maxrate", f"{most}k", "-bufsize", f"{most}k"]
+              if part["mixed"]:
+                  a += ["-bf", "0"]  # streams of different encoders join only without reordering
+              for flag, key in (("-color_range", "color_range"), ("-color_primaries", "color_primaries"), ("-color_trc", "color_transfer"), ("-colorspace", "color_space")):
+                  if key in part["color"]:
+                      a += [flag, part["color"][key]]
+              return a
+
+          def render_node():
+              """The device file of the card given to this run, by its PCI address."""
+              nodes, buses = sorted(glob.glob("/dev/dri/renderD*")), os.environ.get("CLUSTER_GPU_BUS", "").split(",")
+              at = {os.path.basename(os.path.realpath(f"/sys/class/drm/{os.path.basename(n)}/device")): n for n in nodes}
+              return next((at[b] for b in buses if b in at), nodes[0] if nodes else "/dev/dri/renderD128")
+
+          def encode(encoder):
+              # Parts start from zero. The packets are moved, not the frames: after
+              # setpts FFmpeg 7 knows neither the frame rate, which the control of
+              # the bit rate needs, nor how long the last frame lasts.
+              shift = part["start"]
+              if part["whole"] and not rate:  # a file of its own begins anywhere
+                  shift = min((p[0] for p in packets(SRC, part["stream"], "-read_intervals", "%+#100") if p[0] is not None), default=0)
+              decode = {"nvenc": ["-hwaccel", "cuda"], "videotoolbox": ["-hwaccel", "videotoolbox"], "vaapi": ["-vaapi_device", render_node()]}.get(encoder.partition("_")[2], [])
+              seek = ["-seek_timestamp", "1", "-noaccurate_seek", "-ss", part["seek"]] if part.get("seek") else []
+              cmd = ["ffmpeg", "-hide_banner", "-nostdin", "-y", "-v", "warning", "-nostats", "-progress", "pipe:1", "-copyts", *decode, *seek, *SRC,
+                     "-map", f"0:{part['stream']}", "-an", "-sn", "-dn", "-map_metadata", "-1", "-map_chapters", "-1", "-vf", filters(encoder),
+                     *(["-fps_mode", "passthrough"] if modern else ["-vsync", "0"]), "-enc_time_base", f"{out_tb.numerator}:{out_tb.denominator}",
+                     "-c:v", encoder, *options(encoder), "-bsf:v", f"setts=pts=PTS-({shift}):dts=DTS-({shift}):duration={part['tick']}", "-threads", threads, "-video_track_timescale", str(part["timescale"]), "-f", "mp4", path]
+              log = []
+              run = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace")
+              reader = threading.Thread(target=lambda: log.extend(run.stderr))
+              reader.start()
+              state = {}
+              for line in run.stdout:
+                  k, _, v = line.strip().partition("=")
+                  state[k] = v
+                  if k == "progress":
+                      number = lambda key, end="": float(state[key].strip().rstrip(end)) if re.fullmatch(r"\s*[\d.]+x?\s*", state.get(key, "")) else 0.0
+                      done = number("frame") * float(part["tick"] * out_tb) / part["seconds"]
+                      report(progress=max(0, min(0.9, 0.9 * done)), step=encoder, metrics={"fps": number("fps"), "frames": number("frame"), "speed": number("speed", "x")})
+              run.wait()
+              reader.join()
+              return run.returncode, "".join(log[-12:]).strip(), broken(log)
+
+          def broken(log):
+              """What a decoder says of a damaged source. It hides the damage and goes
+              on, so neither the exit code nor the finished part shows it. Frames
+              missing before a part begun in the middle are not damage."""
+              return next((re.sub(r"^(\[[^\]]*\] ?)+", "", l.strip())[:200] for l in log if re.search(
+                  r"corrupt decoded frame|corrupt input packet|error while decoding|decoding error|error submitting (a )?packet|error (parsing|splitting) .*nal|invalid data found|concealing \d+", l, re.I)), None)
+
+          began, tail, damaged = time.time(), "", None
+          for encoder in part["encoders"]:
+              code, tail, damaged = encode(encoder)
+              if code == 0:
+                  break
+              print(tail, file=sys.stderr)
+          else:
+              raise SystemExit(f"FFmpeg не закодировал часть {ID}: {(tail.splitlines() or ['без сообщения'])[-1]}")
+          spent = max(0.001, time.time() - began)
+          if part["verify"] and not damaged and part["b"] is None and encoder.partition("_")[2] in ("nvenc", "videotoolbox"):
+              # A video card may decode a file cut short without a word.
+              seek = ["-seek_timestamp", "1", "-noaccurate_seek", "-ss", part["seek"]] if part.get("seek") else []
+              damaged = broken(subprocess.run(["ffmpeg", "-hide_banner", "-nostdin", "-v", "warning", "-threads", threads, "-copyts", *seek, *SRC, "-map", f"0:{part['stream']}", "-an", "-sn", "-dn", "-f", "null", "-"],
+                                              capture_output=True, text=True, encoding="utf-8", errors="replace").stderr.splitlines())
+          if damaged:
+              print(f"Часть {ID}: исходное видео повреждено: {damaged}", file=sys.stderr)
+
+          # The part is checked where it was made: a wrong one is worth another try at
+          # once, not after all the others.
+          report(progress=0.92, step="проверка")
+          info = json.loads(probe("-select_streams", "v:0", "-show_streams", "-show_data_hash", "sha256", "-of", "json", path))["streams"][0]
+          unit = Fraction(info["time_base"])
+          if part.get("dovi") and not any("DOVI" in x.get("side_data_type", "") for x in info.get("side_data_list", [])):
+              raise SystemExit(f"Часть {ID}: кодировщик не записал метаданные Dolby Vision")
+          got = packets(["-i", path], "v:0")
+          if not got:
+              raise SystemExit(f"Часть {ID}: не получено ни одного кадра. Проверьте, читается ли исходный файл")
+          shown = sorted(p[0] for p in got)
+          order = [p[1] for p in got if p[1] is not None]
+          if shown[0] != 0 or len(set(shown)) != len(shown) or any(x >= y for x, y in zip(order, order[1:])):
+              raise SystemExit(f"Часть {ID}: нарушены метки времени кадров")
+          if part["end"] is not None and shown[-1] * unit >= (part["end"] - part["start"]) * out_tb:
+              raise SystemExit(f"Часть {ID}: последний кадр выходит за границу части")
+          # What the source holds for this part, read apart from the decoder. The
+          # frame at the end of the part, or the last one of the video, must be
+          # there: else both would have stopped at the same break.
+          expected = None
+          if rate and part["end"] is not None:
+              expected = part["end"] - part["start"]
+          elif rate and part.get("finish") is not None:
+              expected = int(part["finish"] * tb * rate + Fraction(1, 2)) - part["start"]
+              if abs(expected - len(got)) <= 1:  # versions of FFmpeg round the end differently
+                  expected = len(got)
+          if part["whole"]:
+              expected = part["count"] if part["count"] is not None else expected
+          else:
+              until = "" if part["b"] is None else f"{float(part['b'] * tb) + 3:.6f}"
+              for again in range(3):
+                  near = packets(SRC, part["stream"], "-read_intervals", f"{part.get('seek', '')}%{until}")
+                  if any(p[0] is None for p in near):
+                      break
+                  goal = part["b"] if part["b"] is not None else part.get("last")
+                  reached = goal is None or any(p[0] >= goal for p in near)
+                  inside = sum(1 for p in near if (part["first"] or p[0] >= part["a"]) and (part["b"] is None or p[0] < part["b"]))
+                  if reached and (rate or not part["check"] or inside == len(got)):
+                      break
+                  print(f"Сверка с исходным файлом: кадров {len(got)}, пакетов {inside} из {len(near)}, конец {'есть' if reached else 'не найден'}. {probe.said}", file=sys.stderr)
+              else:
+                  if not reached:
+                      raise SystemExit(f"Часть {ID}: исходный файл обрывается до конца части")
+                  expected = inside
+          if expected is not None and expected != len(got):
+              raise SystemExit(f"Часть {ID}: кадров {len(got)}, ожидалось {expected}" + (f". Исходное видео повреждено: {damaged}" if damaged else ""))
+          if part["verify"]:
+              run = subprocess.run(["ffmpeg", "-hide_banner", "-nostdin", "-v", "error", "-xerror", "-threads", threads, "-i", path, "-map", "0:v", "-f", "null", "-"], capture_output=True, text=True, encoding="utf-8", errors="replace")
+              if run.returncode or run.stderr.strip():
+                  raise SystemExit(f"Часть {ID} не декодируется: {(run.stderr.strip().splitlines() or ['ошибка'])[-1]}")
+          h = hashlib.sha256()
+          with open(path, "rb") as f:
+              while b := f.read(1 << 20):
+                  h.update(b)
+          # How long the last frame is shown: until the next part, or as the source says.
+          stop = part["end"] if part["end"] is not None else part["finish"] if part.get("finish") is not None and not rate else None
+          tail_ticks = round((stop - part["start"]) * out_tb / unit) - shown[-1] if stop is not None else round(part["tick"] * out_tb / unit)
+          report(progress=1, step=encoder, metrics={"fps": round(len(got) / spent, 1), "frames": len(got)})
+          print(json.dumps({"id": ID, "file": os.path.basename(path), "start": part["start"], "end": part["end"], "seconds": round(float((shown[-1] + tail_ticks) * unit), 6), "frames": len(got), "mixed": part["mixed"], "after_last": len(got) - 1 - max(range(len(got)), key=lambda i: got[i][0]),
+                            "last": str(shown[-1] * unit), "size": os.path.getsize(path), "sha256": h.hexdigest(), "encoder": encoder, "damaged": damaged, "fps": round(len(got) / spent, 1),
+                            "stream": {k: info.get(k) for k in ("codec_name", "profile", "level", "pix_fmt", "width", "height", "color_transfer", "color_primaries", "color_space", "sample_aspect_ratio", "time_base")} | {"headers": info.get("extradata_hash")}}))
+      input: {manifest: "${{ stages.analyze.job }}"}
+      distribute: {merge: parts, parallel: "${{ parallel }}"}
+      environment: {tools: ["python>=3.9", "ffmpeg>=5.0", ffprobe]}
+      resources: {cpu: 1, memory_mib: 1024, timeout: 21600}
+      result: {stdout: data}
+      control: {retries: 3}
+  - id: join
+    type: reduce
+    name: Проверка и сборка
+    after: [encode]
+    redo: 3
+    task:
+      program:
+        language: py
+        code: |
+          import json, os, re, subprocess, sys
+          from fractions import Fraction
+
+          NET = ["-reconnect", "1", "-reconnect_delay_max", "10"]
+
+          def located():
+              """Files of the run by their IDs: names may repeat or change."""
+              path = os.environ.get("CLUSTER_FILES_MAP")
+              return json.load(open(path, encoding="utf-8")) if path else {}
+
+          def source(ref):
+              """How FFmpeg opens a file of the run: its address, or the file itself."""
+              at = located().get(ref) or json.loads(os.environ.get("CLUSTER_STREAMS") or "{}").get(ref) or ref
+              return NET + ["-i", at] if at.startswith("http://") else ["-i", os.path.join(os.environ.get("CLUSTER_FILES", "."), at)]
+
+          def probe(*args):
+              run = subprocess.run(["ffprobe", "-v", "error", *args], capture_output=True, text=True, encoding="utf-8", errors="replace")
+              probe.said = (run.stderr.strip().splitlines() or [""])[-1]
+              if run.returncode:
+                  raise RuntimeError(probe.said or "ffprobe завершился с ошибкой")
+              return run.stdout
+
+          def packets(src, index, *args):
+              """(pts, dts, key, pos, duration) of the packets of a stream; None where there is none."""
+              out = []
+              for line in probe(*args, "-select_streams", str(index), "-show_entries", "packet=pts,dts,pos,duration,flags", "-of", "compact=p=0", *src).splitlines():
+                  x = dict(f.split("=", 1) for f in line.split("|") if "=" in f)
+                  if "D" in x.get("flags", ""):
+                      continue
+                  n = [int(v) if (v := x.get(k, "")).lstrip("-").isdigit() else None for k in ("pts", "dts", "pos", "duration")]
+                  out.append((n[0], n[1], "K" in x.get("flags", ""), n[2], n[3]))
+              return out
+
+          def report(**line):
+              if path := os.environ.get("CLUSTER_PROGRESS"):
+                  with open(path, "a", encoding="utf-8") as f:
+                      f.write(json.dumps(line, ensure_ascii=False) + "\n")
+          import collections, hashlib
+
+          plan, results = json.loads(os.environ["PLAN"]), json.loads(sys.stdin.read())
+          FILES, OUT, out_tb = os.environ["CLUSTER_FILES"], os.environ["CLUSTER_OUTPUT"], Fraction(plan["out_tb"])
+
+          def back(ids, why):
+              """Send parts back: they are encoded again and the assembly repeats."""
+              ids = sorted(set(ids))
+              report(redo=ids, message=why)
+              raise SystemExit(f"{why}: {', '.join(ids[:20])}")
+
+          report(progress=0.02, step="проверка частей")
+          want = [f"{i + 1:06d}" for i in range(plan["parts"])]
+          seen = collections.Counter(r["id"] for r in results)
+          if extra := [i for i in seen if i not in want or seen[i] > 1]:
+              raise SystemExit("Лишние или повторные части: " + ", ".join(extra[:20]))
+          if missing := [i for i in want if i not in seen]:
+              raise SystemExit("Нет частей: " + ", ".join(missing[:20]))
+          by = {r["id"]: r for r in results}
+          bad = [i for i in want if by[i]["state"] != "done" or not isinstance(by[i].get("output"), dict) or by[i]["output"].get("id") != i
+                 or [f["name"] for f in by[i].get("files", [])] != [by[i]["output"]["file"]]]
+          if bad:
+              back(bad, "Нет результата частей")
+          made = [by[i]["output"] for i in want]
+          paths = located()
+          for i, m in zip(want, made):
+              m["path"] = paths.get(by[i]["files"][0]["file"], m["file"]).replace("\\", "/")
+          at = plan["start"]
+          for m in made:
+              if m["start"] != at:
+                  raise SystemExit(f"Между частями разрыв или наложение перед частью {m['id']}")
+              at = m["end"]
+          if at is not None:
+              raise SystemExit("Последняя часть не доходит до конца видео")
+          for n, m in enumerate(made):
+              path, h = os.path.join(FILES, m["path"]), hashlib.sha256()
+              if not os.path.isfile(path):
+                  bad.append(m["id"])
+                  continue
+              with open(path, "rb") as f:
+                  while b := f.read(1 << 20):
+                      h.update(b)
+              if h.hexdigest() != m["sha256"] or os.path.getsize(path) != m["size"]:
+                  bad.append(m["id"])
+              report(progress=0.02 + 0.28 * (n + 1) / len(made), step="проверка контрольных сумм")
+          if bad:
+              back(bad, "Файл повреждён у частей")
+
+          harm = [m for m in made if m.get("damaged")]
+          if harm:
+              harm = f"Внимание: исходное видео повреждено. Декодер сообщил об ошибках в частях: {', '.join(m['id'] for m in harm[:10])}{' и других' if len(harm) > 10 else ''} ({harm[0]['damaged']}). В этих местах изображение может быть искажено, а конец видео может отсутствовать."
+              plan["notes"].insert(0, harm)
+              print(harm, file=sys.stderr)
+
+          # Streams join without encoding only when a decoder would not notice a seam.
+          kinds = collections.defaultdict(list)
+          mixed = any(m["mixed"] for m in made)
+          if mixed:
+              plan["notes"].append("Части кодировали разные видеокарты: " + ", ".join(sorted({m["encoder"] for m in made})) + ". Готовый файл проверен полным декодированием.")
+          for m in made:
+              s = dict(m["stream"])
+              if mixed:
+                  s = {k: s[k] for k in ("codec_name", "pix_fmt", "width", "height", "color_transfer", "color_primaries", "color_space", "sample_aspect_ratio")}
+              kinds[json.dumps(s, sort_keys=True)].append(m["id"])
+          if len(kinds) > 1:
+              common = max(kinds.values(), key=len)
+              back([i for ids in kinds.values() if ids is not common for i in ids], "Параметры видеопотока отличаются от остальных у частей")
+
+          with open(os.path.join(FILES, "parts.ffconcat"), "w", encoding="utf-8") as f:
+              f.write("ffconcat version 1.0\n")
+              micro = lambda ticks: round((ticks - plan["start"]) * out_tb * 1_000_000)
+              for m in made:
+                  f.write(f"file '{m['path']}'\n")
+                  if m["end"] is not None:
+                      # Rounded from the start of the video, so the errors do not add up.
+                      f.write(f"duration {(micro(m['end']) - micro(m['start'])) / 1e6:.6f}\n")
+
+          final = os.path.join(OUT, plan["name"])
+          extra = source(plan["source"])
+          cmd = ["ffmpeg", "-hide_banner", "-nostdin", "-y", "-v", "warning", "-nostats", "-progress", "pipe:1",
+                 "-itsoffset", plan["offset"], "-f", "concat", "-safe", "0", "-i", "parts.ffconcat", *extra, "-map", "0:v:0"]
+          for n, codec, channels in plan["audio"]:
+              cmd += ["-map", f"1:{n}"]
+          for n, codec in plan["subtitles"]:
+              cmd += ["-map", f"1:{n}"]
+          if plan["fonts"]:
+              cmd += ["-map", "1:t?", "-c:t", "copy"]
+          cmd += ["-map_metadata", "1", "-map_chapters", "1", "-map_metadata:s:v:0", f"1:s:{plan['video']}", "-c:v", "copy"]
+          for i, (n, codec, channels) in enumerate(plan["audio"]):
+              cmd += [f"-c:a:{i}", codec, f"-map_metadata:s:a:{i}", f"1:s:{n}"]
+              if codec != "copy":
+                  cmd += [f"-b:a:{i}", f"{max(96, 80 * channels)}k"]
+          for i, (n, codec) in enumerate(plan["subtitles"]):
+              cmd += [f"-c:s:{i}", codec, f"-map_metadata:s:s:{i}", f"1:s:{n}"]
+          cmd += ["-max_interleave_delta", "0"]
+          frames = sum(m["frames"] for m in made)
+          if plan["finish"] is not None:
+              # A copy forgets how long the last frame is shown. MP4 counts the time
+              # from the packet stored last, which is not always the frame shown last.
+              hold = round((plan["finish"] - made[-1]["start"]) * out_tb * plan["timescale"] - Fraction(made[-1]["last"]) * plan["timescale"])
+              which = sorted({frames - 1 - made[-1]["after_last"]} | ({frames - 1} if plan["container"] == "mp4" else set()))
+              cmd += ["-bsf:v", "setts=pts=PTS:dts=DTS:duration=if(" + "+".join(f"eq(N\\,{n})" for n in which) + f"\\,{max(1, hold)}\\,DURATION)"]
+          if plan["container"] == "mp4":
+              cmd += ["-video_track_timescale", str(plan["timescale"]), "-movflags", "+faststart", "-strict", "-2"]
+              if plan["codec"] == "hevc":
+                  cmd += ["-tag:v", "dvh1" if plan["dovi"] == 2 else "hvc1"]
+          cmd += ["-f", "mp4" if plan["container"] == "mp4" else "matroska", final]
+          report(progress=0.32, step="сборка")
+          errors = open(os.path.join(os.environ["CLUSTER_TMP"], "join.log"), "w+", encoding="utf-8", errors="replace")
+          run = subprocess.Popen(cmd, cwd=FILES, stdout=subprocess.PIPE, stderr=errors, text=True, encoding="utf-8", errors="replace")
+          for line in run.stdout:
+              if line.startswith("out_time_us=") and line[12:].strip().isdigit() and plan["seconds"]:
+                  report(progress=min(0.85, 0.32 + 0.53 * int(line[12:]) / 1e6 / plan["seconds"]), step="сборка")
+          code = run.wait()
+          errors.seek(0)
+          said = errors.read()
+          if code:
+              raise SystemExit("FFmpeg не собрал файл: " + (said.strip().splitlines() or ["без сообщения"])[-1])
+
+          report(progress=0.87, step="проверка готового файла")
+          info = json.loads(probe("-show_streams", "-show_format", "-show_chapters", "-of", "json", "-i", final))
+          video = next(s for s in info["streams"] if s["codec_type"] == "video")
+          unit = Fraction(video["time_base"])
+          got = packets(["-i", final], video["index"])
+          shown = sorted(p[0] for p in got)
+          order = [p[1] for p in got if p[1] is not None]
+          if len(got) != frames:
+              raise SystemExit(f"В готовом файле кадров {len(got)}, в частях {frames}")
+          if len(set(shown)) != len(shown) or any(x >= y for x, y in zip(order, order[1:])):
+              raise SystemExit("В готовом файле нарушен порядок кадров")
+          # From the first frame to the end of the last one.
+          if plan["container"] == "mp4" and video.get("duration_ts"):
+              length = int(video["duration_ts"]) * unit
+          else:
+              length = max(p[0] + (p[4] or 0) for p in got) * unit - shown[0] * unit
+          starts = (shown[-1] - shown[0]) * unit
+          right = (made[-1]["start"] - plan["start"]) * out_tb + Fraction(made[-1]["last"])
+          if abs(starts - right) > Fraction(1, 200):
+              raise SystemExit(f"Последний кадр готового файла на {float(starts):.3f} с, ожидался на {float(right):.3f} с")
+          right = (plan["finish"] - plan["start"]) * out_tb if plan["finish"] is not None else length
+          if abs(length - right) > Fraction(1, 200):
+              raise SystemExit(f"Длительность готового файла {float(length):.3f} с, ожидалась {float(right):.3f} с" + (". " + harm if harm else ""))
+          sounds = [s for s in info["streams"] if s["codec_type"] == "audio"]
+          texts = [s for s in info["streams"] if s["codec_type"] == "subtitle"]
+          if len(sounds) != len(plan["audio"]) or len(texts) != len(plan["subtitles"]) or len(info.get("chapters", [])) != plan["chapters"]:
+              raise SystemExit("В готовый файл попали не все дорожки или главы")
+          def span(src, index):
+              """When a track begins and ends, by its packets."""
+              begin, end = None, None
+              for line in probe("-select_streams", str(index), "-show_entries", "packet=pts_time,duration_time", "-of", "csv=p=0", *src).splitlines():
+                  at, _, lasts = line.partition(",")
+                  if re.fullmatch(r"-?[\d.]+", at):
+                      begin = float(at) if begin is None else min(begin, float(at))
+                      end = max(end or 0.0, float(at) + float(lasts.strip(",") if re.fullmatch(r"[\d.]+,*", lasts) else 0))
+              return begin, end
+          report(progress=0.88, step="проверка звука")
+          for (n, codec, channels), s in zip(plan["audio"], sounds):
+              # Against the picture, as in the source; a container may shift both.
+              was, now = span(extra, n), span(["-i", final], s["index"])
+              if None in was or None in now:
+                  continue
+              shift = [(now[k] - float(shown[0] * unit)) - (was[k] - plan["video_start"]) for k in (0, 1)]
+              if abs(shift[0]) > 0.08 or abs(shift[1]) > 0.2:
+                  raise SystemExit(f"Звуковая дорожка {n} расходится с изображением: начало на {shift[0]:+.3f} с, конец на {shift[1]:+.3f} с")
+          if plan["static"]:
+              shot = probe("-select_streams", str(video["index"]), "-read_intervals", "%+#3", "-show_frames", "-of", "json", "-i", final)
+              if "master" in plan["static"] and "Mastering display" not in shot or "light" in plan["static"] and "Content light" not in shot:
+                  plan["notes"].append("Энкодер не записал статические метаданные HDR: цвет сохранён, сведения о яркости мастер-дисплея — нет.")
+          if plan["dovi"]:
+              last = f"{max(0, float(shown[-1] * unit) - 1):.3f}%"
+              kept = any("DOVI" in x.get("side_data_type", "") for x in video.get("side_data_list", [])) and all(
+                  "Dolby Vision" in probe("-select_streams", str(video["index"]), "-read_intervals", at, "-show_frames", "-of", "json", "-i", final) for at in ("%+#3", last))
+              if not kept and plan["dovi"] == 2:
+                  raise SystemExit("В готовом файле потеряны метаданные Dolby Vision, без которых цвета неверны")
+              plan["notes"].append("Метаданные Dolby Vision сохранены." if kept else "Метаданные Dolby Vision не перенесены: нет устройства с программным кодировщиком и FFmpeg 7.1 или новее. Сохраняется совместимое изображение.")
+          if plan["hdr"] and video.get("color_transfer") != plan["color"].get("color_transfer"):
+              raise SystemExit("В готовом файле потеряны параметры HDR")
+          if mixed or os.environ.get("PARAM_VERIFY") != "false":
+              # Seams are where a wrong assembly shows; mixed streams are read whole.
+              points = [None] if mixed else [float((m["start"] - plan["start"]) * out_tb + shown[0] * unit) for m in made[1:]]
+              points = points[:: max(1, len(points) // 50)]
+              def broken(run):
+                  # A remark about the track of chapters says nothing of the picture.
+                  said = [l for l in run.stderr.strip().splitlines() if "chapter track" not in l]
+                  return said or (["ошибка"] if run.returncode else [])
+              for i, p in enumerate(points):
+                  window = [] if p is None else ["-ss", f"{max(0, p - 0.5):.3f}"]
+                  run = subprocess.run(["ffmpeg", "-hide_banner", "-nostdin", "-v", "error", *window, "-i", final, "-map", "0:v:0", *([] if p is None else ["-t", "1"]), "-f", "null", "-"], capture_output=True, text=True, encoding="utf-8", errors="replace")
+                  if said := broken(run):
+                      raise SystemExit("Готовый файл не декодируется" + ("" if p is None else f" около {p:.1f} с") + ": " + said[-1])
+                  report(progress=0.88 + 0.11 * (i + 1) / len(points), step="проверка стыков")
+          report(progress=1, step="готово", message=harm or "")
+          print(json.dumps({"file": plan["name"], "parts": len(made), "frames": frames, "seconds": round(float(length), 3), "size": os.path.getsize(final), "encoder": sorted({m["encoder"] for m in made}),
+                            "audio": len(sounds), "subtitles": len(texts), "mode": plan["mode"], "notes": plan["notes"]}, ensure_ascii=False))
+      input: {from: "${{ stages.encode.job }}"}
+      environment:
+        tools: ["python>=3.9", "ffmpeg>=5.0", ffprobe]
+        files: ["${{ stages.encode.files }}"]
+        streams: ["${{ stages.analyze.inputs }}"]
+        env: {PLAN: "${{ stages.analyze.output }}"}
+      resources: {cpu: 2, memory_mib: 2048, disk_mib: "${{ stages.analyze.json.disk_mib }}", timeout: 21600}
+      result: {folder: "${{ output }}", stdout: data}
+      control: {retries: 1}
+  - id: clean
+    name: Убрать части
+    after: [join]
+    when: success() && !params.keep
+    on_error: continue
+    files: {do: delete, from: ["${{ stages.encode.files }}", "${{ stages.analyze.files }}"]}

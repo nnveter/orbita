@@ -96,7 +96,7 @@ func main() {
 		public := f.String("url", os.Getenv("ORBITA_CONTROLLER_URL"), "with -ha: origin of this controller for gateways, https://main-a.example.net")
 		ha := f.Bool("ha", false, "wait for PostgreSQL leadership, require shared -state storage")
 		addr := f.String("listen", "127.0.0.1:8080", "HTTP address behind TLS proxy")
-		state := f.String("state", "jobs.json", "legacy import and local data path")
+		state := f.String("state", "jobs.json", "local data path; a jobs.json there is imported into an empty database")
 		f.Parse(os.Args[2:])
 		admin, worker := token("ADMIN"), os.Getenv("CLUSTER_WORKER_TOKEN")
 		if worker != "" && len(worker) < 32 {
@@ -144,14 +144,12 @@ func main() {
 		if err != nil {
 			log.Fatal(err)
 		}
-		if q.pg != nil {
-			log.Print("Main state: PostgreSQL")
-			keep := q.pg.watch
-			if *ha {
-				keep = q.lead
-			}
-			go func() { log.Fatal(keep(context.Background())) }()
+		log.Print("Main state: PostgreSQL")
+		keep := q.pg.watch
+		if *ha {
+			keep = q.lead
 		}
+		go func() { log.Fatal(keep(context.Background())) }()
 		q.repair.bytesPerSecond = int64(rate) << 20
 		q.gatewayKey, q.meshPeers, q.peers = gatewayKey, meshPeers, peers
 		q.envDomain = hostingDomain()
@@ -221,6 +219,8 @@ func main() {
 				q.Lock()
 				q.moveCursors(now)
 				q.pruneHeld(now)
+				q.pruneFull(now)
+				q.resumeMerges(now)
 				q.Unlock()
 				if now.Minute()%5 == 0 {
 					q.saveStats()
@@ -247,7 +247,7 @@ func main() {
 	case "settings":
 		settingsCLI(os.Args[2:])
 		return
-	case "run", "check", "export", "templates", "logs":
+	case "run", "check", "export", "templates", "logs", "redo":
 		runCLI(cmd, os.Args[2:])
 		return
 	case "worker", "submit", "status", "download":
@@ -480,6 +480,7 @@ func main() {
 		go func() {
 			for {
 				pruneCache(a.launchDisk)
+				pruneRanges(rangeCacheMiB)
 				time.Sleep(10 * time.Minute)
 			}
 		}()
@@ -503,7 +504,7 @@ func main() {
 		if wasm != "" {
 			t.Kind = "wasm"
 			data, err = os.ReadFile(wasm)
-			if err != nil || len(data) > maxModule {
+			if err != nil || len(data) > maxInline {
 				log.Fatal("invalid wasm file")
 			}
 			t.Module = digest(data)
@@ -511,8 +512,8 @@ func main() {
 		if program != "" {
 			t.Kind = "program"
 			data, err = os.ReadFile(program)
-			if err != nil || len(data) == 0 || len(data) > maxCode {
-				log.Fatal("program must be a readable file up to 32 MiB")
+			if err != nil || len(data) == 0 || len(data) > maxInline {
+				log.Fatal("program must be a readable file up to 32 MiB; send larger ones with cluster run")
 			}
 			t.File = cleanFile(filepath.Base(program))
 			t.Command = command

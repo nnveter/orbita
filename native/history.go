@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // estimate is what similar runs say about a new task.
@@ -334,7 +335,7 @@ func (q *queue) historyAction(a workRequest, user string, owner *string) (any, b
 		if a.Action == "log-file" {
 			limit = 0
 		}
-		lines, more := q.readRunLogs(list, keep, limit)
+		lines, more, unread := q.readRunLogs(list, keep, limit)
 		if a.Action == "log-file" {
 			var b strings.Builder
 			for _, l := range lines {
@@ -355,7 +356,7 @@ func (q *queue) historyAction(a workRequest, user string, owner *string) (any, b
 		if len(all) > 3000 {
 			all = all[:3000]
 		}
-		return map[string]any{"Lines": lines, "More": more, "Sources": all}, true, nil
+		return map[string]any{"Lines": lines, "More": more, "Unread": unread, "Sources": all}, true, nil
 	case "series": // values of metrics over time, for charts
 		q.Lock()
 		list := q.logSources(a.ID)
@@ -368,7 +369,7 @@ func (q *queue) historyAction(a workRequest, user string, owner *string) (any, b
 		if len(list) > 50 {
 			list = list[len(list)-50:]
 		}
-		events, _ := q.readRunLogs(list, func(_ logSource, l logLine) bool { return l.S == "event" }, 20000)
+		events, _, _ := q.readRunLogs(list, func(_ logSource, l logLine) bool { return l.S == "event" }, 20000)
 		type point struct {
 			T    int64
 			Part int `json:",omitempty"`
@@ -398,8 +399,9 @@ func (q *queue) historyAction(a workRequest, user string, owner *string) (any, b
 		defer q.Unlock()
 		by := map[string]*projectSummary{}
 		names := map[string]map[string]bool{}
-		for _, j := range q.Jobs {
-			if j.Project == "" || !mine(j, see) || j.State == stateTemplate {
+		for at := range q.Jobs {
+			j := &q.Jobs[at]
+			if j.Project == "" || !mine(*j, see) || j.State == stateTemplate {
 				continue
 			}
 			p := by[j.Project]
@@ -441,12 +443,13 @@ func (q *queue) historyAction(a workRequest, user string, owner *string) (any, b
 		q.Lock()
 		defer q.Unlock()
 		var tasks []Job
-		for _, j := range q.Jobs {
-			if j.Parent != "" || j.State == stateTemplate || !mine(j, see) || j.Trial && a.Project != "" {
+		for at := range q.Jobs {
+			j := &q.Jobs[at]
+			if j.Parent != "" || j.State == stateTemplate || !mine(*j, see) || j.Trial && a.Project != "" {
 				continue
 			}
 			if a.Project != "" && j.Project == a.Project || slices.Contains(a.IDs, j.ID) || j.Series != "" && slices.Contains(a.IDs, j.Series) {
-				tasks = append(tasks, j)
+				tasks = append(tasks, *j)
 			}
 		}
 		rows := q.experimentRuns(tasks)
@@ -469,7 +472,7 @@ func (q *queue) historyAction(a workRequest, user string, owner *string) (any, b
 		q.Lock()
 		defer q.Unlock()
 		name := strings.TrimSpace(a.Project)
-		if len(name) > 100 || strings.ContainsAny(name, "\n\r\x00") {
+		if utf8.RuneCountInString(name) > 100 || strings.ContainsAny(name, "\n\r\x00") {
 			return nil, true, badAt("Project", "Название проекта — до 100 символов")
 		}
 		db := q.database

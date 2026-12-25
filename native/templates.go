@@ -24,7 +24,6 @@ import (
 )
 
 const (
-	maxTemplates = 500
 	maxTVersions = 50
 	maxTStored   = 16 << 20 // text of all versions together
 	builtinID    = "orbita-"
@@ -274,9 +273,6 @@ func (q *queue) templateAction(action, id string, r templateRequest, t *Tenant, 
 		}
 		if t != nil && !t.Programs {
 			return nil, bad("Создание шаблонов требует права на собственный код")
-		}
-		if len(db.Templates) >= maxTemplates {
-			return nil, bad("Слишком много шаблонов")
 		}
 		for _, m := range v.Modules {
 			if user != "" && !q.knowsModule(m, user) {

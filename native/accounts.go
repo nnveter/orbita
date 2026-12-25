@@ -17,7 +17,6 @@ const (
 	accessHosting = "hosting"
 	accessCompute = "compute"
 	accessStorage = "storage"
-	maxJobs       = 2000
 )
 
 func (u Quota) can(section string) bool { return slices.Contains(u.Access, section) }
@@ -67,7 +66,8 @@ func (q *queue) computeUsage(now time.Time) map[string]*accountUsage {
 		}
 		return u
 	}
-	for _, j := range q.Jobs {
+	for at := range q.Jobs {
+		j := &q.Jobs[at]
 		if j.Owner == "" {
 			continue
 		}
@@ -237,7 +237,7 @@ func (q *queue) tenantStatus(t *Tenant) map[string]any {
 			schedules = append(schedules, s)
 		}
 	}
-	out := map[string]any{"Nodes": nodes, "Jobs": jobs, "Keys": []string{}, "Version": full["Version"], "Now": full["Now"], "Since": full["Since"], "Schedules": schedules,
+	out := map[string]any{"Nodes": nodes, "Jobs": jobs, "Keys": []string{}, "Version": full["Version"], "ProgramMiB": full["ProgramMiB"], "Now": full["Now"], "Since": full["Since"], "Schedules": schedules,
 		"History": []loadPoint{}, "Account": tenantAccount{Name: t.Name, Quota: t.Quota, Usage: q.account(t, q.computeUsage(now), now), Suspended: t.Suspended}}
 	if t.can(accessHosting) {
 		out["Hosting"] = q.hostingView(t)
@@ -260,7 +260,8 @@ type tenantAccount struct {
 // purgeOwned deletes the user's finished tasks.
 func (q *queue) purgeOwned(owner string) (any, error) {
 	finished, kept := map[string]bool{}, q.neededRuns()
-	for _, j := range q.Jobs {
+	for at := range q.Jobs {
+		j := &q.Jobs[at]
 		if j.Parent == "" && j.State != "pending" && j.Owner == owner && !kept[j.ID] {
 			finished[j.ID] = true
 		}

@@ -8,7 +8,6 @@ package main
 import (
 	"crypto/rand"
 	"slices"
-	"sort"
 	"time"
 )
 
@@ -20,62 +19,109 @@ const (
 // settle records a result. The result of a copy goes to the part it copies;
 // a finished part stops its copies.
 func (q *queue) settle(db *database, i int, r Result, worker string, now time.Time) {
-	j := db.Jobs[i]
+	j := *db.touch(i)
 	if j.Spec != "" {
-		k := slices.IndexFunc(db.Jobs, func(x Job) bool { return x.ID == j.Spec })
+		if r.Use != nil && r.Error != "" {
+			q.addMoved(db, &j, *r.Use) // the winner is counted with its part
+		}
+		k := q.at(db, j.Spec)
 		if r.Error == "" && k >= 0 && db.Jobs[k].State == "pending" {
 			q.settleOne(db, k, r, worker, now)
+			q.keepOutputs(db, db.Jobs[k], runMark(j))
 		}
 		db.Jobs[i].State, db.Jobs[i].Finished = "cancelled", now.Unix()
 		return
 	}
+	mark := runMark(j)
 	q.settleOne(db, i, r, worker, now)
-	if db.Jobs[i].State != "pending" {
-		for c := range db.Jobs {
+	if db.Jobs[i].State == "done" {
+		q.keepOutputs(db, db.Jobs[i], mark)
+	}
+	if db.Jobs[i].State != "pending" && q.index().specs > 0 {
+		for _, c := range q.index().pending {
 			if db.Jobs[c].Spec == j.ID && db.Jobs[c].State == "pending" {
-				db.Jobs[c].State, db.Jobs[c].Finished = "cancelled", now.Unix()
+				x := db.touch(c)
+				x.State, x.Finished = "cancelled", now.Unix()
 			}
 		}
 	}
 }
 
+// addMoved counts the traffic of an attempt on the task it belongs to.
+func (q *queue) addMoved(db *database, j *Job, u runUse) {
+	n := u.NetInMiB + u.NetOutMiB
+	if n <= 0 {
+		return
+	}
+	if j.Parent == "" {
+		j.MovedMiB += n
+		return
+	}
+	if i := q.at(db, j.Parent); i >= 0 {
+		db.touch(i).MovedMiB += n
+	}
+}
+
+// lateAfter is how long a part of a group nearly done may take before it
+// gets a copy; 0 for groups that make none now. Called with q locked.
+func (q *queue) lateAfter(id string) time.Duration {
+	i := q.position(id)
+	if i < 0 {
+		return 0
+	}
+	root, g := &q.Jobs[i], q.index().parts[id]
+	if g == nil || root.Plan == nil || root.State != "pending" || root.Plan.NoSpec || len(g.at) < 2 || float64(g.done) < specShare*float64(len(g.at)) {
+		return 0
+	}
+	if g.median == 0 || g.done-g.medianOf > g.done/50 {
+		var durations []int64
+		for _, k := range g.at {
+			if p := &q.Jobs[k]; p.State == "done" {
+				durations = append(durations, p.DurationMS)
+			}
+		}
+		slices.Sort(durations)
+		g.median, g.medianOf = max(1, durations[len(durations)/2]), g.done
+	}
+	return max(specMinimum, 2*time.Duration(g.median)*time.Millisecond)
+}
+
 // straggler makes a copy of a slow part for the device n, if one is due.
 // Called with q locked.
 func (q *queue) straggler(n Node, free Resources, gpu *gpuRoom, now time.Time) (Job, bool) {
-	groups := byGroup(q.Jobs)
+	idx := q.index()
 	copied := map[string]bool{}
 	stale := false
-	for _, j := range q.Jobs {
-		if j.Spec != "" && j.State == "pending" {
+	if idx.specs > 0 {
+		for _, i := range idx.pending {
+			j := &q.Jobs[i]
+			if j.Spec == "" {
+				continue
+			}
 			copied[j.Spec] = true
-			if o, ok := q.find(j.Spec); !ok || o.State != "pending" {
+			if o := q.position(j.Spec); o < 0 || q.Jobs[o].State != "pending" {
 				stale = true
 			}
 		}
 	}
 	var budgets map[string]*budget
-	for _, root := range q.Jobs {
-		if root.Plan == nil || root.State != "pending" || root.Plan.NoSpec {
+	limits := map[string]time.Duration{} // of groups near their end, 0: others
+	for _, i := range q.leased("") {
+		p := &q.Jobs[i]
+		if p.Parent == "" || p.Spec != "" || copied[p.ID] {
 			continue
 		}
-		parts := groups[root.ID]
-		var durations []int64
-		for _, p := range parts {
-			if p.State == "done" {
-				durations = append(durations, p.DurationMS)
-			}
+		limit, known := limits[p.Parent]
+		if !known {
+			limit = q.lateAfter(p.Parent)
+			limits[p.Parent] = limit
 		}
-		if len(parts) < 2 || float64(len(durations)) < specShare*float64(len(parts)) {
-			continue
-		}
-		sort.Slice(durations, func(a, b int) bool { return durations[a] < durations[b] })
-		limit := max(specMinimum, 2*time.Duration(durations[len(durations)/2])*time.Millisecond)
-		for _, p := range parts {
-			l, ok := q.leases[p.ID]
-			if p.State != "pending" || !ok || l.Owner == "" || l.Owner == n.Session || copied[p.ID] || now.Sub(l.Started) < limit {
+		{
+			l := q.leases[p.ID]
+			if limit == 0 || l.Owner == "" || l.Owner == n.Session || now.Sub(l.Started) < limit {
 				continue
 			}
-			if !q.eligible(p, n) || !p.Resources.fits(free) || !gpu.fits(p) {
+			if !q.eligible(*p, n) || !p.Resources.fits(free) || !gpu.fits(*p) {
 				continue
 			}
 			if p.Owner != "" {

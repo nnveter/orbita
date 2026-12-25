@@ -230,7 +230,7 @@ func (q *queue) issueChunkKey(w http.ResponseWriter, r *http.Request, key string
 	p := q.nodes[session]
 	if !ok || j.Kind != "fetch" || j.State != "pending" || q.leases[j.ID].Owner != session || p.Key != key {
 		q.Unlock()
-		http.Error(w, "Нет такой задачи", http.StatusForbidden)
+		http.Error(w, "Задача не найдена", http.StatusForbidden)
 		return
 	}
 	iv := make([]byte, 16)

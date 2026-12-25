@@ -130,10 +130,14 @@ class FakeWork(orbita.Cluster):
     def __init__(self, doc, plan=None):
         super().__init__(server='http://127.0.0.1:1', token='t' * 40)
         self.doc, self.plan, self.calls = doc, plan or {'State': 'ready'}, []
+        self.sent = []
 
     def _send(self, path, body, retry):
+        if isinstance(body, bytes):
+            self.sent.append((path, body))
+            return json.dumps({'Module': 'abc', 'File': 'project.zip'} if 'done=1' in path else {'Upload': 'U', 'Committed': 16 << 20}).encode()
         self.calls.append(body)
-        out = {'parse': {'Doc': self.doc}, 'module': {'Module': 'abc', 'File': body.get('File')}, 'export': {'Text': 'orbita: 1'},
+        out = {'parse': {'Doc': self.doc}, 'export': {'Text': 'orbita: 1'},
                'launch': self.plan if body.get('Check') else {'ID': 'J1'}}[body['Action']]
         return json.dumps(out).encode()
 
@@ -146,10 +150,10 @@ class RunTest(unittest.TestCase):
             tree(d, **{'app/main.py': 'print(1)', 'app/.env': 'KEY=1', 'task.yaml': 'text'})
             c = FakeWork(self.DOC)
             self.assertEqual(c.run(pathlib.Path(d) / 'task.yaml', {'n': 5}), 'J1')
-            self.assertEqual([b['Action'] for b in c.calls], ['parse', 'launch', 'module', 'launch'])
-            names = zipfile.ZipFile(io.BytesIO(base64.b64decode(c.calls[2]['Binary']))).namelist()
+            self.assertEqual([b['Action'] for b in c.calls], ['parse', 'launch', 'launch'])
+            names = zipfile.ZipFile(io.BytesIO(c.sent[0][1])).namelist()
             self.assertEqual(names, ['main.py'])
-            last = c.calls[3]
+            last = c.calls[2]
             self.assertEqual(last['Spec']['task']['program'], {'file': 'project.zip', 'module': 'abc', 'command': 'python main.py'})
             self.assertEqual((last['Params'], 'Text' in last, last['Check']), ({'n': 5}, False, False))
             self.assertIn('.env', said.getvalue())
@@ -159,7 +163,13 @@ class RunTest(unittest.TestCase):
             tree(d, **{'app/main.py': 'print(1)', 'task.yaml': 'text'})
             c = FakeWork(self.DOC)
             self.assertEqual(c.check(pathlib.Path(d) / 'task.yaml')['State'], 'ready')
-            self.assertNotIn('module', [b['Action'] for b in c.calls])
+            self.assertEqual(c.sent, [])
+
+    def test_program_goes_in_parts(self):
+        c = FakeWork(self.DOC)
+        c._program('big.zip', b'x' * (20 << 20))
+        self.assertEqual([len(b) for _, b in c.sent], [16 << 20, 4 << 20])
+        self.assertIn('upload=U', c.sent[1][0])
 
     def test_mistakes_stop_the_launch(self):
         with tempfile.TemporaryDirectory() as d:
@@ -243,6 +253,40 @@ class ReportTest(unittest.TestCase):
                         raise KeyError
             self.assertEqual([p.name for p in pathlib.Path(d, 'cps').iterdir()], ['one'])
             self.assertEqual(json.loads(pathlib.Path(d, 'progress').read_text()), {'checkpoint': 'one'})
+
+
+class SplitTest(unittest.TestCase):
+    def test_manifest_and_results(self):
+        with tempfile.TemporaryDirectory() as d:
+            with mock.patch.dict(os.environ, {'CLUSTER_OUTPUT': d, 'CLUSTER_PROGRESS': d + '/progress', 'CLUSTER_PART_ID': '002',
+                                              'CLUSTER_STREAMS': '{"a.bin": "http://127.0.0.1:1/x/a.bin"}'}):
+                s = orbita.Split()
+                with self.assertRaises(ValueError):
+                    s.write()
+                s.part('001', {'from': 1}, weight=2, streams=['a.bin'], bytes=(0, 9), cpu=2, gpu={'memory_mib': 100})
+                s.part('002')
+                for wrong in ('001', '../x', ''):
+                    with self.assertRaises(ValueError):
+                        s.part(wrong)
+                self.assertEqual(json.loads(pathlib.Path(s.write()).read_text(encoding='utf-8')), {'version': 1, 'parts': [
+                    {'id': '001', 'input': {'from': 1}, 'format': 'json', 'weight': 2, 'streams': ['a.bin'], 'bytes': [0, 9], 'resources': {'cpu': 2, 'gpu': {'memory_mib': 100}}}, {'id': '002'}]})
+                s.part('003', None)
+                s.variant('gpu', tools=['ffmpeg.hevc_nvenc'], gpu={'memory_mib': 1}, input={'encoder': 'hevc_nvenc'})
+                kept = json.loads(pathlib.Path(s.write()).read_text(encoding='utf-8'))
+                self.assertEqual(kept['parts'][2], {'id': '003', 'input': None, 'format': 'json'})
+                self.assertEqual(kept['variants'], [{'name': 'gpu', 'input': {'encoder': 'hevc_nvenc'}, 'tools': ['ffmpeg.hevc_nvenc'], 'resources': {'gpu': {'memory_mib': 1}}}])
+                self.assertEqual(orbita.Split.read(io.StringIO('{"a": 1}')), {'a': 1})
+                self.assertEqual(orbita.Split.results(io.StringIO('[1]')), [1])
+                self.assertEqual(orbita.Split.read(io.StringIO('text')), 'text')
+                self.assertEqual((orbita.Split.id(), orbita.stream(), orbita.stream('a.bin')), ('002',) + ('http://127.0.0.1:1/x/a.bin',) * 2)
+                tree(d, **{'map.json': '{"F1": "work/A/r.bin", "F2": "http://127.0.0.1:1/x"}'})
+                with mock.patch.dict(os.environ, {'CLUSTER_FILES_MAP': d + '/map.json', 'CLUSTER_FILES': d}):
+                    self.assertEqual(orbita.Split.path({'file': 'F1'}), str(pathlib.Path(d, 'work/A/r.bin')))
+                    self.assertEqual(orbita.Split.path('F2'), 'http://127.0.0.1:1/x')
+                with self.assertRaises(SystemExit) as end:
+                    orbita.Split.redo(['002'], 'damaged')
+                self.assertEqual(str(end.exception), 'damaged')
+                self.assertEqual(json.loads(pathlib.Path(d, 'progress').read_text()), {'redo': ['002']})
 
 
 if __name__ == '__main__':

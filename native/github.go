@@ -127,30 +127,8 @@ func (g *github) commit(repo, ref, token string) (commitInfo, error) {
 }
 
 // archive downloads the repository at a commit as a zip.
-func (g *github) archive(repo, sha, token string, limit int64) ([]byte, error) {
-	var buf limitedBuffer
-	buf.limit = limit
-	if err := g.do("GET", "/repos/"+repo+"/zipball/"+url.PathEscape(sha), token, nil, &buf); err != nil {
-		return nil, err
-	}
-	if buf.over {
-		return nil, fmt.Errorf("репозиторий больше %d МиБ", limit>>20)
-	}
-	return buf.Bytes(), nil
-}
-
-type limitedBuffer struct {
-	bytes.Buffer
-	limit int64
-	over  bool
-}
-
-func (b *limitedBuffer) Write(p []byte) (int, error) {
-	if int64(b.Len()+len(p)) > b.limit {
-		b.over = true
-		return 0, errors.New("too large")
-	}
-	return b.Buffer.Write(p)
+func (g *github) archive(repo, sha, token string, to io.Writer) error {
+	return g.do("GET", "/repos/"+repo+"/zipball/"+url.PathEscape(sha), token, nil, to)
 }
 
 type contentEntry struct {

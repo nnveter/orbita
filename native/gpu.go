@@ -278,11 +278,15 @@ type cardRoom struct {
 // gpuRoom is what a device can still give to tasks with video cards. The
 // reservation is a promise between tasks: nothing stops a program from
 // taking more memory than it asked for.
-type gpuRoom struct{ cards []cardRoom }
+type gpuRoom struct {
+	cards []cardRoom
+	// sessions NVENC still takes, -1 unknown (media.go).
+	sessions int
+}
 
 // newGPURoom offers at most limit MiB of every card, 0 for all of it.
 func newGPURoom(n Node, limit int) gpuRoom {
-	var g gpuRoom
+	g := gpuRoom{sessions: encodeSessions(n)}
 	for i, c := range n.cards() {
 		// One card is one card, whatever a device says.
 		if slices.ContainsFunc(n.cards()[:i], func(o gpuCard) bool { return o.Index == c.Index || c.UUID != "" && o.UUID == c.UUID }) {
@@ -354,7 +358,9 @@ func (g *gpuRoom) choose(j Job) []int {
 }
 
 // fits reports whether the task can start now.
-func (g *gpuRoom) fits(j Job) bool { return !j.GPU || g.choose(j) != nil }
+func (g *gpuRoom) fits(j Job) bool {
+	return !j.GPU || g.choose(j) != nil && (g.sessions != 0 || !usesNVENC(j))
+}
 
 // take reserves cards for a task and returns their numbers. A task that runs
 // already names its cards. Fresh tasks have not used memory yet, so they
@@ -362,6 +368,9 @@ func (g *gpuRoom) fits(j Job) bool { return !j.GPU || g.choose(j) != nil }
 func (g *gpuRoom) take(j Job, fresh bool) []int {
 	if !j.GPU || len(g.cards) == 0 {
 		return nil
+	}
+	if g.sessions > 0 && usesNVENC(j) {
+		g.sessions--
 	}
 	var at []int
 	for i, c := range g.cards {

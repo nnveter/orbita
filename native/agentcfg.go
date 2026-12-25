@@ -72,12 +72,13 @@ func (q *queue) videoFits(j Job, n Node) bool {
 	return g.fits(j)
 }
 
-// taskSlots is how many tasks a device may run at once.
+// taskSlots is how many tasks a device may run at once; without a setting its
+// processors and memory decide.
 func (q *queue) taskSlots(name string) int {
 	if l := q.Agents[name].MaxTasks; l > 0 {
-		return min(l, maxAssigned)
+		return l
 	}
-	return maxAssigned
+	return maxCount
 }
 
 // storageMiB is the space the storage may take on a device.

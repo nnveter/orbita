@@ -32,10 +32,8 @@ import (
 )
 
 const (
-	maxSyncRules = 200
-	maxSyncFiles = 200_000
-	syncSession  = 32 << 20 // larger files are sent in resumable sessions
-	syncTrash    = ".orbita-trash"
+	syncSession = 32 << 20 // larger files are sent in resumable sessions
+	syncTrash   = ".orbita-trash"
 )
 
 type SyncRule struct {
@@ -146,18 +144,18 @@ func (q *queue) syncAgent(w http.ResponseWriter, r *http.Request, what, device, 
 	switch what {
 	case "sync-list":
 		q.Lock()
-		out := []remoteFile{}
-		for i := range q.Files {
-			f := &q.Files[i]
-			if f.live() && f.Owner == rule.Owner && under(f.Name, rule.Folder) && f.Name != rule.Folder {
-				out = append(out, remoteFile{strings.TrimPrefix(strings.TrimPrefix(f.Name, rule.Folder), "/"), f.ID, f.Size, f.modTime().Unix()})
-			}
-		}
+		files := q.Files // replaced, never changed in place
 		q.Unlock()
-		if len(out) > maxSyncFiles {
-			http.Error(w, "В папке слишком много файлов", http.StatusBadRequest)
-			return
-		}
+		limit, _ := strconv.Atoi(query.Get("limit"))
+		out := pageOf(query.Get("after"), pageLimit(limit), func(yield func(remoteFile) bool) {
+			for i := range files {
+				f := &files[i]
+				if f.live() && f.Owner == rule.Owner && under(f.Name, rule.Folder) && f.Name != rule.Folder &&
+					!yield(remoteFile{strings.TrimPrefix(strings.TrimPrefix(f.Name, rule.Folder), "/"), f.ID, f.Size, f.modTime().Unix()}) {
+					return
+				}
+			}
+		})
 		rc.SetWriteDeadline(time.Now().Add(5 * time.Minute))
 		writeReply(w, out, nil)
 	case "sync-get":
@@ -350,6 +348,9 @@ func (q *queue) syncAction(action, id string, in *SyncRule, t *Tenant, now time.
 		if r.Folder, ok = cleanStorePath(strings.TrimPrefix(r.Folder, "folder:")); !ok || r.Folder == "" {
 			return nil, badAt("Folder", "Укажите папку хранилища")
 		}
+		if r.Way != "down" && q.holdsSource(owner, r.Folder) {
+			return nil, badAt("Folder", "Папка подключена из S3 только для чтения: доступно направление «из хранилища на устройство»")
+		}
 		if !slices.Contains([]string{"both", "up", "down"}, r.Way) {
 			return nil, badAt("Way", "Направление — both, up или down")
 		}
@@ -384,9 +385,6 @@ func (q *queue) syncAction(action, id string, in *SyncRule, t *Tenant, now time.
 		if at >= 0 {
 			db.SyncRules[at] = r
 		} else {
-			if len(db.SyncRules) >= maxSyncRules {
-				return nil, bad("Слишком много синхронизаций")
-			}
 			db.SyncRules = append(db.SyncRules, r)
 		}
 		return map[string]string{"ID": r.ID}, q.save(db)
@@ -621,9 +619,6 @@ func scanLocal(dir string, exclude []string) (map[string]localFile, []string, er
 		if err != nil {
 			return err
 		}
-		if len(out) >= maxSyncFiles {
-			return errors.New("в папке слишком много файлов")
-		}
 		out[rel] = localFile{info.Size(), info.ModTime().UnixNano()}
 		return nil
 	})
@@ -670,13 +665,15 @@ func (s *syncer) round(ctx context.Context, r SyncRule, dir string) (rep syncRep
 	if err != nil {
 		return fail(err)
 	}
-	resp, err := s.call(ctx, "GET", "list", r, nil, nil, 0)
-	if err != nil {
-		return fail(err)
-	}
-	var list []remoteFile
-	err = json.NewDecoder(resp.Body).Decode(&list)
-	resp.Body.Close()
+	list, err := allPages(func(after string) ([]remoteFile, error) {
+		resp, err := s.call(ctx, "GET", "list", r, url.Values{"after": {after}, "limit": {fmt.Sprint(agentPage)}}, nil, 0)
+		if err != nil {
+			return nil, err
+		}
+		defer resp.Body.Close()
+		var out []remoteFile
+		return out, json.NewDecoder(resp.Body).Decode(&out)
+	})
 	if err != nil {
 		return fail(err)
 	}

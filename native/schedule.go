@@ -7,7 +7,6 @@ package main
 import (
 	"crypto/rand"
 	"encoding/json"
-	"fmt"
 	"log"
 	"slices"
 	"strings"
@@ -18,8 +17,6 @@ import (
 // stateTemplate marks tasks kept only as the pattern of a schedule: they
 // never ran and are not shown.
 const stateTemplate = "template"
-
-const maxSchedules = 200
 
 // Schedule repeats tasks: they stay as the pattern of the runs.
 type Schedule struct {
@@ -106,9 +103,6 @@ func (q *queue) newSchedule(cron string, o scheduleOptions, owner string, jobs [
 	next, err := nextRuns(cron, o.Zone, now, 1)
 	if err != nil {
 		return Schedule{}, err
-	}
-	if len(q.Schedules) >= maxSchedules {
-		return Schedule{}, badAt("Cron", fmt.Sprintf("Допускается не более %d расписаний", maxSchedules))
 	}
 	s := Schedule{ID: rand.Text(), Cron: strings.Join(strings.Fields(cron), " "), Owner: owner, Next: next[0], Created: now.Unix(), scheduleOptions: o}
 	if len(jobs) > 0 {
@@ -258,9 +252,10 @@ func (q *queue) runsOf(j Job, whole bool) []Job {
 		return []Job{j}
 	}
 	var out []Job
-	for _, x := range q.Jobs {
+	for at := range q.Jobs {
+		x := &q.Jobs[at]
 		if x.Series == j.Series && x.Parent == "" {
-			out = append(out, x)
+			out = append(out, *x)
 		}
 	}
 	slices.SortStableFunc(out, func(a, b Job) int { return a.Variant - b.Variant })

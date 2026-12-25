@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"io"
 	"os"
 	"os/exec"
 	"path"
@@ -51,8 +52,6 @@ func unmountUnder(dir string) {
 	}
 }
 
-const mountBlock = 1 << 20
-
 // storeFS is a folder of the storage as it was at the start, with the changes
 // this run makes.
 type storeFS struct {
@@ -60,46 +59,7 @@ type storeFS struct {
 	ctx   context.Context
 	stage string // files being written
 	mu    sync.Mutex
-	cache map[blockKey][]byte
-	order []blockKey
 	err   error // the first failed save
-}
-
-type blockKey struct {
-	id string
-	n  int64
-}
-
-// block reads one block of a file through a small cache, with the next one
-// read ahead by the kernel's own requests.
-func (s *storeFS) block(id string, n int64) ([]byte, error) {
-	k := blockKey{id, n}
-	s.mu.Lock()
-	if b, ok := s.cache[k]; ok {
-		s.mu.Unlock()
-		return b, nil
-	}
-	s.mu.Unlock()
-	var b []byte
-	var err error
-	for try := range 4 {
-		if b, err = s.api.read(s.ctx, id, n*mountBlock, mountBlock); err == nil || s.ctx.Err() != nil {
-			break
-		}
-		time.Sleep(time.Duration(try+1) * 500 * time.Millisecond)
-	}
-	if err != nil {
-		return nil, err
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if len(s.order) >= 64 {
-		delete(s.cache, s.order[0])
-		s.order = s.order[1:]
-	}
-	s.cache[k] = b
-	s.order = append(s.order, k)
-	return b, nil
 }
 
 type dirNode struct {
@@ -118,6 +78,8 @@ type fileNode struct {
 	local string
 	dirty bool
 	open  int
+	// data reads the stored contents; it goes with the ID of file.
+	data *rangeFile
 }
 
 var (
@@ -346,6 +308,10 @@ func (f *fileNode) Open(_ context.Context, flags uint32) (fs.FileHandle, uint32,
 func (f *fileNode) Read(_ context.Context, _ fs.FileHandle, dest []byte, off int64) (fuse.ReadResult, syscall.Errno) {
 	f.mu.Lock()
 	local, file := f.local, f.file
+	if local == "" && (f.data == nil || f.data.id != file.ID) {
+		f.data = f.s.api.ranged(f.s.ctx, file)
+	}
+	data := f.data
 	f.mu.Unlock()
 	if local != "" {
 		h, err := os.Open(local)
@@ -356,20 +322,10 @@ func (f *fileNode) Read(_ context.Context, _ fs.FileHandle, dest []byte, off int
 		n, _ := h.ReadAt(dest, off)
 		return fuse.ReadResultData(dest[:n]), 0
 	}
-	n := 0
-	for n < len(dest) && off < file.Size {
-		b, err := f.s.block(file.ID, off/mountBlock)
-		if err != nil {
-			f.s.api.r.sys("Чтение %s прервано: %v", f.rel, err)
-			return nil, syscall.EIO
-		}
-		at := off % mountBlock
-		if at >= int64(len(b)) {
-			break
-		}
-		k := copy(dest[n:], b[at:])
-		n += k
-		off += int64(k)
+	n, err := data.ReadAt(dest, off)
+	if err != nil && err != io.EOF {
+		f.s.api.r.sys("Чтение %s прервано: %v", f.rel, err)
+		return nil, syscall.EIO
 	}
 	return fuse.ReadResultData(dest[:n]), 0
 }
@@ -448,7 +404,7 @@ func (a mountAPI) mount(ctx context.Context, dir string) (func(bool) error, erro
 		return nil, err
 	}
 	ctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
-	s := &storeFS{api: a, ctx: ctx, stage: stage, cache: map[blockKey][]byte{}}
+	s := &storeFS{api: a, ctx: ctx, stage: stage}
 	root := &dirNode{s: s}
 	second := time.Second
 	server, err := fs.Mount(dir, root, &fs.Options{EntryTimeout: &second, AttrTimeout: &second, MountOptions: fuse.MountOptions{

@@ -29,6 +29,8 @@ cluster check FILE.yaml|template:ID        check without starting anything
 cluster export ID [-json] [-o FILE]        a task or a chain as a description
 cluster templates [TEXT]                   templates open to you
 cluster logs ID [-part N]                  the log of a task
+cluster redo ID [-stage NAME] [PART...]    run parts of a task or of a stage of a
+                                           chain again, without names those that failed
 
   -p NAME=VALUE     a parameter; lists and ranges as JSON; may be repeated
   -params FILE      parameters from a JSON file
@@ -130,6 +132,7 @@ func runCLI(cmd string, args []string) {
 	asJSON := f.Bool("json", false, "export as JSON")
 	output := f.String("o", "", "file for the description")
 	part := f.Int("part", 0, "part of the task")
+	stage := f.String("stage", "", "stage of a chain")
 	pos := parseMixed(f, args)
 	u, err := url.Parse(strings.TrimRight(*base, "/"))
 	if err != nil || u.Scheme != "https" && !(u.Scheme == "http" && localHost(u.Hostname())) {
@@ -165,6 +168,16 @@ func runCLI(cmd string, args []string) {
 		a.Part = *part
 		if err = c.work(a, &out); err == nil {
 			fmt.Print(out.Text)
+		}
+	case "redo":
+		if len(pos) == 0 {
+			log.Fatal(runUsage)
+		}
+		a := workRequest{Action: "chain-redo", ID: pos[0], Stage: *stage}
+		a.Parts = pos[1:]
+		var out any
+		if err = c.work(a, &out); err == nil {
+			fmt.Println("части поставлены в очередь")
 		}
 	case "run", "check":
 		if *paramFile != "" {
@@ -246,22 +259,27 @@ func (c runClient) prepare(req *workRequest, source, project string) error {
 		if err != nil {
 			return bad("program.file: " + err.Error())
 		}
-		var data []byte
-		file := filepath.Base(at)
+		file, send := filepath.Base(at), at
 		if info.IsDir() {
-			var secrets []string
-			if data, secrets, err = packProject(at); err != nil {
+			tmp, err := os.CreateTemp("", "orbita-project-*.zip")
+			if err != nil {
 				return err
 			}
-			file = "project.zip"
+			defer os.Remove(tmp.Name())
+			secrets, err := packProject(at, tmp)
+			if e := tmp.Close(); err == nil {
+				err = e
+			}
+			if err != nil {
+				return err
+			}
+			file, send = "project.zip", tmp.Name()
 			if len(secrets) > 0 {
 				log.Printf("не отправлены файлы, похожие на секреты: %s", strings.Join(secrets, ", "))
 			}
-		} else if data, err = os.ReadFile(at); err != nil {
-			return err
 		}
-		var kept struct{ Module, File string }
-		if err := c.work(workRequest{Action: "module", File: file, Binary: data}, &kept); err != nil {
+		kept, err := c.program(file, send)
+		if err != nil {
 			return err
 		}
 		p["file"], p["module"] = kept.File, kept.Module
@@ -548,4 +566,39 @@ func (c runClient) templates(q string) error {
 		fmt.Printf("template:%s\n  %s\n  параметры: %s\n", t.ID, t.Name, strings.Join(ps, ", "))
 	}
 	return nil
+}
+
+// program sends a file in parts and gives the module that stands for it.
+func (c runClient) program(name, path string) (keptProgram, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return keptProgram{}, err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return keptProgram{}, err
+	}
+	return sendProgram(func(query string, body io.Reader, size int64, out any) error {
+		req, err := http.NewRequest("POST", c.base+"/work/program?"+query, body)
+		if err != nil {
+			return err
+		}
+		req.ContentLength = size
+		req.Header.Set("Authorization", "Bearer "+c.key)
+		resp, err := slowClient.Do(req)
+		if err != nil {
+			return err
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode == 200 {
+			return json.NewDecoder(resp.Body).Decode(out)
+		}
+		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 1000))
+		err = errors.New(strings.TrimSpace(string(msg)))
+		if resp.StatusCode < 500 {
+			err = refusal{err}
+		}
+		return err
+	}, name, f, info.Size())
 }

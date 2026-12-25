@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 )
 
 // defaultChunkMiB is the part size of uploads from the settings; 0 chooses
@@ -27,6 +28,8 @@ func (q *queue) applySettings() {
 	}
 	q.logLimit.Store(int64(q.Settings.LogMiB) << 20)
 	defaultChunkMiB.Store(int64(q.Settings.ChunkMiB))
+	l := q.Settings.Limits.filled()
+	currentLimits.Store(&l)
 }
 
 func (q *queue) maxVersions() int {
@@ -78,7 +81,8 @@ func (q *queue) pruneHistory(now time.Time) {
 	q.lastPrune = now
 	limit := now.Add(-time.Duration(days) * 24 * time.Hour).Unix()
 	old, kept := map[string]bool{}, q.neededRuns()
-	for _, j := range q.Jobs {
+	for at := range q.Jobs {
+		j := &q.Jobs[at]
 		if j.Parent == "" && j.State != "pending" && j.Finished > 0 && j.Finished < limit && !kept[j.ID] {
 			old[j.ID] = true
 		}
@@ -89,7 +93,7 @@ func (q *queue) pruneHistory(now time.Time) {
 // defaultCopies is the number of copies of stored files unless a folder
 // says otherwise. Called with q locked.
 func (q *queue) defaultCopies() int {
-	if c := q.Settings.Copies; c >= 1 && c <= maxCopies {
+	if c := q.Settings.Copies; c >= 1 && c <= maxCount {
 		return c
 	}
 	return defaultReplicas
@@ -118,10 +122,11 @@ func (q *queue) settingsView() map[string]any {
 		"Database": q.backendName(),
 		"Name":     q.Settings.Name, "PublicURL": q.Settings.PublicURL, "Copies": q.defaultCopies(), "TrashDays": int(q.trashKeep().Hours() / 24),
 		"SetupDone": q.Settings.SetupDone || q.Settings.Onboarded || len(q.Jobs) > 0 || len(q.Files) > 0 || len(q.Projects) > 0, "Domain": q.domain, "State": q.file,
-		"Encrypted": q.StorageKey != "", "MaxCopies": maxCopies,
+		"Encrypted": q.StorageKey != "", "MaxCopies": maxCount,
 		"DomainSetting": q.Settings.Domain, "EnvDomain": q.envDomain, "ChunkMiB": q.Settings.ChunkMiB, "Versions": q.maxVersions(),
 		"ScrubMinutes": q.scrubEvery(), "ScrubCopies": q.scrubCopies(), "SleepMinutes": int(q.sleepAfter().Minutes()), "HistoryDays": q.Settings.HistoryDays,
 		"SharedKey": q.sharedKey, "Onboarded": q.Settings.Onboarded, "Notify": q.Settings.Notify, "AgentUpdates": !q.Settings.NoAgentUpdates,
+		"Limits": q.Settings.Limits.filled(), "DefaultLimits": defaultLimits,
 		"Raw": q.Settings, "Security": securityView(q.Security),
 	}
 }
@@ -134,7 +139,7 @@ func (q *queue) clusterSettings(s *Settings) (any, error) {
 	}
 	s.Name = strings.TrimSpace(s.Name)
 	s.PublicURL = strings.TrimRight(strings.TrimSpace(s.PublicURL), "/")
-	if len(s.Name) > 64 || strings.ContainsAny(s.Name, "<>\"'&\x00\n\r") {
+	if utf8.RuneCountInString(s.Name) > 64 || strings.ContainsAny(s.Name, "<>\"'&\x00\n\r") {
 		return nil, bad("Название кластера — до 64 символов")
 	}
 	if s.PublicURL != "" {
@@ -143,8 +148,8 @@ func (q *queue) clusterSettings(s *Settings) (any, error) {
 			return nil, bad("Публичный адрес вида https://cluster.example.com")
 		}
 	}
-	if s.Copies < 1 || s.Copies > maxCopies {
-		return nil, bad(fmt.Sprintf("Копий по умолчанию — от 1 до %d", maxCopies))
+	if s.Copies < 1 || s.Copies > maxCount {
+		return nil, bad("Копий по умолчанию — от 1")
 	}
 	if s.TrashDays < 1 || s.TrashDays > 365 {
 		return nil, bad("Срок хранения в корзине — от 1 до 365 дней")
@@ -168,12 +173,15 @@ func (q *queue) clusterSettings(s *Settings) (any, error) {
 		return nil, bad("Засыпание проекта — от 1 минуты до суток")
 	case s.Peer != "" && s.Peer != "on" && s.Peer != "off":
 		return nil, bad("Обмен между устройствами: on, off или пусто")
-	case s.SiteSpread < 0 || s.SiteSpread > maxCopies:
-		return nil, bad(fmt.Sprintf("Площадок для копий — до %d", maxCopies))
+	case s.SiteSpread < 0 || s.SiteSpread > maxCount:
+		return nil, bad("Число площадок не может быть отрицательным")
 	case s.LogDays < 0 || s.LogDays > 3650 || s.LogMiB < 0 || s.LogMiB > 1024:
 		return nil, bad("Журналы запусков — до 10 лет и до 1024 МиБ на попытку")
 	case s.HistoryDays < 0 || s.HistoryDays > 3650:
 		return nil, bad("История задач — до 10 лет")
+	}
+	if err := s.Limits.check(); err != nil {
+		return nil, err
 	}
 	s.Notify = strings.TrimSpace(s.Notify)
 	if err := validNotify(s.Notify, true); err != nil {
@@ -208,16 +216,13 @@ func (q *queue) serveBackup(w http.ResponseWriter) {
 	w.Write(data)
 }
 
-// maxActive bounds tasks and parts that wait or run; finished ones do not
-// count, the history setting removes them.
-const maxActive = 20000
-
-// roomFor reports whether n more tasks or parts fit in the queue. Called
+// roomFor reports whether n more tasks or parts fit in the queue; finished
+// ones do not count, the history setting removes them. Called
 // with q locked.
 func (q *queue) roomFor(n int) error {
 	active := len(q.index().pending)
-	if active+n > maxActive {
-		return bad(fmt.Sprintf("В очереди %d ожидающих задач и частей; допускается до %d. Дождитесь выполнения или отмените часть задач.", active, maxActive))
+	if room := limits().Queue; n > room || active > room-n {
+		return bad(fmt.Sprintf("В очереди %d ожидающих задач и частей; допускается до %d. Дождитесь выполнения или увеличьте предел в «Настройки → Пределы».", active, room))
 	}
 	return nil
 }

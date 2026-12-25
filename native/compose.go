@@ -34,6 +34,7 @@ type composeRequest struct {
 	Databases []string
 	DiskMiB   int // of every new disk, 1 GiB by default
 	Binary    []byte
+	Module    string // an archive uploaded before
 	Repo      string
 	Branch    string
 	Token     string
@@ -225,7 +226,7 @@ func readCompose(a composeRequest) (composePlan, error) {
 				if s.Build != "/" && !relPath(s.Build) || !relPath(s.Dockerfile) {
 					bad(v, "build", "папка сборки должна находиться внутри проекта")
 				}
-				if len(a.Binary) == 0 && a.Repo == "" {
+				if len(a.Binary) == 0 && a.Module == "" && a.Repo == "" {
 					bad(v, "build", "для сборки приложите архив проекта или укажите репозиторий GitHub")
 				}
 			case "command", "entrypoint":
@@ -456,8 +457,8 @@ func readCompose(a composeRequest) (composePlan, error) {
 			s.Notes = append(s.Notes, "Образ собирается из исходников, имя image не используется")
 			s.Image = ""
 		}
-		if s.Replicas < 1 || s.Replicas > maxReplicas {
-			bad(n, "deploy.replicas", fmt.Sprintf("копий — от 1 до %d", maxReplicas))
+		if s.Replicas < 1 || s.Replicas > maxCount {
+			bad(n, "deploy.replicas", "копий — от 1")
 		}
 		if len(s.Disks) > 0 && s.Replicas > 1 {
 			bad(n, "volumes", "сервис с томом работает в одной копии: несколько копий писали бы в одни файлы")
@@ -753,9 +754,9 @@ func (q *queue) composeAPI(r *http.Request, who role, a composeRequest) (any, er
 			Container: Container{Builder: "image", Image: s.Image, Port: s.Port, Cmd: s.Command, Entry: s.Entry, Worker: s.Worker, HealthCmd: s.HealthCmd}}
 		if s.Build != "" {
 			x.Builder, x.Image, x.Dockerfile, x.Root = "dockerfile", "", s.Dockerfile, strings.Trim(s.Build, "/")
-			x.Binary, x.Repo, x.Branch, x.Token = a.Binary, a.Repo, a.Branch, a.Token
+			x.Binary, x.Module, x.Repo, x.Branch, x.Token = a.Binary, a.Module, a.Repo, a.Branch, a.Token
 			if x.Repo != "" {
-				x.Binary = nil
+				x.Binary, x.Module = nil, ""
 			}
 		}
 		res, err := q.createProject(r, who, owner, x)

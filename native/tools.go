@@ -16,7 +16,7 @@ import (
 
 /* Requirements like python>=3.12 */
 
-var toolPattern = regexp.MustCompile(`^([a-z][a-z0-9_.+-]{0,30}?)\s*(?:(==|>=|<=|>|<|=)\s*([0-9]+(?:\.[0-9]+){0,3}))?$`)
+var toolPattern = regexp.MustCompile(`^([a-z][a-z0-9_.+-]{0,47}?)\s*(?:(==|>=|<=|>|<|=)\s*([0-9]+(?:\.[0-9]+){0,3}))?$`)
 
 func parseTool(s string) (name, op, version string, ok bool) {
 	m := toolPattern.FindStringSubmatch(strings.ToLower(strings.TrimSpace(s)))
@@ -24,6 +24,13 @@ func parseTool(s string) (name, op, version string, ok bool) {
 		return "", "", "", false
 	}
 	return m[1], m[2], m[3], true
+}
+
+// validTool accepts a requirement or several joined by "|", one of which is
+// enough.
+func validTool(s string) bool {
+	list := strings.Split(s, "|")
+	return len(list) <= 20 && !slices.ContainsFunc(list, func(x string) bool { _, _, _, ok := parseTool(x); return !ok })
 }
 
 // versionCompare compares versions by the numbers both have: 3.12.4 is equal
@@ -73,6 +80,7 @@ func probes() []probe {
 	p := []probe{
 		{"node", [][]string{{"node", "--version"}}, nil},
 		{"ffmpeg", [][]string{{"ffmpeg", "-version"}}, regexp.MustCompile(`version n?(\d+(?:\.\d+){0,3})`)},
+		{"ffprobe", [][]string{{"ffprobe", "-version"}}, regexp.MustCompile(`version n?(\d+(?:\.\d+){0,3})`)},
 		{"blender", append([][]string{{"blender", "--version"}}, blenderPaths()...), regexp.MustCompile(`Blender (\d+(?:\.\d+){1,3})`)},
 		{"rocm", append([][]string{{"hipconfig", "--version"}}, installed("--version", "/opt/rocm*/bin/hipconfig", filepath.Join(os.Getenv("ProgramFiles"), "AMD", "ROCm", "*", "bin", "hipconfig.exe"))...), nil},
 		{"oneapi", append([][]string{{"icpx", "--version"}}, installed("--version", "/opt/intel/oneapi/compiler/latest/bin/icpx", filepath.Join(os.Getenv("ProgramFiles(x86)"), "Intel", "oneAPI", "compiler", "latest", "bin", "icpx.exe"))...), nil},
@@ -134,6 +142,10 @@ type toolChest struct {
 	found map[string][]foundTool
 	at    time.Time
 	busy  bool
+	// codecs are what the FFmpeg of the device really does (media.go).
+	codecs   map[string][]foundTool
+	codecsOf string
+	codecsAt time.Time
 }
 
 var toolbox toolChest
@@ -149,8 +161,12 @@ func (c *toolChest) look(every time.Duration) {
 	go func() {
 		found := findTools(probes())
 		c.Lock()
+		c.found, c.at = found, time.Now()
+		c.Unlock()
+		c.media(found)
+		c.Lock()
 		defer c.Unlock()
-		c.found, c.at, c.busy = found, time.Now(), false
+		c.busy = false
 	}()
 }
 
@@ -222,6 +238,12 @@ func (c *toolChest) report() (map[string][]string, int64) {
 			out[name] = append(out[name], f.version)
 		}
 	}
+	if len(c.found["ffmpeg"]) > 0 && c.codecs == nil && runtime.GOOS != "android" {
+		out[mediaPending] = []string{"0"}
+	}
+	for name, list := range c.codecs {
+		out[name] = []string{list[0].version}
+	}
 	return out, c.at.Unix()
 }
 
@@ -280,6 +302,13 @@ func toolPath(j Job, name string) string {
 // earlier versions do not say what they have. Called with q locked.
 func lacksTool(j Job, n Node) string {
 	for _, t := range j.Tools {
+		if any := strings.Split(t, "|"); len(any) > 1 {
+			one := j
+			if !slices.ContainsFunc(any, func(x string) bool { one.Tools = []string{x}; return lacksTool(one, n) == "" }) {
+				return "нет ни одного из: " + strings.Join(any, ", ")
+			}
+			continue
+		}
 		name, op, v, ok := parseTool(t)
 		if !ok {
 			continue

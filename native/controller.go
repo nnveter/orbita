@@ -37,14 +37,18 @@ const (
 	sharedWait = 90 * time.Second
 )
 
+// The state of Main is kept only in PostgreSQL. A JSON file at -state is a
+// source for the first start with an empty database.
+var errNoDatabase = errors.New("ORBITA_DATABASE_URL is not set: Main keeps its state only in PostgreSQL (postgresql://USER:PASSWORD@HOST:5432/DATABASE). An existing jobs.json is imported on the first start with an empty database. See section 2.6 of the manual")
+
 var errMainBusy = errors.New("another Main already owns this PostgreSQL schema")
 
 func openController(ctx context.Context, file, dsn, admin, worker string, ha bool) (*queue, error) {
+	if strings.TrimSpace(dsn) == "" {
+		return nil, errNoDatabase
+	}
 	if !ha {
 		return openQueueWithDatabase(file, dsn)
-	}
-	if dsn == "" {
-		return nil, errors.New("-ha requires ORBITA_DATABASE_URL and a shared -state directory")
 	}
 	state := ""
 	var seen string

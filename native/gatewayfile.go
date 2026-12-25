@@ -48,7 +48,7 @@ func (q *queue) gatewayFile(w http.ResponseWriter, r *http.Request) {
 	token := q.fileToken(d.file, now.Add(time.Hour))
 	q.Lock()
 	f := q.storedFile(d.file)
-	if f == nil {
+	if f == nil || f.Remote != nil { // Main reads buckets itself
 		q.Unlock()
 		http.NotFound(w, r)
 		return

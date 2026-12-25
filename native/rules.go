@@ -21,6 +21,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // Launch is work to start later: tasks to repeat are kept by schedules
@@ -81,7 +82,6 @@ type ruleLogEntry struct {
 }
 
 const (
-	maxRules    = 200
 	maxRuleLog  = 50
 	ruleActive  = 5
 	ruleHour    = 120
@@ -191,7 +191,7 @@ func (q *queue) ruleEvents(r *Rule, origins func() map[string][]string, now time
 		}
 		for i := range q.Files {
 			f := &q.Files[i]
-			if trial[f.ID] {
+			if trial[f.ID] || fullOf(f.Name) != "" {
 				continue // a trial sets nothing else off
 			}
 			if f.Created < r.Cursor || !f.live() || f.Owner != r.Owner || !under(f.Name, r.Folder) || r.Flat && parentOf(f.Name) != r.Folder || !matchExt(f.Name, r.Exts) {
@@ -637,10 +637,8 @@ func (q *queue) ruleAction(action, id string, in *Rule, t *Tenant, now time.Time
 			if r.Launch.Text == "…" {
 				r.Launch.Text, r.Launch.Modules = old.Launch.Text, old.Launch.Modules
 			}
-		} else if len(q.Rules) >= maxRules {
-			return nil, bad("Слишком много правил")
 		}
-		if r.Name = strings.TrimSpace(r.Name); r.Name == "" || len(r.Name) > 100 {
+		if r.Name = strings.TrimSpace(r.Name); r.Name == "" || utf8.RuneCountInString(r.Name) > 100 {
 			return nil, badAt("Name", "Название правила — до 100 символов")
 		}
 		if r.MaxActive < 0 || r.MaxActive > 100 || r.MaxHour < 0 || r.MaxHour > 2000 {

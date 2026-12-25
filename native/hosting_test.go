@@ -297,7 +297,7 @@ func TestServiceValidation(t *testing.T) {
 		{Action: "create", Name: "Bad_Name", Kind: "app", File: "a.py", Resources: Resources{0, 128}, Replicas: 1, Binary: bin},
 		{Action: "create", Name: "ok", Kind: "docker", File: "a.py", Resources: Resources{0, 128}, Replicas: 1, Binary: bin},
 		{Action: "create", Name: "ok", Kind: "app", File: "a.zip", Resources: Resources{0, 128}, Replicas: 1, Binary: bin},
-		{Action: "create", Name: "ok", Kind: "app", File: "a.py", Resources: Resources{0, 128}, Replicas: 17, Binary: bin},
+		{Action: "create", Name: "ok", Kind: "app", File: "a.py", Resources: Resources{0, 128}, Replicas: 0, Binary: bin},
 		{Action: "create", Name: "ok", Kind: "app", File: "a.py", Resources: Resources{0, 128}, Replicas: 1, Binary: bin, Env: map[string]string{"BAD-KEY": "x"}},
 		{Action: "create", Name: "ok", Kind: "app", File: "a.py", Resources: Resources{0, 128}, Replicas: 1},
 	}

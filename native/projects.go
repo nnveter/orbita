@@ -31,9 +31,6 @@ import (
 )
 
 const (
-	maxProjects    = 100
-	maxSource      = 256 << 20 // repository archive
-	maxArtifact    = 512 << 20 // build output
 	keepDeploys    = 20
 	keepPreviews   = 3
 	previewMaxAge  = 7 * 24 * time.Hour
@@ -210,6 +207,8 @@ type Settings struct {
 	// Peer: exchange between devices, "on" for all, "off", or "" as each
 	// agent was started.
 	Peer string `json:",omitempty"`
+	// Limits guard memory and disks (limits.go).
+	Limits Limits `json:",omitzero"`
 }
 
 func (q *queue) project(id string) *Project {
@@ -327,11 +326,14 @@ func detect(files []string, read func(string) []byte) preset {
 // zipListing reads root names and small files from an uploaded archive,
 // looking through a single top-level folder the way agents unpack it.
 func zipListing(data []byte, root string) ([]string, func(string) []byte) {
-	none := func(string) []byte { return nil }
 	r, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
 	if err != nil {
-		return nil, none
+		return nil, func(string) []byte { return nil }
 	}
+	return zipNames(r, root)
+}
+
+func zipNames(r *zip.Reader, root string) ([]string, func(string) []byte) {
 	strip := commonTop(r.File)
 	base := strings.Trim(root, "/")
 	if base != "" {
@@ -412,6 +414,7 @@ type projectRequest struct {
 	Scale                           Scale
 	Container
 	Binary         []byte
+	Module         string // an archive uploaded before (code.go)
 	File           string
 	Domain, Prefix string
 	Strip, Force   bool
@@ -478,7 +481,8 @@ func (q *queue) projectUsage(projects []Project, services []Service, domains []D
 func (q *queue) buildMinutes(owner string, now time.Time) int {
 	day := now.Add(-24 * time.Hour).Unix()
 	ms := int64(0)
-	for _, j := range q.Jobs {
+	for at := range q.Jobs {
+		j := &q.Jobs[at]
 		if j.Kind == "build" && j.Finished > day {
 			if d := q.deployment(j.Deploy); d != nil && d.Owner == owner {
 				ms += j.DurationMS
@@ -522,8 +526,8 @@ func settingsFrom(p *Project, a projectRequest) error {
 	if a.OS != "" && a.OS != "linux" && a.OS != "windows" && a.OS != "darwin" {
 		return bad("ОС: linux, windows, darwin или любая")
 	}
-	if a.Replicas < 1 || a.Replicas > maxReplicas || a.MaxReplicas < 0 || a.MaxReplicas > maxReplicas || a.CPU < 0 || a.CPU > 64 || a.MiB < 16 || a.MiB > 1<<20 {
-		return bad("Допустимо от 1 до 16 копий, от 0 до 64 CPU и не менее 16 МиБ памяти")
+	if a.Replicas < 1 || a.Replicas > maxCount || a.MaxReplicas < 0 || a.MaxReplicas > maxCount || a.CPU < 0 || a.CPU > 64 || a.MiB < 16 || a.MiB > 1<<20 {
+		return bad("Допустимо от 1 копии, от 0 до 64 CPU и не менее 16 МиБ памяти")
 	}
 	if a.BuildMiB == 0 {
 		a.BuildMiB = defaultBuildMB
@@ -624,8 +628,17 @@ func (q *queue) detectProject(a projectRequest) (any, error) {
 	if !relPath(root) {
 		return nil, bad("Некорректная папка проекта")
 	}
-	if len(a.Binary) > 0 {
-		files, read := zipListing(a.Binary, root)
+	if len(a.Binary) > 0 || a.Module != "" {
+		var files []string
+		var read func(string) []byte
+		if a.Module != "" {
+			if z, drop, err := q.openZip(a.Module); err == nil {
+				defer drop()
+				files, read = zipNames(z, root)
+			}
+		} else {
+			files, read = zipListing(a.Binary, root)
+		}
 		if files == nil {
 			return detect([]string{cleanFile(a.File)}, func(string) []byte { return nil }), nil
 		}
@@ -679,14 +692,10 @@ func (q *queue) createProject(r *http.Request, who role, owner string, a project
 		p.Token = q.seal.seal(a.Token)
 		p.LastSHA = commit.SHA
 		p.HookSecret = rand.Text() + rand.Text()
-	} else if len(a.Binary) == 0 && !(a.Kind == "docker" && a.Builder == "image") {
+	} else if len(a.Binary) == 0 && a.Module == "" && !(a.Kind == "docker" && a.Builder == "image") {
 		return nil, bad("Укажите репозиторий GitHub, загрузите архив проекта или выберите готовый образ")
 	}
 	q.Lock()
-	if len(q.Projects) >= maxProjects {
-		q.Unlock()
-		return nil, bad("Достигнут предел в 100 проектов")
-	}
 	if q.projectByName(a.Name) != nil || q.serviceByName(a.Name) != nil {
 		q.Unlock()
 		return nil, bad("Проект или сервис с таким именем уже существует")
@@ -721,17 +730,22 @@ func (q *queue) createProject(r *http.Request, who role, owner string, a project
 			}
 		}
 		q.updateProject(p.ID, func(x *Project) { x.HookError = hookErr })
-		d, err := q.newDeployment(p.ID, "production", p.Branch, commit, 0, "github", nil)
+		d, err := q.newDeployment(p.ID, "production", p.Branch, commit, 0, "github", "")
 		if err != nil {
 			return nil, err
 		}
 		return map[string]string{"ID": p.ID, "Deployment": d.ID}, nil
 	}
-	origin := "upload"
-	if len(a.Binary) == 0 {
-		origin = "image"
+	origin, code := "image", ""
+	if len(a.Binary) > 0 || a.Module != "" {
+		if origin, code, err = "upload", "", nil; true {
+			code, err = q.takeCode(a.Binary, a.Module, owner)
+		}
+		if err != nil {
+			return nil, err
+		}
 	}
-	d, err := q.newDeployment(p.ID, "production", "", commitInfo{}, 0, origin, a.Binary)
+	d, err := q.newDeployment(p.ID, "production", "", commitInfo{}, 0, origin, code)
 	if err != nil {
 		return nil, err
 	}
@@ -805,7 +819,7 @@ func (q *queue) updateProject(id string, f func(*Project)) {
 }
 
 // newDeployment registers a deployment and starts its pipeline.
-func (q *queue) newDeployment(projectID, target, branch string, c commitInfo, pr int, origin string, upload []byte) (Deployment, error) {
+func (q *queue) newDeployment(projectID, target, branch string, c commitInfo, pr int, origin, code string) (Deployment, error) {
 	q.Lock()
 	p := q.project(projectID)
 	if p == nil {
@@ -817,14 +831,9 @@ func (q *queue) newDeployment(projectID, target, branch string, c commitInfo, pr
 		State: "queued", Created: time.Now().Unix()}
 	d.Alias = p.Name + "-" + strings.ToLower(d.ID[:6])
 	if origin == "upload" {
-		if len(upload) == 0 || len(upload) > maxCode {
+		if d.Code = code; code == "" {
 			q.Unlock()
-			return Deployment{}, bad("Архив проекта до 32 МиБ")
-		}
-		d.Code = digest(upload)
-		if err := q.keepModule(upload); err != nil {
-			q.Unlock()
-			return Deployment{}, err
+			return Deployment{}, bad("Загрузите архив проекта")
 		}
 		d.Message = "Загружен архив"
 	}
@@ -859,16 +868,12 @@ func (q *queue) runDeployment(id string) {
 	q.Unlock()
 	if dep.Code == "" && dep.Origin == "github" {
 		q.ghStatus(proj, dep, "pending", "Загрузка исходников")
-		data, err := q.gh.archive(proj.Repo, dep.SHA, token, maxSource)
+		code, err := q.repoArchive(proj.Repo, dep.SHA, token, dep.Owner, false)
 		if err != nil {
 			q.failDeployment(id, "Не удалось скачать репозиторий: "+err.Error())
 			return
 		}
-		dep.Code = digest(data)
-		if err := q.keepModule(data); err != nil {
-			q.failDeployment(id, err.Error())
-			return
-		}
+		dep.Code = code
 	}
 	q.Lock()
 	defer q.Unlock()
@@ -1175,9 +1180,12 @@ func (q *queue) changeProject(r *http.Request, who role, owner string, a project
 	q.Unlock()
 	switch a.Action {
 	case "deploy":
-		if len(a.Binary) > 0 {
-			d, err := q.newDeployment(proj.ID, "production", "", commitInfo{}, 0, "upload", a.Binary)
-			return d, err
+		if len(a.Binary) > 0 || a.Module != "" {
+			code, err := q.takeCode(a.Binary, a.Module, owner)
+			if err != nil {
+				return nil, err
+			}
+			return q.newDeployment(proj.ID, "production", "", commitInfo{}, 0, "upload", code)
 		}
 		return q.deployLatest(proj, a.Branch)
 	case "branches":
@@ -1217,9 +1225,9 @@ func (q *queue) changeProject(r *http.Request, who role, owner string, a project
 			return nd, err
 		}
 		if old.Origin == "image" {
-			return q.newDeployment(proj.ID, old.Target, "", c, 0, "image", nil)
+			return q.newDeployment(proj.ID, old.Target, "", c, 0, "image", "")
 		}
-		return q.newDeployment(proj.ID, old.Target, old.Branch, c, old.PR, "github", nil)
+		return q.newDeployment(proj.ID, old.Target, old.Branch, c, old.PR, "github", "")
 	}
 	q.Lock()
 	defer q.Unlock()
@@ -1816,7 +1824,7 @@ func (q *queue) githubHook(w http.ResponseWriter, r *http.Request, id string) {
 	dup := slices.ContainsFunc(q.Deployments, func(d Deployment) bool { return d.Project == id && d.SHA == c.SHA && d.Target == target })
 	q.Unlock()
 	if !dup {
-		if _, err := q.newDeployment(id, target, branch, c, pr, "github", nil); err != nil {
+		if _, err := q.newDeployment(id, target, branch, c, pr, "github", ""); err != nil {
 			log.Print(err)
 		}
 	}
@@ -1839,7 +1847,7 @@ func (q *queue) pollGitHub() {
 			continue
 		}
 		q.updateProject(p.ID, func(x *Project) { x.LastSHA = c.SHA })
-		q.newDeployment(p.ID, "production", p.Branch, c, 0, "github", nil)
+		q.newDeployment(p.ID, "production", p.Branch, c, 0, "github", "")
 	}
 }
 
@@ -1923,9 +1931,10 @@ func (q *queue) receiveArtifact(w http.ResponseWriter, r *http.Request, p Poll, 
 		}
 	}
 	q.Unlock()
-	sum, size, err := q.putBlob(r.Body, owner, maxArtifact)
-	if err != nil || size > maxArtifact {
-		http.Error(w, "Результат сборки больше 512 МиБ или не дошёл целиком", 400)
+	limit := bytesOf(limits().BuildMiB)
+	sum, size, err := q.putBlob(r.Body, owner, limit)
+	if err != nil || size > limit {
+		http.Error(w, fmt.Sprintf("Результат сборки больше %d МиБ или получен не полностью", limit>>20), 400)
 		return
 	}
 	q.Lock()

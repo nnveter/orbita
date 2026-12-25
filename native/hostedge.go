@@ -23,6 +23,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 )
 
 // Edge holds the request rules of a project.
@@ -130,7 +131,7 @@ func validEdge(e *Edge) error {
 	if e.Protect != "" && e.Password == "" {
 		return bad("Задайте пароль")
 	}
-	if len(e.Notice) > 1000 {
+	if utf8.RuneCountInString(e.Notice) > 1000 {
 		return bad("Текст страницы обслуживания — до 1000 символов")
 	}
 	return nil
@@ -284,7 +285,7 @@ func (q *queue) edge(w http.ResponseWriter, r *http.Request, e *Edge, project, p
 		w.Header().Set("Retry-After", "600")
 		notice := e.Notice
 		if notice == "" {
-			notice = "Мы скоро вернёмся."
+			notice = "Проводятся технические работы."
 		}
 		page(w, http.StatusServiceUnavailable, "Идут технические работы", html.EscapeString(notice))
 		return false
@@ -689,7 +690,7 @@ func (q *queue) deployHook(w http.ResponseWriter, r *http.Request, token string)
 func (q *queue) deployLatest(p Project, branch string) (Deployment, error) {
 	if p.Repo == "" {
 		if p.Builder == "image" {
-			return q.newDeployment(p.ID, "production", "", commitInfo{}, 0, "image", nil)
+			return q.newDeployment(p.ID, "production", "", commitInfo{}, 0, "image", "")
 		}
 		q.Lock()
 		var last *Deployment
@@ -721,7 +722,7 @@ func (q *queue) deployLatest(p Project, branch string) (Deployment, error) {
 	if target == "production" {
 		q.updateProject(p.ID, func(x *Project) { x.LastSHA = c.SHA })
 	}
-	return q.newDeployment(p.ID, target, branch, c, 0, "github", nil)
+	return q.newDeployment(p.ID, target, branch, c, 0, "github", "")
 }
 
 func newDeployHook() string { return rand.Text() + rand.Text() }

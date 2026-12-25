@@ -45,7 +45,8 @@ usage() {
   --yes                не спрашивать о безопасных шагах (рискованные всё равно спрашиваются)
   --restart            при обновлении перезапустить Main без вопроса (для запуска без терминала)
   --mode docker|native способ установки Main (по умолчанию выбирается по системе)
-  --database-env FILE  файл с ORBITA_DATABASE_URL для внешней БД PostgreSQL
+  --database-env FILE  файл с ORBITA_DATABASE_URL для внешней БД PostgreSQL;
+                       обязателен для --mode native, в Docker база создаётся сама
   --domain NAME        адрес панели, например cluster.example.com (HTTPS)
   --apps NAME          домен для проектов, например apps.example.com
   --port N             локальный порт Main (по умолчанию первый свободный от 18080)
@@ -96,9 +97,25 @@ info() { printf '  %s\n' "$*"; }
 good() { printf '  %s✓%s %s\n' "$G" "$N" "$*"; }
 warn() { printf '  %s!%s %s\n' "$Y" "$N" "$*"; }
 fail() { printf '%sОшибка:%s %s\n' "$R" "$N" "$*" >&2; exit 1; }
-log() { [ "$DRY" = 1 ] || printf '%s %s\n' "$(date '+%F %T')" "$*" >>"$LOG" 2>/dev/null || true; }
+# The log file appears with the first change: a refusal leaves nothing behind.
+LOG_OPEN=0 LOG_EARLY=""
+log() {
+	[ "$DRY" = 0 ] || return 0
+	local line
+	line="$(date '+%F %T') $*"
+	if [ "$LOG_OPEN" = 1 ]; then printf '%s\n' "$line" >>"$LOG" 2>/dev/null || true; else LOG_EARLY+="$line"$'\n'; fi
+}
+open_log() {
+	[ "$DRY" = 0 ] && [ "$LOG_OPEN" = 0 ] || return 0
+	mkdir -p "$(dirname "$LOG")"
+	touch "$LOG"
+	chmod 600 "$LOG"
+	LOG_OPEN=1
+	printf '%s' "$LOG_EARLY" >>"$LOG"
+}
 failed() {
-	[ -s "$LOG" ] && [ "$DRY" = 0 ] && tail -n 5 "$LOG" | sed 's/^/    /' >&2
+	[ "$LOG_OPEN" = 1 ] || fail "команда на строке $1 завершилась ошибкой; изменений ещё не было"
+	tail -n 5 "$LOG" | sed 's/^/    /' >&2
 	fail "команда на строке $1 завершилась ошибкой; подробности в $LOG"
 }
 trap 'failed $LINENO' ERR
@@ -358,7 +375,6 @@ if [ "$(id -u)" != 0 ]; then
 	[ "$DRY" = 1 ] || fail "запустите от root или через sudo"
 	warn "Пробный запуск без прав root: часть сведений может быть недоступна"
 fi
-[ "$DRY" = 1 ] || { mkdir -p "$(dirname "$LOG")"; touch "$LOG"; chmod 600 "$LOG"; }
 log "install.sh ${ARGS[*]}"
 
 # ---- Removal ----
@@ -370,6 +386,7 @@ if [ "$UNINSTALL" = 1 ]; then
 	[ "$PURGE" = 1 ] && warn "Данные кластера (задачи, файлы на Main, ключи) будут удалены безвозвратно" || info "Данные остаются в $DATA и в томах Docker."
 	[ "$INTERACTIVE" = 1 ] || [ "$DRY" = 1 ] || fail "удаление подтверждается в терминале"
 	[ "$DRY" = 1 ] || confirm "Продолжить?" n || { info "Ничего не изменено."; exit 0; }
+	open_log
 	stopped=1
 	if command -v docker >/dev/null && [ -n "$(docker ps -aq --filter 'name=^/orbita-agent$' 2>/dev/null)" ] && [ "$(recall AGENT)" != no ]; then
 		risky "Остановить и удалить контейнер агента" docker rm -f orbita-agent || stopped=0
@@ -580,7 +597,13 @@ fi
 
 # Keep credentials out of argv, logs and the installation state. Never
 # replace the password of an existing volume, even after an uninstall.
-DATABASE=json
+no_database="Main хранит состояние только в PostgreSQL. Подготовьте пустую базу и файл с одной строкой ORBITA_DATABASE_URL=postgresql://…, затем укажите --database-env ФАЙЛ. При установке с --mode docker база создаётся автоматически"
+if [ "$MODE" = native ] && [ -z "$DATABASE_ENV" ] && [ ! -f "$ETC/postgres.env" ] && [ ! -f "$ETC/database.env" ] && [ -z "$(recall DATABASE | sed 's/^json$//')" ] &&
+	! grep -qs '^ORBITA_DATABASE_URL=.' "$ETC/main.env"; then
+	info "Main хранит состояние в PostgreSQL. Подготовьте пустую базу и файл со строкой ORBITA_DATABASE_URL=postgresql://…"
+	DATABASE_ENV=$(prompt "Путь к этому файлу" "")
+fi
+DATABASE=""
 if [ -f "$ETC/postgres.env" ]; then
 	[ "$MODE" = docker ] && [ -z "$DATABASE_ENV" ] || fail "уже настроен PostgreSQL в Docker. Перенос базы выполняется отдельно"
 	DATABASE=managed
@@ -607,6 +630,7 @@ elif [ "$(recall DATABASE)" = external ] || [ "$(recall DATABASE)" = main-env ];
 elif [ "$MODE" = docker ]; then
 	DATABASE=managed
 fi
+[ -n "$DATABASE" ] || fail "$no_database"
 if [ "$DATABASE" = managed ]; then
 	[ -f "$BUNDLE/postgres-init.sql" ] && [ -f "$BUNDLE/compose.yaml" ] || fail "проверьте наличие postgres-init.sql и compose.yaml в комплекте"
 	if [ ! -f "$ETC/postgres.env" ]; then
@@ -725,9 +749,8 @@ info "  • каталоги $ETC (ключи, доступ только root), 
 case "$DATABASE" in
 managed) info "  • PostgreSQL 17 в Docker, том orbita_pgdata, порт БД не публикуется" ;;
 external|main-env) info "  • подключение к указанной базе PostgreSQL" ;;
-json) warn "Для systemd без --database-env сохраняется режим jobs.json" ;;
 esac
-if [ "$DATABASE" != json ]; then
+if [ -n "$EXISTING" ]; then
 	info "  • при первом запуске с пустой базой Main перенесёт существующее состояние из jobs.json, оставив файл на месте"
 fi
 if [ "$MODE" = docker ]; then
@@ -754,6 +777,7 @@ if [ "$UPDATING" = 1 ]; then
 		warn "$restart_note"
 		confirm "Обновить сейчас?" n || { info "Обновление отменено, ничего не изменено."; exit 0; }
 	fi
+	open_log
 	[ "$DRY" = 1 ] || backup_state
 elif [ "$DRY" = 0 ]; then
 	[ "$INTERACTIVE" = 1 ] || [ "$YES" = 1 ] || fail "запустите в терминале или с параметром --yes. Ничего не изменено"
@@ -762,6 +786,7 @@ fi
 
 # ---- 4. Installation ----
 title "4. Установка"
+open_log
 run mkdir -p "$ETC" "$DATA" "$OPT"
 run chmod 700 "$ETC"
 run install -m 755 "$BUNDLE/bin/cluster" "$OPT/cluster"
@@ -973,11 +998,9 @@ if [ "$DRY" = 0 ]; then
 		fi
 		sleep 1
 	done
-	backend=PostgreSQL
-	[ "$DATABASE" = json ] && backend=JSON
-	[[ "$health" == *"\"Version\":\"${IMAGE##*:}\""* && "$health" == *"\"Database\":\"$backend\""* ]] ||
+	[[ "$health" == *"\"Version\":\"${IMAGE##*:}\""* && "$health" == *"\"Database\":\"PostgreSQL\""* ]] ||
 		fail "на порту $PORT запущена другая версия Main или выбран другой тип базы данных"
-	good "Main ${IMAGE##*:} работает на 127.0.0.1:$PORT ($backend)"
+	good "Main ${IMAGE##*:} работает на 127.0.0.1:$PORT (PostgreSQL)"
 fi
 
 # ---- 5. HTTPS ----

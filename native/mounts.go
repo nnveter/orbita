@@ -23,10 +23,7 @@ import (
 	"time"
 )
 
-const (
-	mountsInBox   = "/mnt/orbita"
-	maxMountFiles = 100_000
-)
+const mountsInBox = "/mnt/orbita"
 
 func (m MountSpec) name() string {
 	if m.Path != "" && !strings.HasPrefix(m.Path, "/") {
@@ -53,11 +50,7 @@ func (q *queue) mountAgent(w http.ResponseWriter, r *http.Request, what string, 
 		http.Error(w, "Эта папка не подключена к задаче", http.StatusForbidden)
 		return
 	}
-	// The administrator's tasks see the administrator's files, a user's tasks
-	// also folders shared with the user.
-	sees := func(f *StoredFile) bool {
-		return f.live() && under(f.Name, m.Folder) && (f.Owner == j.Owner || j.Owner != "" && q.visible(*f, &j.Owner))
-	}
+	sees := func(f *StoredFile) bool { return j.sees(q, m, f) }
 	rc := http.NewResponseController(w)
 	target := func(rel string) (string, bool) {
 		p, ok := cleanStorePath(rel)
@@ -66,17 +59,20 @@ func (q *queue) mountAgent(w http.ResponseWriter, r *http.Request, what string, 
 	switch what {
 	case "run-files":
 		q.Lock()
-		out := []remoteFile{}
-		for i := range q.Files {
-			if f := &q.Files[i]; sees(f) && f.Name != m.Folder {
-				out = append(out, remoteFile{strings.TrimPrefix(f.Name, m.Folder+"/"), f.ID, f.Size, f.modTime().Unix()})
-			}
+		files := q.Files
+		seen := make([]bool, len(files))
+		for i := range files {
+			seen[i] = sees(&files[i]) && files[i].Name != m.Folder
 		}
 		q.Unlock()
-		if len(out) > maxMountFiles {
-			http.Error(w, fmt.Sprintf("В папке больше %d файлов", maxMountFiles), http.StatusBadRequest)
-			return
-		}
+		limit, _ := strconv.Atoi(query.Get("limit"))
+		out := pageOf(query.Get("after"), pageLimit(limit), func(yield func(remoteFile) bool) {
+			for i := range files {
+				if f := &files[i]; seen[i] && !yield(remoteFile{strings.TrimPrefix(f.Name, m.Folder+"/"), f.ID, f.Size, f.modTime().Unix()}) {
+					return
+				}
+			}
+		})
 		writeReply(w, out, nil)
 	case "run-file":
 		q.Lock()
@@ -111,14 +107,14 @@ func (q *queue) mountAgent(w http.ResponseWriter, r *http.Request, what string, 
 			return
 		}
 		rc.SetReadDeadline(time.Time{})
-		f, err := q.upload(r.Context(), r.Body, StoredFile{ID: randomID(), Name: name, Owner: owner, Replicas: copies, Created: time.Now().Unix(), trial: j.Trial}, chunkSize(r.ContentLength, 0), limit)
+		f, err := q.upload(r.Context(), r.Body, StoredFile{ID: randomID(), Name: name, Owner: owner, Replicas: copies, Created: time.Now().Unix(), trial: j.Trial, exact: true}, chunkSize(r.ContentLength, 0), limit)
 		if err == nil {
 			q.kickStorage()
 			q.Lock() // rules must know who made the file
-			db := q.database
-			db.Jobs = slices.Clone(q.Jobs)
-			if i := q.position(j.root()); i >= 0 && len(db.Jobs[i].Outputs) < 4*maxOutputFiles {
-				db.Jobs[i].Outputs = append(slices.Clone(db.Jobs[i].Outputs), OutputFile{Name: name, File: f.ID, Size: f.Size, Part: j.Index})
+			db := q.edit()
+			if i := q.position(j.root()); i >= 0 {
+				root := db.touch(i)
+				root.Outputs = append(root.Outputs, OutputFile{Name: name, File: f.ID, Size: f.Size, Part: j.Index})
 				q.logErr(q.save(db))
 			}
 			q.Unlock()
@@ -130,6 +126,27 @@ func (q *queue) mountAgent(w http.ResponseWriter, r *http.Request, what string, 
 		f := q.storedFile(query.Get("file"))
 		if !m.Write || f == nil || !sees(f) || !q.writable(f.Owner, f.Name, &j.Owner) {
 			http.Error(w, "Изменение этого файла не разрешено", http.StatusForbidden)
+			return
+		}
+		if f.Remote != nil || func() bool {
+			p, _ := target(query.Get("path"))
+			_, ok := q.bucketAt(f.Owner, p)
+			return what == "run-move" && ok
+		}() {
+			db := q.database
+			var err error
+			if what == "run-remove" {
+				err = q.deleteObjects(&db, []StoredFile{*f}, time.Now())
+			} else if name, ok := target(query.Get("path")); !ok {
+				err = bad("Недопустимое имя")
+			} else {
+				err = q.sendToBuckets(&db, []transfer{{*f, name}}, true, time.Now())
+			}
+			if err == nil {
+				err = q.save(db)
+				q.kickStorage()
+			}
+			writeReply(w, true, err)
 			return
 		}
 		if what == "run-remove" {
@@ -206,13 +223,15 @@ func (a mountAPI) call(ctx context.Context, method, what string, v url.Values, b
 }
 
 func (a mountAPI) list(ctx context.Context) ([]remoteFile, error) {
-	resp, err := a.call(ctx, "GET", "files", nil, nil, 0, "")
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	var out []remoteFile
-	return out, json.NewDecoder(resp.Body).Decode(&out)
+	return allPages(func(after string) ([]remoteFile, error) {
+		resp, err := a.call(ctx, "GET", "files", url.Values{"after": {after}, "limit": {fmt.Sprint(agentPage)}}, nil, 0, "")
+		if err != nil {
+			return nil, err
+		}
+		defer resp.Body.Close()
+		var out []remoteFile
+		return out, json.NewDecoder(resp.Body).Decode(&out)
+	})
 }
 
 // read returns up to n bytes of a file from an offset.
@@ -225,6 +244,20 @@ func (a mountAPI) read(ctx context.Context, id string, off, n int64) ([]byte, er
 	return io.ReadAll(io.LimitReader(resp.Body, n))
 }
 
+// ranged reads a file of the folder in ranges from the nearest place.
+func (a mountAPI) ranged(ctx context.Context, f remoteFile) *rangeFile {
+	x := a.r.attachedRange(ctx, Attachment{File: f.ID, Name: f.Path, Size: f.Size})
+	x.whole = func(ctx context.Context, off, n int64) ([]byte, error) { return a.read(ctx, f.ID, off, n) }
+	x.open = func(ctx context.Context, off int64) (io.ReadCloser, error) {
+		resp, err := a.call(ctx, "GET", "file", url.Values{"file": {f.ID}}, nil, 0, fmt.Sprintf("bytes=%d-", off))
+		if err != nil {
+			return nil, err
+		}
+		return resp.Body, nil
+	}
+	return x
+}
+
 func (a mountAPI) put(ctx context.Context, rel, file string) (remoteFile, error) {
 	f, err := os.Open(file)
 	if err != nil {
@@ -235,6 +268,7 @@ func (a mountAPI) put(ctx context.Context, rel, file string) (remoteFile, error)
 	if err != nil {
 		return remoteFile{}, err
 	}
+	a.r.net.out.Add(info.Size())
 	resp, err := a.call(ctx, "POST", "put", url.Values{"path": {rel}}, f, info.Size(), "")
 	if err != nil {
 		return remoteFile{}, err
@@ -338,6 +372,7 @@ func (a mountAPI) fetch(ctx context.Context, f remoteFile, dest string) error {
 		return err
 	}
 	n, err := io.Copy(out, resp.Body)
+	a.r.net.in.Add(n)
 	if e := out.Close(); err == nil {
 		err = e
 	}

@@ -4,11 +4,11 @@ package main
 // change is saved once: either every device gets it or none.
 
 import (
-	"fmt"
 	"maps"
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 type groupRequest struct {
@@ -27,18 +27,18 @@ func (old AgentSettings) configure(s AgentSettings, now time.Time) (AgentSetting
 	if s.CPU < 0 || s.CPU > 4096 || s.MiB != 0 && (s.MiB < 128 || s.MiB > 1<<30) || s.DiskMiB < 0 || s.DiskMiB > 1<<30 {
 		return old, bad("Допустимы значения CPU от 1, памяти от 128 МиБ и неотрицательный объём диска")
 	}
-	if s.GPUMiB < 0 || s.GPUMiB > 1<<21 || s.StorageMiB < 0 || s.StorageMiB > 1<<30 || s.MaxTasks < 0 || s.MaxTasks > maxAssigned {
-		return old, bad(fmt.Sprintf("Лимиты видеопамяти и хранилища неотрицательны, число одновременных задач — от 1 до %d", maxAssigned))
+	if s.GPUMiB < 0 || s.GPUMiB > 1<<21 || s.StorageMiB < 0 || s.StorageMiB > 1<<30 || s.MaxTasks < 0 || s.MaxTasks > maxCount {
+		return old, bad("Лимиты видеопамяти и хранилища неотрицательны, число одновременных задач — от 1")
 	}
 	for _, v := range []string{s.Code, s.Hosting, s.GPU, s.Peer} {
 		if v != "" && v != "on" && v != "off" {
 			return old, bad("Переключатели: on, off или пусто")
 		}
 	}
-	if len(s.Machine) > 64 || strings.ContainsAny(s.Machine, "<>\"'&\x00\n\r") {
+	if utf8.RuneCountInString(s.Machine) > 64 || strings.ContainsAny(s.Machine, "<>\"'&\x00\n\r") {
 		return old, bad("Название компьютера — до 64 символов")
 	}
-	if len(s.Site) > 64 || strings.ContainsAny(s.Site, "<>\"'&\x00\n\r") || strings.HasPrefix(s.Site, "s3:") {
+	if utf8.RuneCountInString(s.Site) > 64 || strings.ContainsAny(s.Site, "<>\"'&\x00\n\r") || strings.HasPrefix(s.Site, "s3:") {
 		return old, bad("Название площадки — до 64 символов")
 	}
 	if !validLabels(s.Labels) {

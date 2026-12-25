@@ -23,8 +23,6 @@ import (
 )
 
 const (
-	maxDisks     = 200
-	maxDBs       = 100
 	backupFolder = "Резервные копии"
 )
 
@@ -408,9 +406,6 @@ func (q *queue) keepAction(who role, owner string, a keepRequest, now time.Time)
 		if !serviceName.MatchString(a.Name) || slices.ContainsFunc(db.Disks, func(d Disk) bool { return d.Name == a.Name && d.Owner == owner }) {
 			return nil, badAt("Name", "Имя диска: латинские буквы в нижнем регистре, цифры и дефисы, без повторов")
 		}
-		if len(db.Disks) >= maxDisks {
-			return nil, bad("Слишком много дисков")
-		}
 		p, err := q.keepDevice(a.Device, owner, false)
 		if err != nil {
 			return nil, err
@@ -565,9 +560,6 @@ func (q *queue) keepAction(who role, owner string, a keepRequest, now time.Time)
 	case "db-create":
 		if !serviceName.MatchString(a.Name) || len(a.Name) > 40 || slices.ContainsFunc(db.DBs, func(d ManagedDB) bool { return d.Name == a.Name && d.Owner == owner }) {
 			return nil, badAt("Name", "Имя базы: латинские буквы в нижнем регистре, цифры и дефисы, без повторов")
-		}
-		if len(db.DBs) >= maxDBs {
-			return nil, bad("Слишком много баз")
 		}
 		if !slices.Contains(dbVersions[a.Engine], a.Version) {
 			return nil, badAt("Version", "Поддерживаются PostgreSQL "+strings.Join(dbVersions["postgres"], ", ")+"; MySQL "+strings.Join(dbVersions["mysql"], ", ")+"; Redis "+strings.Join(dbVersions["redis"], ", "))

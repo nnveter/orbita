@@ -152,8 +152,8 @@ func (p Param) value(v any) (any, error) {
 		default:
 			return nil, errors.New("ожидается список")
 		}
-		if len(items) > maxParts {
-			return nil, fmt.Errorf("в списке больше %d значений", maxParts)
+		if len(items) > limits().Queue {
+			return nil, fmt.Errorf("в списке больше %d значений, это превышает предел очереди", limits().Queue)
 		}
 		for _, x := range items {
 			switch x.(type) {

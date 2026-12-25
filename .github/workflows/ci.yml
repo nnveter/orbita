@@ -28,6 +28,10 @@ jobs:
         if: runner.os == 'Linux'
         run: test -z "$(gofmt -l .)" || (gofmt -l . && exit 1)
       - run: go vet ./...
+      # Without it the tests of real video are skipped.
+      - name: FFmpeg
+        if: runner.os == 'Linux'
+        run: sudo apt-get update -q && sudo apt-get install -yq --no-install-recommends ffmpeg
       - name: Tests with race detector
         if: runner.os == 'Linux'
         run: go test -race -count=1 ./...

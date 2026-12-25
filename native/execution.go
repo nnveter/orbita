@@ -4,6 +4,8 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -64,6 +66,11 @@ type limitedOutput struct {
 	sync.Mutex
 	buf     bytes.Buffer
 	clipped bool
+	// keep: the whole goes to a file when it does not fit (fulltext.go).
+	keep, lost bool
+	why        error
+	file       *os.File
+	size       int64
 }
 
 func (o *limitedOutput) Write(b []byte) (int, error) {
@@ -72,6 +79,7 @@ func (o *limitedOutput) Write(b []byte) (int, error) {
 	left := maxOutput - o.buf.Len()
 	if len(b) > left {
 		o.clipped = true
+		o.spool(b)
 	}
 	o.buf.Write(b[:min(left, len(b))])
 	return len(b), nil
@@ -89,7 +97,8 @@ func execute(parent context.Context, j Job, programs map[string]Program, base, k
 	start := time.Now()
 	ctx, cancel := context.WithTimeout(parent, time.Duration(max(1, j.Timeout))*time.Second)
 	defer cancel()
-	output := &limitedOutput{}
+	output := &limitedOutput{keep: j.Caps != nil && j.Caps.Said}
+	defer output.drop()
 	var err error
 	var run *runner
 	var stdout, stderr *lineWriter
@@ -104,6 +113,9 @@ func execute(parent context.Context, j Job, programs map[string]Program, base, k
 		timeout := errors.Is(ctx.Err(), context.DeadlineExceeded)
 		if ctx.Err() != nil {
 			err = ctx.Err()
+		} else if isDiskFull(err) && !strings.Contains(err.Error(), noRoomText) {
+			// The run could not even be prepared: Main finds another device.
+			err = fmt.Errorf("%s: %w", noRoomText, err)
 		}
 		text := strings.ToValidUTF8(output.buf.String(), "?")
 		if err != nil {
@@ -126,7 +138,13 @@ func execute(parent context.Context, j Job, programs map[string]Program, base, k
 		}
 		r.Output = text
 		if output.clipped {
-			r.Output += "\n[output truncated]"
+			r.Output += cutMark
+			if err == nil && output.keep {
+				var e error
+				if r.Full, e = output.send(ctx, base, key, node, j); e != nil && run != nil {
+					run.sys("Полный вывод не сохранён, доступны первые %d КиБ: %v", maxOutput>>10, e)
+				}
+			}
 		}
 		r.DurationMS = time.Since(start).Milliseconds()
 		if run != nil {
@@ -138,8 +156,12 @@ func execute(parent context.Context, j Job, programs map[string]Program, base, k
 				run.sys("Завершено за %s с", strings.Replace(strconv.FormatFloat(time.Since(start).Seconds(), 'f', 1, 64), ".", ",", 1))
 			}
 			run.close()
-			use := run.use
+			use := run.used()
 			r.Use, r.Metrics = &use, run.last.Metrics
+			r.Step = run.last.Step
+			if r.Error != "" {
+				r.Redo = run.redo
+			}
 		}
 	}()
 	if j.MeshToken != "" {
@@ -168,7 +190,7 @@ func execute(parent context.Context, j Job, programs map[string]Program, base, k
 		env["CLUSTER_PART"] = fmt.Sprint(j.Index)
 		j.Env = env
 	}
-	stdin, err := openInput(ctx, base, key, node, j)
+	stdin, err := openInput(ctx, base, key, node, j, run)
 	if err != nil {
 		err = networkError{err}
 		return
@@ -190,7 +212,7 @@ func execute(parent context.Context, j Job, programs map[string]Program, base, k
 				if run != nil {
 					sent = run.sentFiles() // with those the program has just announced
 				}
-				if e := uploadOutputs(ctx, base, key, node, j, outDir, sent); e != nil {
+				if e := uploadOutputs(ctx, base, key, node, j, outDir, sent, run); e != nil {
 					err = networkError{e}
 				}
 			}
@@ -209,12 +231,24 @@ func execute(parent context.Context, j Job, programs map[string]Program, base, k
 		}
 		sink, errSink = stdout, stderr
 	}
-	files, dropFiles, err := placeFiles(ctx, base, key, node, j)
+	files, dropFiles, err := placeFiles(ctx, base, key, node, j, run)
 	if err != nil {
 		err = networkError{err}
 		return
 	}
 	defer dropFiles()
+	var streams []string
+	if run != nil && j.Kind != "image" {
+		var closeStreams func()
+		if streams, closeStreams, err = run.openStreams(ctx); err != nil {
+			return
+		}
+		defer closeStreams()
+		run.streams = streams
+	}
+	if run != nil {
+		run.mapFiles()
+	}
 	switch j.Kind {
 	case "pi", "":
 		r.Pi = integrate(ctx, j.Task)
@@ -258,7 +292,7 @@ func execute(parent context.Context, j Job, programs map[string]Program, base, k
 		if err = run.restore(ctx); err != nil {
 			return
 		}
-		cmd.Env = append(cmd.Env, run.env(run.dir)...)
+		cmd.Env = append(append(cmd.Env, run.env(run.dir)...), streams...)
 		err = run.runMeasured(cmd, outDir)
 	case "wasm":
 		var m *cachedModule
@@ -266,7 +300,11 @@ func execute(parent context.Context, j Job, programs map[string]Program, base, k
 			return
 		}
 		defer releaseModule(m)
-		err = runWASM(ctx, m.binary, j.Task, stdin, sink, m.compiled)
+		var wasm []byte
+		if wasm, err = os.ReadFile(m.path); err != nil {
+			return
+		}
+		err = runWASM(ctx, wasm, j.Task, stdin, sink, m.compiled)
 	case "program":
 		if !node.Code {
 			err = errors.New("агент не выполняет загружаемый код; требуется запуск с флагом -allow-code")
@@ -318,7 +356,7 @@ func runWASM(ctx context.Context, data []byte, t Task, in io.Reader, out io.Writ
 // compiles it once and keeps a few recent modules.
 type cachedModule struct {
 	digest   string
-	binary   []byte
+	path     string // the program on disk
 	compiled wazero.CompilationCache
 	refs     int
 	used     time.Time
@@ -333,23 +371,27 @@ var modules = struct {
 
 func acquireModule(ctx context.Context, base, key string, node Node, j Job) (*cachedModule, error) {
 	modules.Lock()
-	if m := modules.m[j.Module]; m != nil {
+	if m := modules.m[j.Module]; m != nil && fileExists(m.path) { // cleaning may take it
 		m.refs++
 		m.used = time.Now()
 		modules.Unlock()
 		return m, nil
 	}
 	modules.Unlock()
-	binary, err := fetchModule(ctx, base, key, node, j)
+	path, err := fetchModule(ctx, base, key, node, j)
 	if err != nil {
 		return nil, err
 	}
 	modules.Lock()
 	defer modules.Unlock()
 	m := modules.m[j.Module]
-	if m == nil {
-		m = &cachedModule{digest: j.Module, binary: binary, compiled: wazero.NewCompilationCache()}
+	if m != nil && !fileExists(m.path) {
+		m.path = path
+	} else if m == nil {
+		m = &cachedModule{digest: j.Module, path: path, compiled: wazero.NewCompilationCache()}
 		modules.m[j.Module] = m
+	} else {
+		os.Remove(path) // another run was faster
 	}
 	m.refs++
 	m.used = time.Now()
@@ -372,46 +414,47 @@ func releaseModule(m *cachedModule) {
 		}
 		delete(modules.m, oldest.digest)
 		oldest.compiled.Close(context.Background())
+		os.Remove(oldest.path)
 	}
 }
 
-func fetchModule(ctx context.Context, base, key string, node Node, j Job) ([]byte, error) {
+// fetchModule streams a program to a file and checks its digest.
+func fetchModule(ctx context.Context, base, key string, node Node, j Job) (string, error) {
 	b, err := json.Marshal(Poll{Node: node})
 	if err != nil {
-		return nil, err
+		return "", err
 	}
 	req, err := http.NewRequestWithContext(ctx, "POST", base+"/module?raw=1&id="+j.ID, bytes.NewReader(b))
 	if err != nil {
-		return nil, err
+		return "", err
 	}
 	req.Header.Set("Authorization", "Bearer "+key)
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := streamClient.Do(req)
 	if err != nil {
-		return nil, err
+		return "", err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != 200 {
-		return nil, fmt.Errorf("не удалось загрузить модуль: %s", resp.Status)
+		return "", fmt.Errorf("не удалось загрузить модуль: %s", resp.Status)
 	}
-	var binary []byte
-	limit := int64(maxCode)
-	if j.Kind == "build" {
-		limit = maxSource
+	f, err := os.CreateTemp(workDir("tmp"), "module-*")
+	if err != nil {
+		return "", err
 	}
-	body := io.LimitReader(resp.Body, 2*limit)
-	if strings.HasPrefix(resp.Header.Get("Content-Type"), "application/json") {
-		err = json.NewDecoder(body).Decode(&binary) // Main before 1.3
-	} else {
-		binary, err = io.ReadAll(body)
+	h := sha256.New()
+	_, err = io.Copy(io.MultiWriter(f, h), resp.Body)
+	if e := f.Close(); err == nil {
+		err = e
+	}
+	if err == nil && hex.EncodeToString(h.Sum(nil)) != j.Module {
+		err = errors.New("контрольная сумма модуля не совпадает")
 	}
 	if err != nil {
-		return nil, err
+		os.Remove(f.Name())
+		return "", err
 	}
-	if int64(len(binary)) > limit || digest(binary) != j.Module {
-		return nil, errors.New("контрольная сумма модуля не совпадает")
-	}
-	return binary, nil
+	return f.Name(), nil
 }
 
 // loadProfiles reads the device owner's program profiles.

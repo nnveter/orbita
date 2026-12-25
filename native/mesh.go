@@ -296,9 +296,10 @@ func (g *meshGroup) keyValue(w http.ResponseWriter, r *http.Request, key string,
 func (q *queue) gangReady(root Job, waiting int) bool {
 	need := Resources{max(1, root.Plan.PartCPU), root.Plan.PartMiB}
 	var sample Job
-	for _, j := range q.Jobs {
+	for at := range q.Jobs {
+		j := &q.Jobs[at]
 		if j.Parent == root.ID && j.Spec == "" {
-			sample = j
+			sample = *j
 			break
 		}
 	}

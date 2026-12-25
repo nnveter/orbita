@@ -47,6 +47,8 @@ type peerRoute struct {
 	More                      []string `json:",omitempty"` // other addresses of the same listener
 	Addr, Pin, Ticket, Digest string
 	Size, Rate                int64
+	Off                       int64 `json:",omitempty"` // a range from here, Size long
+	Ranged                    bool  `json:",omitempty"`
 	Relay                     bool
 }
 
@@ -58,6 +60,8 @@ type peerCommand struct {
 
 type peerGrant struct {
 	size   int64
+	off    int64
+	ranged bool
 	digest string
 	reader *io.PipeReader
 	writer *io.PipeWriter
@@ -174,7 +178,7 @@ func (p *peerListener) grant(r peerRoute, upload string) bool {
 		install(upload, &peerGrant{size: r.Size, writer: wr})
 		install(r.Ticket, &peerGrant{size: r.Size, reader: rd})
 	} else {
-		install(r.Ticket, &peerGrant{size: r.Size, digest: r.Digest})
+		install(r.Ticket, &peerGrant{size: r.Size, off: r.Off, ranged: r.Ranged, digest: r.Digest})
 	}
 	return true
 }
@@ -234,11 +238,15 @@ func (p *peerListener) handle(c net.Conn) {
 		n, _ := io.CopyN(stream, g.reader, g.size)
 		peerForwarded.Add(uint64(n))
 	default:
+		if g.ranged && !soundChunk(filepath.Join(p.dir, g.digest), g.digest) {
+			return
+		}
 		f, err := os.Open(filepath.Join(p.dir, g.digest))
 		if err != nil {
 			return
 		}
 		defer f.Close()
+		f.Seek(g.off, io.SeekStart)
 		io.CopyN(stream, f, g.size)
 	}
 }
@@ -416,7 +424,7 @@ func (s *storer) peerCommand(data string, w io.Writer) bool {
 		fmt.Fprintln(w, r.check(s.ctx))
 		return false
 	}
-	if !blobName.MatchString(r.Digest) || r.Size <= 0 {
+	if !blobName.MatchString(r.Digest) || r.Size <= 0 || r.Off < 0 {
 		return false
 	}
 	switch cmd.Op {
@@ -426,6 +434,9 @@ func (s *storer) peerCommand(data string, w io.Writer) bool {
 			return err == nil
 		}
 	case "send":
+		if r.Ranged && !soundChunk(filepath.Join(s.dir, r.Digest), r.Digest) {
+			return false
+		}
 		// Connect before confirming to Main, then stream independently.
 		f, err := os.Open(filepath.Join(s.dir, r.Digest))
 		if err != nil {
@@ -438,6 +449,7 @@ func (s *storer) peerCommand(data string, w io.Writer) bool {
 		}
 		defer c.Close()
 		if _, err = fmt.Fprintln(w, "OK"); err == nil {
+			f.Seek(r.Off, io.SeekStart)
 			io.CopyN(peerStream{c}, f, r.Size)
 		}
 	case "pull":

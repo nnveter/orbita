@@ -6,8 +6,7 @@ package main
 
 import (
 	"archive/zip"
-	"bytes"
-	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path"
@@ -101,7 +100,7 @@ func packed(rules []packRule, name string, dir bool) (out, found bool) {
 // packProject makes the archive of a folder. The same files make the same
 // archive, so libraries prepared for it are used again. secrets are the names
 // of files left out because they look like secrets.
-func packProject(root string) (data []byte, secrets []string, err error) {
+func packProject(root string, to io.Writer) (secrets []string, err error) {
 	rules := packRules("", packSkip)
 	hidden := packRules("", packSecrets)
 	var own []packRule
@@ -158,26 +157,21 @@ func packProject(root string) (data []byte, secrets []string, err error) {
 		if err != nil {
 			return err
 		}
-		if total += info.Size(); total > 1<<30 {
-			return bad("Папка проекта больше 1 ГиБ. Исключите лишние файлы через .orbitaignore, а данные загрузите в хранилище")
+		if total += info.Size(); total > bytesOf(defaultLimits.UnpackMiB) {
+			return bad("Папка проекта больше 4 ГиБ. Исключите лишние файлы через .orbitaignore, а данные загрузите в хранилище")
 		}
 		files = append(files, item{name, p, info.Mode()})
 		return nil
 	})
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	if len(files) == 0 {
-		return nil, secrets, bad("В папке проекта нет файлов для отправки")
+		return secrets, bad("В папке проекта нет файлов для отправки")
 	}
 	sort.Slice(files, func(i, j int) bool { return files[i].name < files[j].name })
-	var buf bytes.Buffer
-	z := zip.NewWriter(&buf)
+	z := zip.NewWriter(to)
 	for _, f := range files {
-		b, err := os.ReadFile(f.full)
-		if err != nil {
-			return nil, nil, err
-		}
 		h := &zip.FileHeader{Name: f.name, Method: zip.Deflate, Modified: time.Date(1980, 1, 1, 0, 0, 0, 0, time.UTC)}
 		mode := fs.FileMode(0o644)
 		if f.mode&0o111 != 0 || path.Ext(f.name) == ".sh" {
@@ -186,15 +180,20 @@ func packProject(root string) (data []byte, secrets []string, err error) {
 		h.SetMode(mode)
 		w, err := z.CreateHeader(h)
 		if err != nil {
-			return nil, nil, err
+			return nil, err
 		}
-		w.Write(b)
+		in, err := os.Open(f.full)
+		if err != nil {
+			return nil, err
+		}
+		_, err = io.Copy(w, in)
+		in.Close()
+		if err != nil {
+			return nil, err
+		}
 	}
 	if err := z.Close(); err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	if buf.Len() > maxCode {
-		return nil, secrets, bad(fmt.Sprintf("Архив проекта — %d МиБ, а можно до %d. Исключите лишние файлы через .orbitaignore, а данные загрузите в хранилище", buf.Len()>>20, maxCode>>20))
-	}
-	return buf.Bytes(), secrets, nil
+	return secrets, nil
 }

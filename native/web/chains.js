@@ -3,6 +3,9 @@
 
 const stageKinds = {
   task: ['Программа', 'local', 'Скрипт, проект или контейнер'],
+  split: ['Разделение', 'sweep', 'Программа формирует список частей работы'],
+  parts: ['Обработка частей', 'tasks', 'Отдельный запуск на каждую часть'],
+  reduce: ['Сборка частей', 'check', 'Программа проверяет и объединяет результаты частей'],
   template: ['Шаблон', 'copy', 'Готовый шаблон задачи'],
   files: ['Файлы', 'folder', 'Копирование, перенос, запись'],
   merge: ['Объединение', 'share', 'Сбор результатов этапов'],
@@ -17,7 +20,7 @@ const NW = 208,
   NH = 74;
 
 /* Drawing: the same graph shows a chain being made and a running one */
-function layout(stages) {
+function layout(stages, gap = 70) {
   if (stages.every((s) => s.x || s.y)) return;
   const level = {};
   const depth = (id, seen = new Set()) => {
@@ -31,7 +34,7 @@ function layout(stages) {
   for (const s of stages) {
     const d = depth(s.id);
     col[d] = (col[d] || 0) + 1;
-    s.x = 30 + d * (NW + 70);
+    s.x = 30 + d * (NW + gap);
     s.y = 30 + (col[d] - 1) * (NH + 34);
   }
 }
@@ -44,8 +47,8 @@ function edgePath(a, b, branch) {
   return `M${x1} ${y1} C${x1 + c} ${y1} ${x2 - c} ${y2} ${x2 - 6} ${y2}`;
 }
 function graphHTML(stages, view) {
-  const w = Math.max(600, ...stages.map((s) => s.x + NW + 60)),
-    h = Math.max(260, ...stages.map((s) => s.y + NH + 60));
+  const w = Math.max(view.edit ? 600 : 0, ...stages.map((s) => s.x + NW + (view.edit ? 60 : 30))),
+    h = Math.max(view.edit ? 260 : 0, ...stages.map((s) => s.y + NH + (view.edit ? 60 : 30)));
   const by = Object.fromEntries(stages.map((s) => [s.id, s]));
   const edges = stages
     .flatMap((s) =>
@@ -64,7 +67,7 @@ function graphHTML(stages, view) {
         r = view.state?.(s),
         [title, ic] = stageKinds[k];
       const cond = k === 'condition';
-      return `<div class="gnode ${k} ${r?.State || ''} ${view.sel === s.id ? 'sel' : ''} ${view.bad?.has(s.id) ? 'bad' : ''}" style="left:${s.x}px;top:${s.y}px" data-node="${esc(s.id)}" tabindex="0" role="button" aria-label="${esc(title + ': ' + (s.name || s.id) + (r ? ', ' + stageStates[r.State] : ''))}">
+      return `<div class="gnode ${k === 'parts' ? '' : k} ${r?.State || ''} ${view.sel === s.id ? 'sel' : ''} ${view.bad?.has(s.id) ? 'bad' : ''}" style="left:${s.x}px;top:${s.y}px" data-node="${esc(s.id)}" tabindex="0" role="button" aria-label="${esc(title + ': ' + (s.name || s.id) + (r ? ', ' + stageStates[r.State] : ''))}">
 ${view.edit ? '<i class="port in" data-in></i>' : ''}<span class="kind">${icon(ic, 16)}</span><span class="gt"><b>${esc(s.name || s.id)}</b><small>${r ? view.note(s, r) : esc(s.when ? 'если ' + s.when : s.if || title)}</small></span>
 ${view.edit ? (cond ? '<i class="port out yes" data-out="yes" title="Да">да</i><i class="port out no" data-out="no" title="Нет">нет</i>' : '<i class="port out" data-out="" title="Перетащите к следующему этапу"></i>') : cond && r?.Branch ? `<em class="branch">${r.Branch === 'yes' ? 'да' : 'нет'}</em>` : ''}</div>`;
     })
@@ -94,14 +97,14 @@ async function chainEditorPage(box) {
     const d = readDrafts().chain;
     ce = d ? { doc: d.doc, tpl: d.tpl, sel: '', past: [] } : { doc: newChain(), tpl: null, sel: '', past: [] };
   }
-  box.innerHTML = '<p class="quiet">Загрузка…</p>';
+  put(box, loading, true);
   await Promise.all([templates ? 0 : loadTemplates(), loadSecrets()]).catch(() => {});
   if (!location.hash.startsWith('#new/chain')) return;
-  box.innerHTML = `<div class="ceHead"><input id="ceName" value="${esc(ce.doc.name || '')}" aria-label="Название цепочки" maxlength="120"><div class="row"><button type="button" class="ghost" data-ce="undo">${icon('undo', 16)}Отменить</button><button type="button" class="ghost" data-ce="params"><span>Параметры: <span id="cePN">${ce.doc.params?.length || 0}</span></span></button><button type="button" class="ghost" data-ce="tidy">Выровнять</button><button type="button" class="ghost" data-ce="yaml">YAML</button><button type="button" class="ghost" data-ce="new">Очистить</button></div></div>
+  put(box, `<div class="ceHead"><input id="ceName" value="${esc(ce.doc.name || '')}" aria-label="Название цепочки" maxlength="120"><div class="row"><button type="button" class="ghost" data-ce="undo">${icon('undo', 16)}Отменить</button><button type="button" class="ghost" data-ce="params"><span>Параметры: <span id="cePN">${ce.doc.params?.length || 0}</span></span></button><button type="button" class="ghost" data-ce="tidy">Выровнять</button><button type="button" class="ghost" data-ce="yaml">YAML</button><button type="button" class="ghost" data-ce="new">Очистить</button></div></div>
 ${ce.tpl ? `<p class="fit slim">Изменяется шаблон «${esc(ce.tpl.Name)}», версия ${ce.tpl.Version}.</p>` : ''}
 <div class="palette" role="toolbar" aria-label="Добавить этап">${Object.entries(stageKinds).map(([k, [t, ic, d]]) => `<button type="button" data-ceadd="${k}" title="${d}">${icon(ic, 16)}${t}</button>`).join('')}</div>
 <div class="ceBody"><div class="canvas" id="ceCanvas" role="application" aria-label="Схема цепочки. Стрелки перемещают выбранный этап, Delete удаляет"></div><aside class="inspector" id="ceSide" aria-label="Настройки этапа"></aside></div>
-<div class="ceFoot"><p id="ceState" class="ntState" role="status"></p><div class="row"><button type="button" class="primary" data-ce="run">${icon('play', 16)}Запустить</button><button type="button" data-ce="check">Проверить</button><button type="button" data-ce="schedule">${icon('clock', 16)}По расписанию</button><button type="button" data-ce="save">${ce.tpl ? 'Сохранить новую версию' : 'Сохранить шаблон'}</button></div></div><ul class="errList" id="ceErrors"></ul><p class="error" id="ceError" role="alert"></p><form id="ceParams" class="grid" novalidate></form>`;
+<div class="ceFoot"><p id="ceState" class="ntState" role="status"></p><div class="row"><button type="button" class="primary" data-ce="run">${icon('play', 16)}Запустить</button><button type="button" data-ce="check">Проверить</button><button type="button" data-ce="schedule">${icon('clock', 16)}По расписанию</button><button type="button" data-ce="save">${ce.tpl ? 'Сохранить новую версию' : 'Сохранить шаблон'}</button></div></div><ul class="errList" id="ceErrors"></ul><p class="error" id="ceError" role="alert"></p><form id="ceParams" class="grid" novalidate></form>`, true);
   $('ceName').oninput = (e) => ((ce.doc.name = e.target.value), saveChainDraft());
   bindCanvas($('ceCanvas'));
   paintChain();
@@ -126,7 +129,7 @@ function paintChain() {
   layout(ce.doc.stages);
   const y = c.scrollTop,
     x = c.scrollLeft;
-  c.innerHTML = ce.doc.stages.length ? graphHTML(ce.doc.stages, { edit: true, sel: ce.sel, bad: ce.bad }) : '<div class="emptyGraph"><p>Добавьте этапы с помощью кнопок выше. Чтобы связать этапы, перетащите линию от правого края одного этапа к другому.</p><button type="button" data-ce="demo">Показать пример</button></div>';
+  put(c, ce.doc.stages.length ? graphHTML(ce.doc.stages, { edit: true, sel: ce.sel, bad: ce.bad }) : '<div class="emptyGraph"><p>Добавьте этапы с помощью кнопок выше. Чтобы связать этапы, перетащите линию от правого края одного этапа к другому.</p><button type="button" data-ce="demo">Показать пример</button></div>', true);
   c.scrollTop = y;
   c.scrollLeft = x;
 }
@@ -239,15 +242,47 @@ function dropStage(id) {
   if (ce.sel === id) ce.sel = '';
   touchChain(true);
 }
+// What the blocks of split work start with: each runs as it is.
+const demoSplit = `import json, os
+
+# Любое число частей: id постоянен, input — произвольные данные.
+parts = [{"id": f"{i + 1:03d}", "input": {"from": i * 100, "to": (i + 1) * 100}} for i in range(5)]
+with open(os.path.join(os.environ["CLUSTER_OUTPUT"], "manifest.json"), "w") as f:
+    json.dump({"version": 1, "parts": parts}, f)
+print(len(parts))
+`;
+const demoPart = `import json, os, sys
+
+part = json.load(sys.stdin)
+with open(os.path.join(os.environ["CLUSTER_OUTPUT"], os.environ["CLUSTER_PART_ID"] + ".txt"), "w") as f:
+    f.write("\\n".join(str(x) for x in range(part["from"], part["to"])))
+print(json.dumps({"count": part["to"] - part["from"]}))
+`;
+const demoReduce = `import json, os, sys
+
+parts = json.load(sys.stdin)  # в порядке манифеста: id, state, output, files
+bad = [p["id"] for p in parts if p["state"] != "done" or not p["files"]]
+if bad:  # указанные части выполняются повторно, затем повторяется сборка
+    with open(os.environ["CLUSTER_PROGRESS"], "a") as f:
+        f.write(json.dumps({"redo": bad}) + "\\n")
+    sys.exit("Непригодные части: " + ", ".join(bad))
+with open(os.path.join(os.environ["CLUSTER_OUTPUT"], "итог.txt"), "w") as out:
+    for p in parts:
+        out.write(open(p["files"][0]["name"]).read() + "\\n")
+print(sum(p["output"]["count"] for p in parts))
+`;
 function addStage(kind) {
   mark();
   const sel = stageOf(ce.sel),
-    id = freeID({ task: 'step', template: 'tpl', files: 'files', merge: 'merge', condition: 'check', notify: 'notify' }[kind]);
+    id = freeID({ task: 'step', split: 'split', parts: 'parts', reduce: 'join', template: 'tpl', files: 'files', merge: 'merge', condition: 'check', notify: 'notify' }[kind]);
   const s = {
     id,
     name: stageKinds[kind][0],
     ...{
       task: { task: { program: { language: 'py', code: 'print("готово")\n' }, resources: { cpu: 1, memory_mib: 512, timeout: 600 } } },
+      split: { type: 'split', task: { program: { language: 'py', code: demoSplit }, resources: { cpu: 1, memory_mib: 512, timeout: 600 } } },
+      parts: { type: 'parts', task: { program: { language: 'py', code: demoPart }, input: { manifest: sel ? `\${{ stages.${sel.id}.job }}` : '' }, distribute: { merge: 'parts' }, resources: { cpu: 1, memory_mib: 512, timeout: 600 }, control: { retries: 2 } } },
+      reduce: { type: 'reduce', redo: 2, task: { program: { language: 'py', code: demoReduce }, input: { from: sel ? `\${{ stages.${sel.id}.job }}` : '' }, ...(sel ? { environment: { files: [`\${{ stages.${sel.id}.files }}`] } } : {}), resources: { cpu: 1, memory_mib: 512, timeout: 600 } } },
       template: { template: '', params: {} },
       files: { files: { do: 'copy', from: [sel ? `\${{ stages.${sel.id}.files }}` : ''], to: 'Готово' } },
       merge: { merge: { how: 'lines' } },
@@ -280,7 +315,7 @@ function paintSide() {
   if (!box) return;
   const s = stageOf(ce.sel);
   if (!s) {
-    box.innerHTML = `<h2>Цепочка</h2><form class="grid"><label>Описание<textarea rows="2" data-c="description">${esc(ce.doc.description || '')}</textarea></label><label>Адрес уведомления о завершении<input data-c="notify" type="url" value="${esc(ce.doc.notify || '')}" placeholder="https://…"></label></form><p class="hint">Для настройки выберите этап. Для удаления связи нажмите на неё.</p><details class="more"><summary>Как передать данные дальше</summary><p class="hint">Вывод этапа — <code>\${{ stages.ИМЯ.output }}</code>, файлы — <code>\${{ stages.ИМЯ.files }}</code>, поле из JSON — <code>\${{ stages.ИМЯ.json.поле }}</code>. Большой вывод передавайте ссылкой: вход <code>from: \${{ stages.ИМЯ.job }}</code>.</p><p class="hint">В условиях работают <code>== != &lt; &gt; &amp;&amp; || !</code>, <code>contains()</code>, <code>starts()</code>, <code>ends()</code>, <code>length()</code>, <code>success()</code>, <code>failure()</code>, <code>always()</code>.</p></details>`;
+    put(box, `<h2>Цепочка</h2><form class="grid"><label>Описание<textarea rows="2" data-c="description">${esc(ce.doc.description || '')}</textarea></label><label>Адрес уведомления о завершении<input data-c="notify" type="url" value="${esc(ce.doc.notify || '')}" placeholder="https://…"></label></form><p class="hint">Для настройки выберите этап. Для удаления связи нажмите на неё.</p><details class="more"><summary>Как передать данные дальше</summary><p class="hint">Вывод этапа — <code>\${{ stages.ИМЯ.output }}</code>, файлы — <code>\${{ stages.ИМЯ.files }}</code>, поле из JSON — <code>\${{ stages.ИМЯ.json.поле }}</code>. Вывод большого объёма передаётся ссылкой: вход <code>from: \${{ stages.ИМЯ.job }}</code>.</p><p class="hint">В условиях работают <code>== != &lt; &gt; &amp;&amp; || !</code>, <code>contains()</code>, <code>starts()</code>, <code>ends()</code>, <code>length()</code>, <code>success()</code>, <code>failure()</code>, <code>always()</code>.</p></details>`, true);
     box.oninput = (e) => {
       const k = e.target.dataset.c;
       if (k) (e.target.value ? (ce.doc[k] = e.target.value) : delete ce.doc[k]), saveChainDraft();
@@ -294,18 +329,22 @@ function paintSide() {
     p = t.program || {},
     inp = t.input || {};
   const insert = (target) => (refs.length ? `<select class="eventPick" data-insert="${target}" aria-label="Подставить значение"><option value="">Подставить…</option>${refs.map(([v, n]) => opt(v, n)).join('')}</select>` : '');
-  const inKind = inp.values != null ? 'values' : inp.files != null ? (inp.per_file ? 'each' : 'files') : inp.from != null ? 'from' : inp.text != null ? 'text' : inp.range || inp.matrix ? 'other' : 'none';
+  const inKind = inp.values != null ? 'values' : inp.files != null ? (inp.per_file ? 'each' : 'files') : inp.manifest != null ? 'manifest' : inp.from != null ? 'from' : inp.text != null ? 'text' : inp.range || inp.matrix ? 'other' : 'none';
   const src = p.code != null ? 'code' : p.image != null ? 'image' : p.profile != null ? 'local' : 'other';
-  const many = ['values', 'files', 'each'].includes(inKind);
-  const body = {
-    task: () => `<div class="pills" role="radiogroup" aria-label="Источник">${[['code', 'Код'], ['image', 'Контейнер'], ['local', 'Программа']].map(([v, n]) => `<label><input type="radio" name="sgSrc" value="${v}" ${src === v ? 'checked' : ''}>${n}</label>`).join('')}</div>
-${src === 'code' ? `<label>Язык<select data-s="lang">${Object.entries(codeLangs).map(([v, [n]]) => opt(v, n, p.language || 'py')).join('')}</select></label><label>Код<textarea class="code" rows="8" data-s="code" spellcheck="false">${esc(p.code)}</textarea></label>` : src === 'image' ? `<label>Образ<input data-s="image" value="${esc(p.image)}"></label><label>Команда<input data-s="args" value="${esc((p.args || []).map(quoteArg).join(' '))}"></label>` : src === 'local' ? `<label>Программа<input data-s="profile" value="${esc(p.profile)}" list="sgProfiles"></label><datalist id="sgProfiles">${[...new Set(data.Nodes.flatMap((n) => n.Profiles || []))].map((x) => `<option value="${esc(x)}">`).join('')}</datalist>` : '<p class="hint">Проект из GitHub или загруженный файл. Меняется в полных настройках.</p>'}
-<label>Вход<select data-s="inKind">${[['none', 'Не требуется'], ['text', 'Текст'], ['from', 'Результат этапа целиком'], ['values', 'Список: запуск на каждый элемент'], ['each', 'Файлы: запуск на каждый файл'], ['files', 'Большой файл по частям'], ...(inKind === 'other' ? [['other', 'Перебор параметров']] : [])].map(([v, n]) => opt(v, n, inKind)).join('')}</select></label>
-${inKind === 'text' ? `<label>Текст<textarea rows="2" data-s="text" id="sgText">${esc(inp.text)}</textarea></label>${insert('sgText')}` : inKind === 'from' ? `<label>Этап<select data-s="from">${refs.filter(([v]) => v.endsWith('.job }}')).map(([v, n]) => opt(v, n.split(':')[0], inp.from)).join('') || '<option value="">Сначала соедините этап с предыдущим</option>'}</select></label>` : inKind === 'values' ? `<label>Значения<textarea rows="2" data-s="values" id="sgValues" placeholder="По одному в строке или данные этапа">${esc(Array.isArray(inp.values) ? inp.values.join('\n') : inp.values)}</textarea></label>${insert('sgValues')}` : inKind === 'each' || inKind === 'files' ? `<label>Файлы или папка<input data-s="files" id="sgFiles" value="${esc([].concat(inp.files).join(', '))}" list="sgFolders"></label>${insert('sgFiles')}<datalist id="sgFolders">${storageInputs().filter((x) => x.folder).map((x) => `<option value="${esc(x.ID)}">`).join('')}</datalist>` : ''}
-${many ? `<label>Сборка результата<select data-s="merge">${Object.entries({ lines: 'Общий текст', json: 'Список JSON', sum: 'Сумма чисел', table: 'Таблица CSV' }).map(([v, n]) => opt(v, n, t.distribute?.merge || 'json')).join('')}</select></label>` : ''}
+  const many = ['values', 'files', 'each', 'manifest'].includes(inKind);
+  const taskForm = () => `<div class="pills" role="radiogroup" aria-label="Источник">${[['code', 'Код'], ['image', 'Контейнер'], ['local', 'Программа']].map(([v, n]) => `<label><input type="radio" name="sgSrc" value="${v}" ${src === v ? 'checked' : ''}>${n}</label>`).join('')}</div>
+${src === 'code' ? `<label>Язык<select data-s="lang">${Object.entries(codeLangs).map(([v, [n]]) => opt(v, n, p.language || 'py')).join('')}</select></label><label>Код<textarea class="code" rows="8" data-s="code" spellcheck="false">${esc(p.code)}</textarea></label>` : src === 'image' ? `<label>Образ<input data-s="image" value="${esc(p.image)}"></label><label>Команда<input data-s="args" value="${esc((p.args || []).map(quoteArg).join(' '))}"></label>` : src === 'local' ? `<label>Программа<input data-s="profile" value="${esc(p.profile)}" list="sgProfiles"></label><datalist id="sgProfiles">${[...new Set(data.Nodes.flatMap((n) => n.Profiles || []))].map((x) => `<option value="${esc(x)}">`).join('')}</datalist>` : '<p class="hint">Проект из GitHub или загруженный файл. Изменяется в полных настройках.</p>'}
+<label>Вход<select data-s="inKind">${[['none', 'Не требуется'], ['text', 'Текст'], ['from', 'Результат этапа целиком'], ['manifest', 'Части из манифеста'], ['values', 'Список: запуск на каждый элемент'], ['each', 'Файлы: запуск на каждый файл'], ['files', 'Большой файл по частям'], ...(inKind === 'other' ? [['other', 'Перебор параметров']] : [])].map(([v, n]) => opt(v, n, inKind)).join('')}</select></label>
+${inKind === 'text' ? `<label>Текст<textarea rows="2" data-s="text" id="sgText">${esc(inp.text)}</textarea></label>${insert('sgText')}` : inKind === 'from' || inKind === 'manifest' ? `<label>${inKind === 'from' ? 'Этап' : 'Этап разделения'}<select data-s="${inKind}">${refs.filter(([v]) => v.endsWith('.job }}')).map(([v, n]) => opt(v, n.split(':')[0], inp[inKind])).join('') || '<option value="">Требуется связь с предыдущим этапом</option>'}</select></label>` : inKind === 'values' ? `<label>Значения<textarea rows="2" data-s="values" id="sgValues" placeholder="По одному в строке или данные этапа">${esc(Array.isArray(inp.values) ? inp.values.join('\n') : inp.values)}</textarea></label>${insert('sgValues')}` : inKind === 'each' || inKind === 'files' ? `<label>Файлы или папка<input data-s="files" id="sgFiles" value="${esc([].concat(inp.files).join(', '))}" list="sgFolders"></label>${insert('sgFiles')}<datalist id="sgFolders" data-folders="folder:">${folderOptions('folder:')}</datalist>` : ''}
+${many ? `<label>Сборка результата<select data-s="merge">${Object.entries({ lines: 'Общий текст', json: 'Список JSON', sum: 'Сумма чисел', table: 'Таблица CSV', parts: 'Результаты и файлы частей' }).map(([v, n]) => opt(v, n, t.distribute?.merge || 'json')).join('')}</select></label>` : ''}
 <label>Файлы рядом с программой<input data-s="attach" id="sgAttach" value="${esc([].concat(t.environment?.files || []).join(', '))}" placeholder="Папки, файлы или данные этапа"></label>${insert('sgAttach')}
 <div class="cols"><label>CPU<input type="number" min="1" data-s="cpu" value="${esc(t.resources?.cpu ?? 1)}"></label><label>Память, МиБ<input type="number" min="128" step="128" data-s="mem" value="${esc(t.resources?.memory_mib ?? 512)}"></label></div>
-<button type="button" class="ghost fit" data-ce="stageYaml">${icon('settings', 16)}Все настройки этапа</button>`,
+<button type="button" class="ghost fit" data-ce="stageYaml">${icon('settings', 16)}Все настройки этапа</button>`;
+  const body = {
+    task: taskForm,
+    split: () => taskForm() + '<p class="hint">Программа записывает список частей в файл <code>manifest.json</code> папки <code>CLUSTER_OUTPUT</code>. Для каждой части можно указать вход, файлы, ресурсы и вес.</p>',
+    parts: taskForm,
+    reduce: () => taskForm() + `<label>Повторов непригодных частей<input type="number" min="0" data-s="redo" value="${esc(s.redo ?? 0)}"></label><p class="hint">Этап указывает непригодные части строкой <code>{"redo": ["003"]}</code> в <code>CLUSTER_PROGRESS</code> и завершается с ошибкой; повторно выполняются только указанные части.</p>`,
     template: () => {
       const x = (templates || []).find((y) => y.ID === s.template);
       return `<label>Шаблон<select data-s="template"><option value="">Выберите</option>${(templates || []).filter((y) => y.Kind === 'task' && has(y, 'run')).map((y) => opt(y.ID, y.Name, s.template)).join('')}</select></label>${x ? `<label>Версия<select data-s="version">${opt('', 'Последняя', s.version || '')}${Array.from({ length: x.Versions }, (_, i) => opt(x.Version - i > 0 ? x.Version - i : 1, `Версия ${x.Version - i}`, s.version || '')).join('')}</select></label><div id="sgParams" class="grid">${paramForm(x.Params, s.params || {}, refs.map(([v, n]) => [v.slice(4, -3), n]))}</div>` : ''}`;
@@ -313,13 +352,13 @@ ${many ? `<label>Сборка результата<select data-s="merge">${Objec
     files: () => `<label>Действие<select data-s="fdo">${Object.entries({ copy: 'Копировать', move: 'Переместить', delete: 'Удалить в корзину', write: 'Записать текст в файл', list: 'Составить список' }).map(([v, n]) => opt(v, n, s.files.do)).join('')}</select></label>${s.files.do === 'write' ? `<label>Текст<textarea rows="3" data-s="ftext" id="sgFText">${esc(s.files.text || '')}</textarea></label>${insert('sgFText')}` : `<label>Файлы или папка<input data-s="ffrom" id="sgFFrom" value="${esc([].concat(s.files.from || []).join(', '))}"></label>${insert('sgFFrom')}`}${['copy', 'move', 'write'].includes(s.files.do) ? `<label>${s.files.do === 'write' ? 'Имя файла' : 'Куда'}<input data-s="fto" id="sgFTo" value="${esc(s.files.to || '')}" placeholder="${s.files.do === 'write' ? 'Отчёты/итог.txt' : 'Папка'}"></label>${insert('sgFTo')}` : ''}`,
     merge: () => `<label>Как объединить<select data-s="mhow">${Object.entries({ lines: 'Соединить текст', json: 'Собрать список JSON', sum: 'Сложить числа' }).map(([v, n]) => opt(v, n, s.merge.how || 'lines')).join('')}</select></label><label>Сохранить в файл<input data-s="mto" value="${esc(s.merge.to || '')}" placeholder="Не сохранять"></label><p class="hint">Объединяются результаты предшествующих этапов. Файлы передаются в полном составе.</p>`,
     condition: () => `<label>Условие<textarea rows="2" data-s="if" id="sgIf" spellcheck="false">${esc(s.if)}</textarea></label>${refs.length ? `<select class="eventPick" data-insertraw="sgIf" aria-label="Подставить значение"><option value="">Подставить…</option>${refs.map(([v, n]) => opt(v.slice(4, -3), n)).join('')}</select>` : ''}<p class="hint">Например: <code>stages.step1.json.count &gt; 10</code>. Последующие этапы соедините с выходами «да» и «нет».</p>`,
-    notify: () => `<label>Текст<textarea rows="3" data-s="ntext" id="sgNText">${esc(s.notify.text || '')}</textarea></label>${insert('sgNText')}<label>Адрес<input type="url" data-s="nto" value="${esc(s.notify.to || '')}" placeholder="По умолчанию для цепочки или кластера"></label><p class="hint">Подходят адреса Slack, Mattermost, Discord, свой вебхук и Telegram: <code>https://api.telegram.org/botТОКЕН/sendMessage?chat_id=ID</code>.</p>`,
+    notify: () => `<label>Текст<textarea rows="3" data-s="ntext" id="sgNText">${esc(s.notify.text || '')}</textarea></label>${insert('sgNText')}<label>Адрес<input type="url" data-s="nto" value="${esc(s.notify.to || '')}" placeholder="По умолчанию для цепочки или кластера"></label><p class="hint">Поддерживаются Slack, Mattermost, Discord, собственный вебхук и Telegram: <code>https://api.telegram.org/botТОКЕН/sendMessage?chat_id=ID</code>.</p>`,
   }[k]();
   const others = ce.doc.stages.filter((o) => o.id !== s.id);
-  box.innerHTML = `<div class="head"><h2>${stageKinds[k][0]}</h2><span class="row"><button type="button" class="ghost icon" data-ce="dup" title="Дублировать" aria-label="Дублировать">${icon('copy', 16)}</button><button type="button" class="ghost icon" data-ce="del" title="Удалить" aria-label="Удалить этап">${icon('trash', 16)}</button><button type="button" class="ghost icon" data-ce="close" title="Закрыть" aria-label="Закрыть настройки">${icon('close', 16)}</button></span></div>
+  put(box, `<div class="head"><h2>${stageKinds[k][0]}</h2><span class="row"><button type="button" class="ghost icon" data-ce="dup" title="Дублировать" aria-label="Дублировать">${icon('copy', 16)}</button><button type="button" class="ghost icon" data-ce="del" title="Удалить" aria-label="Удалить этап">${icon('trash', 16)}</button><button type="button" class="ghost icon" data-ce="close" title="Закрыть" aria-label="Закрыть настройки">${icon('close', 16)}</button></span></div>
 <form class="grid" novalidate><div class="cols"><label>Название<input data-s="name" value="${esc(s.name || '')}" maxlength="80"></label><label>Имя для ссылок<input data-s="id" value="${esc(s.id)}" maxlength="40" spellcheck="false"></label></div>${body}
 <details class="more" ${s.when || s.on_error || others.length > 6 ? 'open' : ''}><summary>Связи и ошибки</summary><div class="grid"><fieldset class="plain"><legend>Предшествующие этапы</legend>${others.flatMap((o) => (kindOf(o) === 'condition' ? [[o.id + '.yes', (o.name || o.id) + ': да'], [o.id + '.no', (o.name || o.id) + ': нет']] : [[o.id, o.name || o.id]])).map(([v, n]) => `<label class="check"><input type="checkbox" data-after="${esc(v)}" ${(s.after || []).includes(v) ? 'checked' : ''}>${esc(n)}</label>`).join('') || '<p class="hint">Другие этапы отсутствуют.</p>'}</fieldset>
-<label>Запускать, если<input data-s="when" value="${esc(s.when || '')}" placeholder="предыдущие этапы успешны" spellcheck="false"></label><label>При ошибке этапа<select data-s="on_error">${opt('', 'Остановить зависящие этапы', s.on_error || '')}${opt('continue', 'Продолжать цепочку', s.on_error || '')}</select></label></div></details></form>`;
+<label>Запускать, если<input data-s="when" value="${esc(s.when || '')}" placeholder="предыдущие этапы успешны" spellcheck="false"></label><label>При ошибке этапа<select data-s="on_error">${opt('', 'Остановить зависящие этапы', s.on_error || '')}${opt('continue', 'Продолжать цепочку', s.on_error || '')}</select></label></div></details></form>`, true);
   box.onchange = box.oninput = (e) => stageInput(s, e);
 }
 const setIn = (o, path, v) => {
@@ -386,13 +425,15 @@ function stageInput(s, e) {
     case 'profile': t.program.profile = v; break;
     case 'inKind': {
       const refs = refsFor(s), first = (suffix) => refs.find(([r]) => r.endsWith(suffix + ' }}'))?.[0] || '';
-      t.input = { none: undefined, text: { text: first('.output') || 'текст' }, from: { from: first('.job') }, values: { values: first('.json') || ['1', '2'] }, each: { files: first('.files') || [], per_file: true }, files: { files: first('.files') || [] } }[v];
+      t.input = { none: undefined, text: { text: first('.output') || 'текст' }, from: { from: first('.job') }, manifest: { manifest: first('.job') }, values: { values: first('.json') || ['1', '2'] }, each: { files: first('.files') || [], per_file: true }, files: { files: first('.files') || [] } }[v];
       if (!t.input) delete t.input;
-      ['values', 'files', 'each'].includes(v) ? setIn(t, 'distribute.merge', t.distribute?.merge || 'json') : delete t.distribute;
+      ['values', 'files', 'each', 'manifest'].includes(v) ? setIn(t, 'distribute.merge', t.distribute?.merge || (v === 'manifest' ? 'parts' : 'json')) : delete t.distribute;
       break;
     }
     case 'text': t.input = { text: v }; break;
     case 'from': t.input = { from: v }; break;
+    case 'manifest': t.input = { manifest: v }; break;
+    case 'redo': setIn(s, 'redo', +v || ''); break;
     case 'values': t.input = { values: isPh(v) && !v.trim().includes('\n') ? v.trim() : nonEmpty(v) }; break;
     case 'files': t.input.files = refList(v); break;
     case 'merge': setIn(t, 'distribute.merge', v); break;
@@ -426,13 +467,13 @@ async function checkChain() {
   const doc = ce.doc;
   if (!doc.stages.length) {
     $('ceState').textContent = '';
-    $('ceErrors').innerHTML = '';
+    put($('ceErrors'), '', true);
     return;
   }
   const sig = JSON.stringify(doc.params || []);
   if ($('ceParams').dataset.sig !== sig) {
     $('ceParams').dataset.sig = sig;
-    $('ceParams').innerHTML = doc.params?.length ? `<h2>Параметры запуска</h2>${paramForm(doc.params, ce.values || {})}` : '';
+    put($('ceParams'), doc.params?.length ? `<h2>Параметры запуска</h2><div class="grid paramGrid">${paramForm(doc.params, ce.values || {})}</div>` : '', true);
     $('ceParams').onchange = () => ((ce.values = readParams($('ceParams'))), checkChain());
   }
   let list = [],
@@ -458,12 +499,12 @@ async function checkChain() {
   paintChain();
   $('ceState').className = 'ntState ' + (ok ? 'ok' : 'wait');
   $('ceState').textContent = list.length ? `Ошибок: ${list.length}` : text;
-  $('ceErrors').innerHTML = list
+  put($('ceErrors'), list
     .map((e) => {
       const s = doc.stages[+/^stages\[(\d+)\]/.exec(e.Field || '')?.[1]];
       return `<li>${s ? `<button type="button" class="link" data-cesel="${esc(s.id)}">${esc(s.name || s.id)}</button> ` : ''}${esc(e.Text)}</li>`;
     })
-    .join('');
+    .join(''), true);
 }
 const demoChain = () => ({
   orbita: 1,
@@ -616,7 +657,7 @@ async function chainRunPage(box, id, fresh) {
   if (fresh) {
     run = { id, sel: '' };
     box._html = null;
-    box.innerHTML = '<p class="quiet">Загрузка…</p>';
+    put(box, loading, true);
   }
   const stampNow = c ? JSON.stringify([c.State, c.Paused, c.Stages]) : 'gone';
   if (!fresh && run.stamp === stampNow) return paintRun(box);
@@ -628,7 +669,7 @@ async function chainRunPage(box, id, fresh) {
     run.stamp = stampNow;
     if (run === me0) paintRun(box);
   } catch (err) {
-    if (run === me0) box.innerHTML = `<p class="quiet">${esc(err.message)} <a href="#jobs/chains">Все цепочки</a></p>`;
+    if (run === me0) put(box, `<p class="quiet">${esc(err.message)} <a href="#jobs/chains">Все цепочки</a></p>`, true);
   } finally {
     me0.busy = false;
   }
@@ -637,12 +678,12 @@ function paintRun(box) {
   const d = run?.detail;
   if (!d || workKey !== 'chains/' + run.id) return;
   const stages = d.Graph.map((g) => ({ id: g.ID, name: g.Title, type: g.Kind, after: g.After, when: g.When, if: g.If, x: g.X, y: g.Y }));
-  layout(stages);
+  layout(stages, 44);
   const st = (s) => d.Graph.find((g) => g.ID === s.id);
   const live = (g) => (g.Job && !g.Jobs?.length ? data.Jobs.find((j) => j.ID === g.Job) : null);
   const note = (s, r) => {
     const j = live(r),
-      pct = j?.Plan ? Math.floor((100 * (j.Completed + (j.Live?.Progress || 0))) / j.Plan.Parts) : j?.Live?.Progress != null ? Math.floor(100 * j.Live.Progress) : null;
+      pct = j?.Plan ? groupPct(j) : j?.Live?.Progress != null ? Math.floor(100 * j.Live.Progress) : null;
     if (r.State === 'running') return `<span class="state running">${pct != null ? pct + '%' : 'выполняется'}</span>${j?.State === 'pending' ? ' в очереди' : ''} <span data-since="${r.Started}">${span(now() / 1000 - r.Started)}</span>`;
     return `<span class="state ${{ done: 'done', failed: 'failed', skipped: 'cancelled', cancelled: 'cancelled' }[r.State] || 'pending'}">${stageStates[r.State]}</span>${r.Finished && r.Started ? ' ' + span(r.Finished - r.Started) : ''}`;
   };
@@ -654,18 +695,222 @@ function paintRun(box) {
     box,
     `<div class="ntBack"><a href="#jobs/chains">${icon('undo', 16)}Цепочки</a><b>${esc(d.Name)}</b><span class="state ${d.State}">${chainStates[d.State]}</span>${d.Paused ? '<span class="warnText">приостановлена</span>' : ''}<span class="muted">${doneN} из ${d.Stages.length}, ${chainTime(d)}</span></div>
 ${d.Error ? `<p class="fit wait slim">${esc(d.Error)}</p>` : ''}
-${own ? `<div class="row">${active ? `<button data-run="${d.Paused ? 'chain-resume' : 'chain-pause'}">${icon(d.Paused ? 'play' : 'pause', 16)}${d.Paused ? 'Продолжить' : 'Приостановить'}</button><button class="danger" data-run="chain-cancel">${icon('stop', 16)}Отменить</button>` : `<button data-run="relaunch">${icon('repeat', 16)}Запустить снова</button><button class="danger" data-run="chain-delete">${icon('trash', 16)}Удалить</button>`}${d.Source ? `<button data-run="edit">${icon('settings', 16)}Открыть в конструкторе</button>` : ''}<button data-run="logs">${icon('logs', 16)}Журнал</button></div>` : ''}
-<div class="ceBody"><div class="canvas" id="runCanvas">${graphHTML(stages, { state: st, note, sel: run.sel })}</div><aside class="inspector">${sel ? stageCard(sel, own, active) : `<h2>Запуск</h2><dl class="facts"><dt>Начат</dt><dd>${stamp(d.Created)}</dd>${d.Finished ? `<dt>Завершён</dt><dd>${stamp(d.Finished)}</dd>` : ''}${Object.entries(d.Params || {}).map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(typeof v === 'object' ? JSON.stringify(v) : storeTitle(v) || v)}</dd>`).join('')}${d.Event ? `<dt>Событие</dt><dd>${esc(d.Event.path || d.Event.name || d.Event.type)}</dd>` : ''}<dt>ID</dt><dd><code>${d.ID}</code></dd></dl><p class="hint">Для просмотра результата и журнала выберите этап.</p>`}</aside></div>`,
+${own ? `<div class="row">${active ? `<button data-run="${d.Paused ? 'chain-resume' : 'chain-pause'}">${icon(d.Paused ? 'play' : 'pause', 16)}${d.Paused ? 'Продолжить' : 'Приостановить'}</button><button class="danger" data-run="chain-cancel">${icon('stop', 16)}Отменить</button>` : `<button data-run="relaunch">${icon('repeat', 16)}Запустить снова</button>`}${d.Source ? `<button data-run="edit">${icon('settings', 16)}Открыть в конструкторе</button>` : ''}<button data-run="logs">${icon('logs', 16)}Журнал</button>${active ? '' : `<button class="danger" data-run="chain-delete">${icon('trash', 16)}Удалить</button>`}</div>` : ''}
+<div class="ceBody alone"><div class="canvas" id="runCanvas">${graphHTML(stages, { state: st, note, sel: run.sel })}</div>${sel ? `<aside class="inspector">${stageCard(sel, own, active)}</aside>` : ''}</div>${runFacts(d)}<section id="runParts" class="block" aria-label="Части" data-own></section>`,
   );
+  paintParts(d, own);
+}
+// runFacts: what the run was asked for, in the words of its form.
+function runFacts(d) {
+  const asked = Object.fromEntries((d.Asked || []).map((p) => [p.name, p]));
+  const at = Object.keys(asked);
+  // In the order of the form, without additional questions left as they were.
+  const list = Object.entries(d.Params || {})
+    .filter(([k, v]) => v !== '' && v != null && !(asked[k]?.more && String(asked[k].default ?? '') === String(v)))
+    .sort(([a], [b]) => at.indexOf(a) - at.indexOf(b));
+  const facts = [['Начало', stamp(d.Created)], d.Finished ? ['Завершение', stamp(d.Finished)] : null, d.Event ? ['Событие', esc(d.Event.path || d.Event.name || d.Event.type)] : null, ...list.map(([k, v]) => [esc(asked[k]?.title || k), esc(paramText(asked[k], v))]), ['Идентификатор', `<code>${d.ID}</code>`]].filter(Boolean);
+  return `<details class="more runFacts"><summary>Параметры запуска</summary><dl class="facts">${facts.map(([k, v]) => `<div><dt>${k}</dt><dd>${v}</dd></div>`).join('')}</dl></details>`;
 }
 function stageCard(s, own, active) {
   const over = !['waiting', 'running'].includes(s.State);
   return `<div class="head"><h2>${esc(s.Title)}</h2><button type="button" class="ghost icon" data-runsel="" aria-label="Закрыть">${icon('close', 16)}</button></div><p><span class="state ${{ done: 'done', failed: 'failed', running: 'running' }[s.State] || 'cancelled'}">${stageStates[s.State]}</span>${s.Attempt > 1 ? `, попытка ${s.Attempt}` : ''}${s.Note ? `, ${esc(s.Note)}` : ''}</p>
 ${s.Error ? `<pre class="bad">${esc(s.Error)}</pre>` : ''}
 <div class="row">${s.Jobs?.length ? s.Jobs.slice(0, 50).map((id, i) => `<button data-open="${id}">${icon('external', 16)}Вариант ${i + 1}</button>`).join('') : s.Job ? `<button data-open="${s.Job}">${icon('external', 16)}Задача этапа</button>` : ''}${own && over ? `<button data-run="chain-retry" data-stage="${esc(s.ID)}">${icon('repeat', 16)}Повторить с этого этапа</button>` : ''}${own && ['failed', 'cancelled', 'waiting', 'running'].includes(s.State) && (active || over) ? `<button data-run="chain-skip" data-stage="${esc(s.ID)}">Пропустить</button>` : ''}</div>
-${s.Output ? `<h3>Вывод${s.Cut ? ' (начало)' : ''}</h3><pre id="stageOut">${esc(s.Output.slice(0, 20000))}</pre>` : ''}
-${s.Files?.length ? `<h3>Файлы</h3><ul class="plainList">${s.Files.slice(0, 50).map((f) => `<li><button class="link" data-fopen="${f.File}">${esc(f.Name)}</button> <small class="muted">${size(f.Size)}</small></li>`).join('')}${s.Files.length > 50 ? `<li class="muted">и ещё ${s.Files.length - 50}</li>` : ''}</ul>` : ''}`;
+${s.Output ? `<h3>Вывод${s.Cut ? ' (начало)' : ''}</h3><pre id="stageOut">${esc(s.Output.slice(0, 20000))}</pre>${s.Full ? `<p class="hint">Показано начало. Полный вывод сохранён <button class="link" data-fopen="${s.Full}">файлом в хранилище</button>.</p>` : ''}` : ''}
+${s.Files?.length ? `<h3>Файлы</h3><ul class="plainList stageFiles">${s.Files.slice(0, 50).map((f) => `<li><button class="link" data-fopen="${f.File}">${esc(f.Name)}</button> <small class="muted">${size(f.Size)}</small></li>`).join('')}${s.Files.length > 50 ? `<li class="muted">и ещё ${s.Files.length - 50}</li>` : ''}</ul>` : ''}`;
 }
+/* The parts of a stage on a line, wide by their share of the work */
+const partsOf = { id: '', at: 0, view: null, sel: '' };
+const clockOf = (s) => {
+  const t = Math.max(0, s),
+    h = Math.floor(t / 3600);
+  return (h ? h + ':' : '') + String(Math.floor(t / 60) % 60).padStart(h ? 2 : 1, '0') + ':' + (t % 60).toFixed(1).padStart(4, '0').replace('.', ',');
+};
+const partInput = (p) => {
+  try {
+    const x = JSON.parse(p.Input);
+    return x && typeof x === 'object' && !Array.isArray(x) ? x : {};
+  } catch {
+    return {};
+  }
+};
+const partRange = (p) => {
+  const x = partInput(p);
+  return typeof x.output_start === 'number' ? `${clockOf(x.output_start)} – ${typeof x.output_end === 'number' ? clockOf(x.output_end) : 'конец'}` : '';
+};
+const partState = (p) => (p.State === 'running' || p.State === 'pending' ? (p.Tries?.length ? 'retry' : p.State) : p.State);
+const partStates = { pending: 'Ожидает', running: 'Выполняется', retry: 'Повторное выполнение', done: 'Завершён', failed: 'Ошибка', cancelled: 'Отменён' };
+async function paintParts(d, own) {
+  // The stage that is chosen, else the one at work, else the last.
+  const groups = d.Graph.filter((g) => g.Job && !g.Jobs?.length && g.Kind === 'parts');
+  const g = groups.find((x) => x.ID === run.sel) || groups.find((x) => x.State === 'running') || groups.at(-1);
+  if (!g) return;
+  const c = partsOf;
+  if (c.id !== g.Job) Object.assign(c, { id: g.Job, at: 0, view: null, sel: '', bucket: '' });
+  const draw = () => {
+    const box = $('runParts');
+    if (!box || !c.view?.Items || run?.detail?.ID !== d.ID) return;
+    put(box, partsHTML(c.view, d, g, own));
+    roving(box.querySelector('[role=toolbar]'));
+  };
+  draw(); // at once, with what is known
+  const stale = Date.now() - c.at > (g.State === 'running' ? 1500 + 10 * (c.view?.Items?.length || 0) / 10 : 15000) || c.state !== g.State + g.Started + d.State;
+  if (stale && !c.busy) {
+    c.busy = true;
+    c.at = Date.now();
+    c.state = g.State + g.Started + d.State;
+    try {
+      const at = c.view?.Pieces?.find((b) => String(b.Index) === c.bucket);
+      const view = await act('detail', { ID: g.Job, Brief: true, From: at?.From || 0, To: at?.To || 0 });
+      if (c.id === g.Job) c.view = view;
+    } catch {
+      /* deleted meanwhile: the graph says so */
+    } finally {
+      c.busy = false;
+    }
+  }
+  draw();
+}
+// partBuckets joins neighbours when there are more parts than a person can
+// tell apart: 300 cells at most, each with the state that needs attention most.
+// Main counts the pieces of a large group itself and sends only some parts.
+function partBuckets(j) {
+  if (j.Pieces) return j.Pieces;
+  const items = j.Items || [];
+  if (items.length <= 600) return null;
+  const size = Math.ceil(items.length / 300);
+  return Array.from({ length: Math.ceil(items.length / size) }, (_, i) => {
+    const Parts = items.slice(i * size, (i + 1) * size),
+      n = (s) => Parts.filter((p) => p.State === s).length,
+      done = n('done');
+    return { Index: i + 1, From: Parts[0].Index, To: Parts.at(-1).Index, Count: Parts.length, Done: done, Failed: n('failed'), Progress: done / Parts.length, State: n('failed') ? 'failed' : done === Parts.length ? 'done' : n('running') || done ? 'running' : Parts.every((p) => p.State === 'cancelled') ? 'cancelled' : 'pending' };
+  });
+}
+const bucketText = (b) => `Части ${b.From}–${b.To}: завершено ${b.Done || 0} из ${b.Count}${b.Failed ? `, ошибок ${b.Failed}` : ''}`;
+function partsHTML(j, d, g, own) {
+  const items = j.Items || [],
+    n = (s) => (j.Pieces ? { done: j.Completed, failed: j.Failed, running: j.Running }[s] || 0 : items.filter((p) => p.State === s).length),
+    sum = (f) => items.reduce((a, p) => a + (f(p) || 0), 0);
+  const active = d.State === 'running',
+    pct = groupPct({ ...j, Live: { Progress: sum((p) => (p.State === 'running' ? p.Progress : 0)) } }),
+    share = j.Share ?? pct / 100;
+  const rate = (p) => p.Metrics?.fps || 0;
+  const by = new Map();
+  for (const p of items.filter((p) => p.State === 'running')) {
+    const v = by.get(p.Worker) || { parts: 0, fps: 0, video: 0 };
+    v.parts++;
+    v.fps += rate(p);
+    v.video = Math.max(v.video, p.Use?.GPUPeakMiB || 0);
+    by.set(p.Worker, v);
+  }
+  const speed = [...by.values()].reduce((a, v) => a + v.fps, 0),
+    // Main adds up every attempt of the chain; the runs at work come on top.
+    moved = (j.ChainMovedMiB || 0) + sum((p) => (p.State === 'running' ? (p.Use?.NetInMiB || 0) + (p.Use?.NetOutMiB || 0) : 0)),
+    again = j.Pieces ? j.Again || 0 : sum((p) => Math.max(0, (p.Tries?.length || 0) - (p.State === 'done' || p.State === 'failed' ? 1 : 0))),
+    left = g.State === 'running' && share > 0.02 ? ((now() / 1000 - g.Started) * (1 - share)) / share : 0;
+  // The encoder at work, not those a part might use.
+  const how = [...new Set(items.filter((p) => partInput(p).encoders?.includes(p.Step)).map((p) => p.Step))];
+  const next = d.Graph.find((x) => x.Kind === 'reduce' && x.After?.some((a) => afterID(a) === g.ID));
+  const facts = [
+    ['Готово', `${n('done')} из ${j.Plan?.Parts || items.length}`],
+    ['Выполняется', n('running')],
+    n('failed') ? ['Ошибок', `<span class="badText">${n('failed')}</span>`] : null,
+    again ? ['Повторов', again] : null,
+    speed ? ['Скорость', `${nf(speed, 0)} кадр/с`] : null,
+    left ? ['Осталось', left < 60 ? 'меньше минуты' : 'около ' + span(Math.round(left / 60) * 60)] : null,
+    how.length ? ['Энкодер', esc(how.join(', '))] : null,
+    moved ? ['Передано по сети', mib(moved)] : null,
+    next ? [esc(next.Title), `${stageStates[next.State]}${next.Redone ? `, возвратов частей ${next.Redone}` : ''}`] : null,
+  ].filter(Boolean);
+  const sel = items.find((p) => String(p.Index) === partsOf.sel);
+  // Thousands of parts are shown in groups; a chosen group shows its parts.
+  const buckets = partBuckets(j);
+  const inside = buckets?.find((b) => String(b.Index) === partsOf.bucket);
+  const shown = inside ? items.filter((p) => p.Index >= inside.From && p.Index <= inside.To) : buckets || items;
+  return `<div class="head"><h2>${esc(g.Title)}</h2><strong>${pct}%</strong></div>
+<progress class="partsBar" max="100" value="${pct}" aria-label="${esc(g.Title)}: готово"></progress>
+<dl class="partFacts">${facts.map(([k, v]) => `<div><dt>${k}</dt><dd>${v}</dd></div>`).join('')}</dl>
+<div class="timeline" role="toolbar" focusgroup="toolbar wrap" aria-label="Части по порядку">${shown
+    .map((p) => {
+      if (p.Count) {
+        const name = `${bucketText(p)}`;
+        return `<button type="button" class="${p.State}" data-bucket="${p.Index}" data-focus="bucket-${p.Index}" aria-pressed="false" aria-label="${esc(name)}" title="${esc(name)}" style="--p:${Math.round(100 * p.Progress)}%"></button>`;
+      }
+      const s = partState(p),
+        name = `Часть ${p.ID || p.Index}: ${partStates[s]}${p.State === 'running' && p.Progress != null ? `, ${Math.floor(100 * p.Progress)}%` : ''}${partRange(p) ? ', ' + partRange(p) : ''}${p.Worker ? ', ' + p.Worker : ''}`;
+      return `<button type="button" class="${s}" data-seg="${p.Index}" data-focus="seg-${p.Index}" aria-pressed="${sel === p}" aria-label="${esc(name)}" title="${esc(name)}" style="flex-grow:${p.Weight || 1};--p:${Math.round(100 * (p.State === 'running' ? p.Progress || 0 : 0))}%"></button>`;
+    })
+    .join('')}</div>
+${inside ? `<button type="button" class="link" data-bucket="">${icon('undo', 16)}Все части, показаны ${inside.From}–${inside.To}</button>` : ''}
+<p class="legend">${['pending', 'running', 'done', 'failed', 'cancelled', 'retry'].filter((s) => (inside || !buckets ? shown.some((p) => partState(p) === s) : buckets.some((b) => b.State === s))).map((s) => `<span><i class="${s}"></i>${partStates[s]}</span>`).join('')}</p>
+${by.size ? `<div class="byWorker">${[...by].map(([w, v]) => `<div><b>${esc(w)}</b><span>${count(v.parts, 'часть', 'части', 'частей')}${v.fps ? `, ${nf(v.fps, 0)} кадр/с` : ''}${v.video ? `, видеопамять ${mib(v.video)}` : ''}</span></div>`).join('')}</div>` : ''}
+${own && !active && (j.Pieces ? j.Failed || j.Pieces.some((b) => b.State === 'cancelled') : items.some((p) => p.State === 'failed' || p.State === 'cancelled')) ? `<div class="row"><button data-redo="" data-stage="${esc(g.ID)}">${icon('repeat', 16)}Повторить невыполненные части</button></div>` : ''}
+${sel ? partCard(sel, j, g, own) : ''}`;
+}
+function partCard(p, j, g, own) {
+  const x = partInput(p),
+    plain = Object.entries(x).filter(([k, v]) => !k.includes('output_') && v != null && (typeof v !== 'object' || Array.isArray(v)) && String(v) !== '');
+  const facts = [
+    ['Состояние', `<span class="state ${p.State}">${partStates[partState(p)]}</span>${p.Progress != null ? ` ${Math.floor(100 * p.Progress)}%` : ''}${p.Step ? ', ' + esc(p.Step) : ''}`],
+    p.Worker ? ['Устройство', esc(p.Worker)] : null,
+    partRange(p) ? ['Диапазон', partRange(p)] : null,
+    p.Metrics?.fps ? ['Скорость', `${nf(p.Metrics.fps, 1)} кадр/с`] : null,
+    p.DurationMS ? ['Время', ms(p.DurationMS)] : null,
+    p.Use ? ['Расход', useText(p.Use)] : null,
+    p.Files?.length ? ['Файлы', p.Files.slice(0, 5).map((f) => `<button class="link" data-fopen="${f.File}">${esc(f.Name)}</button> <small class="muted">${size(f.Size)}</small>`).join(', ')] : null,
+  ].filter(Boolean);
+  return `<article class="partCard"><div class="head"><h3>Часть ${esc(p.ID || p.Index)}</h3></div>${p.Error && p.State !== 'done' ? `<pre class="bad">${esc(p.Error)}</pre>` : ''}<dl class="facts">${facts.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('')}</dl>
+${plain.length ? `<details class="more"><summary>Параметры</summary><dl class="facts">${plain.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(Array.isArray(v) ? v.join(', ') : v)}</dd>`).join('')}</dl></details>` : ''}
+${p.Tries?.length ? `<details class="more" ${p.Tries.length > 1 ? 'open' : ''}><summary>Попытки: ${p.Tries.length}</summary>${triesHTML(p.Tries)}</details>` : ''}
+<div class="row"><button data-jobx="part-logs" data-id="${j.ID}" data-part="${p.Index}">${icon('logs', 16)}Журнал</button>${own && ['done', 'failed', 'cancelled'].includes(p.State) ? `<button data-redo="${esc(p.ID || p.Index)}" data-stage="${esc(g.ID)}">${icon('repeat', 16)}Повторить часть</button>` : ''}</div></article>`;
+}
+// roving gives a toolbar one stop of Tab where the browser has no focusgroup.
+function roving(bar) {
+  if (!bar || 'focusGroup' in HTMLElement.prototype) return;
+  const list = [...bar.querySelectorAll('button')],
+    at = list.find((b) => b === document.activeElement) || list.find((b) => b.ariaPressed === 'true') || list[0];
+  for (const b of list) b.tabIndex = b === at ? 0 : -1;
+  listen(bar, 'focusin', (e) => {
+    if (e.target.matches('button')) for (const b of bar.querySelectorAll('button')) b.tabIndex = b === e.target ? 0 : -1;
+  });
+  listen(bar, 'keydown', (e) => {
+    const all = [...bar.querySelectorAll('button')],
+      i = all.indexOf(document.activeElement),
+      to = { ArrowRight: (i + 1) % all.length, ArrowLeft: (i - 1 + all.length) % all.length, Home: 0, End: all.length - 1 }[e.key];
+    if (i < 0 || to == null) return;
+    e.preventDefault();
+    all[to].focus();
+  });
+}
+document.addEventListener('click', async (e) => {
+  const bucket = e.target.closest('[data-bucket]');
+  if (bucket && run?.detail) {
+    partsOf.bucket = bucket.dataset.bucket;
+    partsOf.sel = '';
+    partsOf.at = 0; // the parts of the piece are asked for
+    return paintRun($('jobsExtra'));
+  }
+  const seg = e.target.closest('[data-seg]'),
+    b = e.target.closest('[data-redo]');
+  if (seg && run?.detail) {
+    partsOf.sel = partsOf.sel === seg.dataset.seg ? '' : seg.dataset.seg;
+    return paintRun($('jobsExtra'));
+  }
+  if (!b || !run) return;
+  const one = b.dataset.redo;
+  if (!(await ask(one ? `Повторить часть ${one}?` : 'Повторить невыполненные части?', 'Результаты завершённых частей сохраняются, последующие этапы выполняются повторно. Файлы частей восстанавливаются из корзины; окончательно удалённые части вычисляются заново.', 'Повторить'))) return;
+  b.disabled = true;
+  try {
+    await work('chain-redo', { ID: run.id, Stage: b.dataset.stage, Parts: one ? [one] : [] });
+    run.stamp = '';
+    partsOf.at = 0;
+    toast('Части поставлены в очередь');
+  } catch (err) {
+    fail(err);
+  } finally {
+    b.disabled = false;
+  }
+});
 document.addEventListener('click', async (e) => {
   const row = e.target.closest('[data-chainrow]');
   if (row) return go('jobs/chains/' + row.dataset.chainrow);
@@ -684,11 +929,11 @@ document.addEventListener('click', async (e) => {
     if (what === 'logs') return openLogs(run.id, run.detail.Name);
     if (what === 'edit') return await editJob(run.id);
     if (what === 'relaunch') return started(await work('relaunch', { ID: run.id, RequestID: requestID() }, 120000));
-    if (what === 'chain-cancel' && !(await ask('Отменить цепочку?', 'Выполняющиеся этапы остановятся, остальные не начнутся. Готовые результаты сохранятся.', 'Отменить цепочку'))) return;
+    if (what === 'chain-cancel' && !(await ask('Отменить цепочку?', 'Выполняющиеся этапы будут остановлены, остальные не будут запущены. Готовые результаты сохраняются.', 'Отменить цепочку'))) return;
     if (what === 'chain-delete' && !(await ask('Удалить запуск?', 'Запись о запуске будет удалена. Задачи этапов и файлы сохранятся.', 'Удалить'))) return;
     if (what === 'chain-retry' && !(await ask('Повторить с этого этапа?', 'Этап и все зависящие от него этапы будут выполнены повторно. Результаты независимых ветвей сохранятся.', 'Повторить'))) return;
     if (what === 'chain-skip') {
-      return formModal('Пропустить этап', `<form class="grid"><p>Следующие этапы продолжат работу без него.</p><label>Результат вместо выполнения<textarea id="skOut" rows="3" placeholder="Требуется, если последующие этапы используют вывод"></textarea></label><div class="actions"><button class="primary">Пропустить</button></div></form>`, async () => {
+      return formModal('Пропустить этап', `<form class="grid"><p>Последующие этапы выполняются без него.</p><label>Результат вместо выполнения<textarea id="skOut" rows="3" placeholder="Требуется, если последующие этапы используют вывод"></textarea></label><div class="actions"><button class="primary">Пропустить</button></div></form>`, async () => {
         await work(what, { ID: run.id, Stage, Output: $('skOut').value });
         closeLayer($('modal'));
         run.stamp = '';
@@ -713,14 +958,14 @@ document.addEventListener('keydown', (e) => {
 async function autoPage(box, fresh) {
   if (fresh) {
     box._html = null;
-    box.innerHTML = '<p class="quiet">Загрузка…</p>';
+    put(box, loading, true);
   }
   if (fresh || Date.now() - (autoPage.at || 0) > 5000) {
     autoPage.at = Date.now();
     try {
       await Promise.all([loadRules(), templates ? 0 : loadTemplates()]);
     } catch (err) {
-      return fresh && (box.innerHTML = `<p class="quiet">${esc(err.message)}</p>`);
+      return fresh && (put(box, `<p class="quiet">${esc(err.message)}</p>`, true));
     }
     if (!workKey.startsWith('auto')) return;
   }
@@ -729,16 +974,16 @@ async function autoPage(box, fresh) {
     const j = data.Jobs.find((x) => x.ID === s.Job);
     return j ? `<button class="link" data-open="${j.ID}">${esc(jobName(j))}</button>` : 'Задача ' + esc(s.Job.slice(0, 8));
   };
-  const watch = (r) => ({ storage: `файлы ${r.Exts?.length ? r.Exts.map((x) => '.' + x.replace(/^\*?\./, '')).join(', ') + ' ' : ''}в «${r.Folder || 'всём хранилище'}»`, github: `${r.Repo}${r.Branch ? '@' + r.Branch : ''}`, finished: `${r.Match ? `«${r.Match}» ` : 'любая задача '}${{ done: 'завершена успешно', failed: 'завершена с ошибкой' }[r.Result] || 'завершена'}`, http: 'запрос на адрес правила' })[r.On];
+  const watch = (r) => ({ storage: `Файлы ${r.Exts?.length ? r.Exts.map((x) => '.' + x.replace(/^\*?\./, '')).join(', ') + ' ' : ''}${r.Folder ? `в папке «${r.Folder}»` : 'во всём хранилище'}`, github: `Обновление ${r.Repo}${r.Branch ? '@' + r.Branch : ''}`, finished: `${r.Match ? `Задача «${r.Match}» ` : 'Любая задача '}${{ done: 'завершена успешно', failed: 'завершена с ошибкой' }[r.Result] || 'завершена'}`, http: 'HTTP-запрос на адрес правила' })[r.On];
   put(
     box,
     `<section class="block"><div class="head"><h2>Расписания</h2></div>${
       data.Schedules?.length
-        ? `<div class="cards2">${data.Schedules.map((s) => `<article class="autoCard ${s.Paused ? 'off' : ''}"><div><b>${what(s)}</b>${s.Jobs?.length > 1 ? `<small>серия из ${s.Jobs.length} задач</small>` : ''}<small><code>${esc(s.Cron)}</code>${s.Zone ? ', ' + esc(s.Zone) : ''}${s.Overlap ? '; ' + overlaps[s.Overlap].toLowerCase() : ''}</small><small>${s.Paused ? 'Приостановлено' : 'Следующий запуск ' + stamp(s.Next)}${s.Runs ? `, выполнено ${s.Runs}` : ''}${s.Skipped ? `, пропущено ${s.Skipped}` : ''}</small>${s.Error ? `<small class="badText">${esc(s.Error)}</small>` : ''}</div><div class="ops"><button class="ghost" data-auto="run" data-id="${s.ID}">Запустить сейчас</button><button class="ghost" data-auto="edit" data-id="${s.ID}">Изменить</button><button class="ghost" data-sched="${s.Paused ? 'schedule-resume' : 'schedule-pause'}" data-sid="${s.ID}">${s.Paused ? 'Возобновить' : 'Приостановить'}</button><button class="ghost danger" data-sched="schedule-delete" data-sid="${s.ID}">Удалить</button></div></article>`).join('')}</div>`
+        ? `<div class="cards2">${data.Schedules.map((s) => `<article class="autoCard ${s.Paused ? 'off' : ''}"><div><b>${what(s)}</b>${s.Jobs?.length > 1 ? `<small>серия из ${s.Jobs.length} задач</small>` : ''}<small><code>${esc(s.Cron)}</code>${s.Zone ? ', ' + esc(s.Zone) : ''}${s.Overlap ? '; ' + overlaps[s.Overlap].toLowerCase() : ''}</small><small>${s.Paused ? 'Приостановлено' : 'Следующий запуск ' + stamp(s.Next)}${s.Runs ? `, выполнено ${s.Runs}` : ''}${s.Skipped ? `, пропущено ${s.Skipped}` : ''}</small>${s.Error ? `<small class="badText">${esc(s.Error)}</small>` : ''}</div><div class="ops"><button class="ghost" data-auto="run" data-id="${s.ID}">Запустить</button><button class="ghost" data-auto="edit" data-id="${s.ID}">Изменить</button><button class="ghost" data-sched="${s.Paused ? 'schedule-resume' : 'schedule-pause'}" data-sid="${s.ID}">${s.Paused ? 'Возобновить' : 'Приостановить'}</button><button class="ghost danger icon" data-sched="schedule-delete" data-sid="${s.ID}" aria-label="Удалить" title="Удалить">${icon('trash', 16)}</button></div></article>`).join('')}</div>`
         : '<p class="quiet">Расписания отсутствуют. Повторение назначается в форме задачи, в шаблоне или в конструкторе.</p>'
     }</section><section class="block"><div class="head"><h2>Правила событий</h2><button data-auto="new">${icon('plus', 16)}Новое правило</button></div>${
       rules.length
-        ? `<div class="cards2">${rules.map((r) => `<article class="autoCard ${r.Disabled ? 'off' : ''}"><div><b>${esc(r.Name)}</b><small>${ruleKinds[r.On]}: ${esc(watch(r))}</small><small>→ ${esc(templates.find((t) => t.ID === r.Launch.Template)?.Name || 'собственное описание')}</small><small>${r.Disabled ? 'Отключено' : `Срабатываний ${r.Fired || 0}`}</small>${r.Log?.length ? `<details><summary>Журнал</summary><ul class="plainList">${r.Log.slice().reverse().slice(0, 20).map((l) => `<li><small>${stamp(l.At)}</small> ${esc(l.What)} ${l.Error ? `<span class="badText">${esc(l.Error)}</span>` : l.Skip ? `<span class="muted">пропущено: ${esc(l.Skip)}</span>` : l.Run ? ((data.Chains || []).some((c) => c.ID === l.Run) ? `<a href="#jobs/chains/${l.Run}">запуск</a>` : `<button class="link" data-open="${l.Run}">запуск</button>`) : ''}</li>`).join('')}</ul></details>` : ''}</div><div class="ops"><button class="ghost" data-auto="rule" data-id="${r.ID}">Изменить</button><button class="ghost" data-auto="${r.Disabled ? 'rule-on' : 'rule-off'}" data-id="${r.ID}">${r.Disabled ? 'Включить' : 'Отключить'}</button>${r.On === 'http' || r.On === 'github' ? `<button class="ghost" data-auto="rule-key" data-id="${r.ID}">Новый ключ</button>` : ''}<button class="ghost danger" data-auto="rule-delete" data-id="${r.ID}">Удалить</button></div></article>`).join('')}</div>`
+        ? `<div class="cards2">${rules.map((r) => `<article class="autoCard ${r.Disabled ? 'off' : ''}"><div><b>${esc(r.Name)}</b><small>${esc(watch(r))}</small><small>Запускает: ${esc(templates.find((t) => t.ID === r.Launch.Template)?.Name || 'собственную конфигурацию')}</small><small>${r.Disabled ? 'Отключено' : `Срабатываний: ${r.Fired || 0}`}</small>${r.Log?.length ? `<details><summary>Журнал</summary><ul class="plainList">${r.Log.slice().reverse().slice(0, 20).map((l) => `<li><small>${stamp(l.At)}</small> ${esc(l.What)} ${l.Error ? `<span class="badText">${esc(l.Error)}</span>` : l.Skip ? `<span class="muted">пропущено: ${esc(l.Skip)}</span>` : l.Run ? ((data.Chains || []).some((c) => c.ID === l.Run) ? `<a href="#jobs/chains/${l.Run}">запуск</a>` : `<button class="link" data-open="${l.Run}">запуск</button>`) : ''}</li>`).join('')}</ul></details>` : ''}</div><div class="ops"><button class="ghost" data-auto="rule" data-id="${r.ID}">Изменить</button><button class="ghost" data-auto="${r.Disabled ? 'rule-on' : 'rule-off'}" data-id="${r.ID}">${r.Disabled ? 'Включить' : 'Отключить'}</button>${r.On === 'http' || r.On === 'github' ? `<button class="ghost" data-auto="rule-key" data-id="${r.ID}">Новый ключ</button>` : ''}<button class="ghost danger icon" data-auto="rule-delete" data-id="${r.ID}" aria-label="Удалить" title="Удалить">${icon('trash', 16)}</button></div></article>`).join('')}</div>`
         : '<p class="quiet">Правила отсутствуют. Правило запускает шаблон при появлении файла, обновлении ветки, завершении задачи или получении запроса.</p>'
     }</section>`,
   );
@@ -753,7 +998,7 @@ document.addEventListener('click', async (e) => {
     if (what === 'edit') return editSchedule(data.Schedules.find((s) => s.ID === id));
     if (what === 'run') return await act('schedule-run', { ID: id }), toast('Запуск начат');
     if (what === 'rule-delete' && !(await ask('Удалить правило?', 'События больше не будут инициировать запуски.', 'Удалить'))) return;
-    if (what === 'rule-key' && !(await ask('Выпустить новый ключ?', 'Прежний ключ сразу перестанет работать.', 'Выпустить'))) return;
+    if (what === 'rule-key' && !(await ask('Выпустить новый ключ?', 'Прежний ключ прекратит действовать немедленно.', 'Выпустить'))) return;
     const out = await work(what, { ID: id });
     if (what === 'rule-key') showRuleKey(out);
     autoPage.at = 0;
@@ -767,15 +1012,15 @@ document.addEventListener('click', async (e) => {
 async function secretsPage(box, fresh) {
   if (!fresh) return;
   box._html = null;
-  box.innerHTML = '<p class="quiet">Загрузка…</p>';
+  put(box, loading, true);
   try {
     await loadSecrets();
   } catch (err) {
-    return (box.innerHTML = `<p class="quiet">${esc(err.message)}</p>`);
+    return (put(box, `<p class="quiet">${esc(err.message)}</p>`, true));
   }
   if (workKey !== 'secrets/') return;
   const trusted = data.Nodes.filter((n) => n.Trusted).map((n) => n.Name);
-  box.innerHTML = `<section class="block"><div class="head"><h2>Секреты</h2><button id="secNew">${icon('plus', 16)}Новый секрет</button></div>${secretList.length ? `<div class="cards2">${secretList.map((s) => `<article class="autoCard"><div><b>${esc(s.Name)}</b><small>${esc(s.Note || '')}</small><small>${s.Mine ? 'Ваш' : 'Общий'}, версия ${s.Version}, изменён ${ago(s.Updated)}</small></div>${s.Mine || role !== 'tenant' ? `<div class="ops"><button class="ghost" data-secedit="${s.ID}">Изменить</button><button class="ghost danger" data-secrevoke="${s.ID}">Отозвать</button></div>` : ''}</article>`).join('')}</div>` : '<p class="quiet">Секреты отсутствуют.</p>'}<p class="hint">Значения хранятся зашифрованными и не показываются. Их получают только разрешённые задачи и проекты на доверенных устройствах${data.Nodes.length && may('devices.view') ? `: ${trusted.length ? esc(trusted.join(', ')) : 'доверенные устройства отсутствуют, отметка устанавливается в настройках устройства'}` : ''}. Программа, получившая секрет, может прочитать его значение, поэтому передавайте секреты только проверенному коду.</p></section>`;
+  put(box, `<section class="block"><div class="head"><h2>Секреты</h2><button id="secNew">${icon('plus', 16)}Новый секрет</button></div>${secretList.length ? `<div class="cards2">${secretList.map((s) => `<article class="autoCard"><div><b>${esc(s.Name)}</b>${s.Note ? `<small>${esc(s.Note)}</small>` : ''}<small>${s.Mine ? 'Ваш' : 'Общий'}, версия ${s.Version}, изменён ${ago(s.Updated)}</small></div>${s.Mine || role !== 'tenant' ? `<div class="ops"><button class="ghost" data-secedit="${s.ID}">Изменить</button><button class="ghost danger" data-secrevoke="${s.ID}">Отозвать</button></div>` : ''}</article>`).join('')}</div>` : '<p class="quiet">Секреты отсутствуют.</p>'}<p class="hint">Значения хранятся в зашифрованном виде и передаются только на доверенные устройства${data.Nodes.length && may('devices.view') ? (trusted.length ? `: ${esc(trusted.join(', '))}` : '. Такие устройства отсутствуют: отметка устанавливается в настройках устройства') : ''}.</p></section>`, true);
   const again = () => ((workKey = ''), renderWorkTabs());
   $('secNew').onclick = () => secretDialog(null, again);
   box.onclick = async (e) => {
@@ -783,7 +1028,7 @@ async function secretsPage(box, fresh) {
       rv = e.target.closest('[data-secrevoke]');
     const s = secretList.find((x) => x.ID === (ed?.dataset.secedit || rv?.dataset.secrevoke));
     if (ed) return secretDialog(s, again);
-    if (rv && (await ask(`Отозвать секрет ${s.Name}?`, 'Новые запуски с ним не начнутся. Программы, уже получившие значение, сохранят его до завершения.', 'Отозвать')))
+    if (rv && (await ask(`Отозвать секрет ${s.Name}?`, 'Новые запуски с этим секретом не выполняются. Программы, уже получившие значение, сохранят его до завершения.', 'Отозвать')))
       try {
         await work('secret-delete', { ID: s.ID });
         again();
@@ -797,15 +1042,15 @@ async function secretsPage(box, fresh) {
 async function projectsPage(box, fresh) {
   if (!fresh) return;
   box._html = null;
-  box.innerHTML = '<p class="quiet">Загрузка…</p>';
+  put(box, loading, true);
   try {
     const list = await work('projects');
     if (workKey !== 'projects/') return;
-    box.innerHTML = list.length
-      ? `<div class="cards2">${list.map((p) => `<a class="autoCard" href="#jobs/projects/${encodeURIComponent(p.Name)}"><div><b>${esc(p.Name)}</b><small>${count(p.Tasks, 'задача', 'задачи', 'задач')}, ${count(p.Runs, 'запуск', 'запуска', 'запусков')}</small><small>готово ${p.Done}${p.Failed ? `, <span class="badText">с ошибкой ${p.Failed}</span>` : ''}${p.Running ? `, в работе ${p.Running}` : ''}</small>${p.Metrics?.length ? `<small>метрики: ${esc(p.Metrics.join(', '))}</small>` : ''}</div></a>`).join('')}</div>`
-      : '<p class="quiet">Проекты отсутствуют. Укажите проект в форме задачи или в её карточке, чтобы сравнивать запуски.</p>';
+    put(box, list.length
+      ? `<div class="cards2">${list.map((p) => `<a class="autoCard" href="#jobs/projects/${encodeURIComponent(p.Name)}"><div><b>${esc(p.Name)}</b><small>${count(p.Tasks, 'задача', 'задачи', 'задач')}, ${count(p.Runs, 'запуск', 'запуска', 'запусков')}</small><small>Готово ${p.Done}${p.Failed ? `, <span class="badText">с ошибкой ${p.Failed}</span>` : ''}${p.Running ? `, в работе ${p.Running}` : ''}</small>${p.Metrics?.length ? `<small>Метрики: ${esc(p.Metrics.join(', '))}</small>` : ''}</div></a>`).join('')}</div>`
+      : '<p class="quiet">Проекты отсутствуют. Укажите проект в форме задачи или в её карточке, чтобы сравнивать запуски.</p>', true);
   } catch (err) {
-    box.innerHTML = `<p class="quiet">${esc(err.message)}</p>`;
+    put(box, `<p class="quiet">${esc(err.message)}</p>`, true);
   }
 }
 let cmp = null;
@@ -816,7 +1061,7 @@ async function projectPage(box, name, fresh) {
 async function comparePage(box, q) {
   scrollTo(0, 0);
   box._html = null;
-  box.innerHTML = '<p class="quiet">Загрузка…</p>';
+  put(box, loading, true);
   cmp = { q, metric: '', goal: 'max', sort: '', desc: false, text: '', state: '' };
   await loadCompare(box);
 }
@@ -824,7 +1069,7 @@ async function loadCompare(box) {
   try {
     cmp.d = await work('compare', { Project: cmp.q.Project, IDs: cmp.q.IDs, Metric: cmp.metric, Goal: cmp.goal });
   } catch (err) {
-    return (box.innerHTML = `<p class="quiet">${esc(err.message)}</p>`);
+    return (put(box, `<p class="quiet">${esc(err.message)}</p>`, true));
   }
   if (!cmp.metric && cmp.d.Metrics.length) {
     cmp.metric = cmp.d.Metrics.find((m) => /acc|score|точн/i.test(m)) || cmp.d.Metrics[0];
@@ -851,14 +1096,14 @@ function paintCompare(box) {
     });
   const best = d.Rows.find((r) => r.Best);
   const th = (k, t) => `<th aria-sort="${cmp.sort === k ? (cmp.desc ? 'descending' : 'ascending') : 'none'}"><button class="ghost" data-cmpsort="${esc(k)}">${esc(t)}${cmp.sort === k ? icon(cmp.desc ? 'down' : 'up', 12) : ''}</button></th>`;
-  box.innerHTML = `<div class="ntBack"><a href="${cmp.q.back}">${icon('undo', 16)}Назад</a><b>${esc(cmp.q.title)}</b><span class="grow"></span><button class="ghost" data-cmp="csv">${icon('download', 16)}CSV</button><button class="ghost" data-cmp="json">${icon('download', 16)}JSON</button></div>
+  put(box, `<div class="ntBack"><a href="${cmp.q.back}">${icon('undo', 16)}${cmp.q.back.includes('projects') ? 'Проекты' : 'Задачи'}</a><b>${esc(cmp.q.title)}</b><span class="grow"></span><button class="ghost" data-cmp="csv">${icon('download', 16)}CSV</button><button class="ghost" data-cmp="json">${icon('download', 16)}JSON</button></div>
 <div class="toolbar"><div class="tools"><label class="inl">Лучший по <select id="cmpMetric"><option value="">не определять</option>${[...d.Metrics, 'time'].map((m) => opt(m, m === 'time' ? 'время' : m, metric)).join('')}</select></label><select id="cmpGoal" aria-label="Направление">${opt('max', 'максимум', cmp.goal)}${opt('min', 'минимум', cmp.goal)}</select><select id="cmpState" aria-label="Состояние">${opt('', 'Все состояния', cmp.state)}${['done', 'failed', 'running', 'pending', 'cancelled'].map((s) => opt(s, states[s], cmp.state)).join('')}</select><label class="field search"><span data-icon="search">${icon('search', 16)}</span><input type="search" id="cmpText" value="${esc(cmp.text)}" placeholder="Фильтр" aria-label="Фильтр запусков"></label></div></div>
 ${best ? `<div class="best"><span class="lbl2">Лучший результат</span><b>${esc(metric === 'time' ? 'время' : metric)} ${short(metricOf(best, metric))}${metric === 'time' ? ' с' : ''}</b><span>${Object.entries(best.Params || {}).map(([k, v]) => `${esc(k)} = ${esc(v)}`).join(', ') || esc(best.Name)}</span><button data-cmprun="${best.Task}|${best.Part || 0}">${icon('repeat', 16)}Повторить с этими параметрами</button></div>` : ''}
 ${metric ? scatterHTML(d.Rows, metric) : ''}
 <div class="tableWrap"><table class="files cmp"><thead><tr>${th('name', 'Запуск')}${th('state', 'Состояние')}${cols.map(([k, t]) => th(k, t)).join('')}<th></th></tr></thead><tbody>${rows
     .slice(0, 500)
     .map((r) => `<tr class="${r.Best ? 'bestRow' : ''}"><td><button class="link" data-open="${r.Task}">${esc(r.Name)}</button>${r.Part ? ` <small class="muted">№ ${r.Part}</small>` : ''}</td><td><span class="state ${r.State}">${states[r.State] || r.State}</span>${r.Error ? `<small class="badText" title="${esc(r.Error)}">${esc(failNames[r.Fail] || '')}</small>` : ''}</td>${cols.map(([k]) => `<td>${k === 'mem' ? (r.PeakMiB ? mib(r.PeakMiB) : '—') : k === 'time' || k === 'wait' ? (get(r, k) ? span(Math.round(get(r, k))) : '—') : esc(short(get(r, k) ?? null))}</td>`).join('')}<td><button class="ghost icon" data-cmprun="${r.Task}|${r.Part || 0}" title="Повторить этот запуск" aria-label="Повторить">${icon('repeat', 16)}</button></td></tr>`)
-    .join('')}</tbody></table></div>${rows.length ? '' : `<p class="quiet">${d.Rows.length ? 'Запуски, соответствующие фильтру, отсутствуют.' : 'Запуски отсутствуют.'}</p>`}${rows.length > 500 ? `<p class="hint">Показаны первые 500 из ${rows.length}. Полный список есть в CSV.</p>` : ''}`;
+    .join('')}</tbody></table></div>${rows.length ? '' : `<p class="quiet">${d.Rows.length ? 'Запуски, соответствующие фильтру, отсутствуют.' : 'Запуски отсутствуют.'}</p>`}${rows.length > 500 ? `<p class="hint">Показаны первые 500 из ${rows.length}. Полный список содержится в файле CSV.</p>` : ''}`, true);
   const reload = () => ((cmp.metric = $('cmpMetric').value), (cmp.goal = $('cmpGoal').value), loadCompare(box));
   $('cmpMetric').onchange = $('cmpGoal').onchange = reload;
   $('cmpState').onchange = (e) => ((cmp.state = e.target.value), paintCompare(box));
@@ -935,7 +1180,7 @@ function lineHTML(name, pts) {
   if (pts.length < 2) return '';
   const W = 520,
     H = 130,
-    L = 52,
+    L = 66,
     t0 = pts[0].T,
     t1 = pts[pts.length - 1].T || t0 + 1;
   let lo = Math.min(...pts.map((p) => p.V)),
@@ -968,7 +1213,7 @@ document.addEventListener('pointermove', (e) => {
 let logs = null;
 async function openLogs(id, title, part) {
   logs = { id, title, Part: part || 0, Attempt: 0, Stage: '', Name: '', Level: '', Query: '' };
-  sheet('Журнал: ' + title, '<p class="quiet">Загрузка…</p>', { type: 'logs', id, refresh: () => logs && Date.now() - logs.at > 1500 && loadJobLogs() });
+  sheet('Журнал: ' + title, loading, { type: 'logs', id, refresh: () => logs && Date.now() - logs.at > 1500 && loadJobLogs() });
   await loadJobLogs();
 }
 async function loadJobLogs() {
@@ -989,12 +1234,12 @@ async function loadJobLogs() {
     devs = uniq((s) => s.Worker);
   const sel = (k, name, list, f = (x) => x) => (list.length > 1 || l[k] ? `<select data-logf="${k}" aria-label="${name}"><option value="">${name}</option>${list.map((x) => opt(x, f(x), l[k])).join('')}</select>` : '');
   if (!$('logBox')) {
-    $('sheetBody').innerHTML = `<div class="logTools" id="logTools"></div><div class="logTools"><label class="field search"><span data-icon="search">${icon('search', 16)}</span><input type="search" id="logQ" placeholder="Поиск, можно через |" aria-label="Поиск по журналу"></label><button class="ghost" id="logSave">${icon('download', 16)}Скачать</button></div><div id="logBox" class="logBox" role="log" tabindex="0" aria-label="Строки журнала"></div><p class="hint" id="logNote"></p>`;
+    put($('sheetBody'), `<div class="logTools" id="logTools"></div><div class="logTools"><label class="field search"><span data-icon="search">${icon('search', 16)}</span><input type="search" id="logQ" placeholder="Поиск; варианты разделяет знак |" aria-label="Поиск по журналу"></label><button class="ghost" id="logSave">${icon('download', 16)}Скачать</button></div><div id="logBox" class="logBox" role="log" tabindex="0" aria-label="Строки журнала"></div><p class="hint" id="logNote"></p>`, true);
     let timer;
     $('logQ').oninput = (e) => (clearTimeout(timer), (timer = setTimeout(() => ((l.Query = e.target.value), loadJobLogs()), 300)));
     $('logSave').onclick = async () => {
       try {
-        const { Text } = await work('log-file', { ID: l.id, Part: l.Part, Attempt: l.Attempt, Stage: l.Stage, Name: l.Name, Level: l.Level, Query: l.Query });
+        const { Text } = await work('log-file', { ID: l.id, Part: l.Part, Attempt: l.Attempt, Stage: l.Stage, Name: l.Name, Level: l.Level, Query: l.Query }, 900000);
         saveText(fileSafe(l.title) + '.log', Text);
       } catch (err) {
         fail(err);
@@ -1015,5 +1260,5 @@ async function loadJobLogs() {
     d.Lines.map((x) => `<div class="ll ${x.s}"><time title="${new Date(x.t).toLocaleString('ru-RU')}">${new Date(x.t).toLocaleTimeString('ru-RU')}</time>${many ? `<i title="${esc(x.worker || '')}">${esc(x.stage || '')}${x.part ? ' №' + x.part : ''}</i>` : ''}<span>${esc(x.m)}</span></div>`).join('') || '<p class="quiet">Строки отсутствуют.</p>',
   );
   if (end) box.scrollTop = box.scrollHeight;
-  $('logNote').textContent = d.More ? 'Показаны последние 2000 строк. Полный журнал можно скачать.' : '';
+  $('logNote').textContent = d.Unread ? `Показаны журналы последних запусков, пропущено более ранних: ${nf(d.Unread, 0)}. Выберите часть или скачайте полный журнал.` : d.More ? 'Показаны последние 2000 строк. Полный журнал можно скачать.' : '';
 }

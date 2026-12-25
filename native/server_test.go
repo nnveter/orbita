@@ -179,23 +179,18 @@ func patch(t *testing.T, state map[string]any, d panelDelta) map[string]any {
 	var in struct {
 		Set            map[string]any
 		Gone, JobsGone []string
-		Files, Jobs    []any
+		Jobs           []any
 		AllJobs        *[]any
 	}
 	if err := json.Unmarshal(b, &in); err != nil {
 		t.Fatal(err)
 	}
-	old := state["Storage"].(map[string]any)["Files"]
 	for k, v := range in.Set {
 		state[k] = v
 	}
 	for _, k := range in.Gone {
 		delete(state, k)
 	}
-	if in.Files != nil {
-		old = in.Files
-	}
-	state["Storage"].(map[string]any)["Files"] = old
 	id := func(j any) string { return j.(map[string]any)["ID"].(string) }
 	jobs := slices.DeleteFunc(state["Jobs"].([]any), func(j any) bool { return slices.Contains(in.JobsGone, id(j)) })
 	for _, j := range in.Jobs {
@@ -252,7 +247,7 @@ func TestPanelDelta(t *testing.T) {
 		db.Jobs = append(db.Jobs, job("a"), job("b"), job("c"))
 		db.Files = append(db.Files, StoredFile{ID: "f", Name: "x.txt"})
 	})
-	if d := step(func(db *database) { db.Jobs[1].Name = "new" }); len(d.Jobs) != 1 || d.Files != nil || d.AllJobs != nil {
+	if d := step(func(db *database) { db.Jobs[1].Name = "new" }); len(d.Jobs) != 1 || d.AllJobs != nil {
 		t.Fatal("one changed task must be sent alone", d)
 	}
 	if d := step(func(db *database) { db.Jobs = append(db.Jobs[1:], job("d")) }); len(d.Jobs) != 1 || !slices.Equal(d.JobsGone, []string{"a"}) {

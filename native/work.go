@@ -63,6 +63,8 @@ type workMore struct {
 	Level   string   `json:",omitempty"`
 	Query   string   `json:",omitempty"`
 	Offset  int64    `json:",omitempty"`
+	// Parts of a stage to run again, by ID or number.
+	Parts []string `json:",omitempty"`
 }
 
 // workSchedule repeats a template or a description.
@@ -113,6 +115,9 @@ func (q *queue) begin(l *launch, also func(*database, []string) error) (started,
 		if l.fetched, err = q.fetchGit(*g, token); err != nil {
 			return out, err
 		}
+	}
+	if err := q.readManifest(l); err != nil {
+		return out, err
 	}
 	q.Lock()
 	defer q.Unlock()
@@ -192,9 +197,25 @@ func (q *queue) begin(l *launch, also func(*database, []string) error) (started,
 	return out, nil
 }
 
+// readManifest fetches the manifest of a task that has one. Called without
+// the lock.
+func (q *queue) readManifest(l *launch) error {
+	if l.spec.Task == nil || l.spec.Task.Input.Manifest == "" || l.parts != nil {
+		return nil
+	}
+	var err error
+	l.parts, err = q.fetchManifest(l.spec.Task.Input.Manifest, l.owner)
+	return err
+}
+
 // checkLaunch applies rights, quotas and the rules of tasks. Called with q
 // locked.
 func (q *queue) checkLaunch(r *request, who *Tenant, now time.Time) error {
+	if r.parts != nil { // it may choose larger parts, so before the limits
+		if err := q.checkParts(r, who); err != nil {
+			return err
+		}
+	}
 	if who != nil {
 		if err := q.checkTask(who, r, now); err != nil {
 			return err
@@ -254,6 +275,9 @@ func (q *queue) addMark(db *database, l *launch, m requestMark, now time.Time) {
 // lock.
 func (q *queue) planLaunch(l *launch) taskPlan {
 	now := time.Now()
+	if err := q.readManifest(l); err != nil {
+		return specFailure(l.place(err, "task"))
+	}
 	q.Lock()
 	defer q.Unlock()
 	who, err := q.runner(l)
@@ -287,7 +311,7 @@ func (q *queue) planLaunch(l *launch) taskPlan {
 		return p
 	}
 	// A chain: every stage that does not depend on others' results.
-	p := taskPlan{State: "ready", Text: "Цепочка готова к запуску", Devices: []devicePlan{}, Next: next, Runs: len(l.spec.Stages), QueueFree: maxActive - len(q.index().pending)}
+	p := taskPlan{State: "ready", Text: "Цепочка готова к запуску", Devices: []devicePlan{}, Next: next, Runs: len(l.spec.Stages), QueueFree: limits().Queue - len(q.index().pending)}
 	run := &ChainRun{Name: l.spec.Name, Owner: l.owner, Author: l.author, Approved: l.approved, Template: l.template, Version: l.version, Params: l.params}
 	if b, err := nodeJSON(l.node); err == nil {
 		run.Text = string(b)
@@ -404,7 +428,7 @@ func (s *server) workAPI(w http.ResponseWriter, r *http.Request) {
 		q.ruleHook(w, r, id)
 		return
 	}
-	if r.Method != "POST" || r.URL.Path != "/work" {
+	if r.Method != "POST" || r.URL.Path != "/work" && r.URL.Path != "/work/program" {
 		http.NotFound(w, r)
 		return
 	}
@@ -416,6 +440,22 @@ func (s *server) workAPI(w http.ResponseWriter, r *http.Request) {
 	rc := http.NewResponseController(w)
 	rc.SetReadDeadline(time.Now().Add(5 * time.Minute))
 	rc.SetWriteDeadline(time.Now().Add(10 * time.Minute))
+	if r.URL.Path == "/work/program" {
+		user := ""
+		if !who.admin {
+			t := who.tenant
+			if user = t.ID; t.Suspended || !t.Programs && !t.can(accessHosting) {
+				http.Error(w, "Загрузка программ не разрешена для учётной записи", http.StatusForbidden)
+				return
+			}
+		}
+		if r.Method != "POST" {
+			http.NotFound(w, r)
+			return
+		}
+		q.receiveProgram(w, r, user)
+		return
+	}
 	var a workRequest
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<20)).Decode(&a); err != nil {
 		http.Error(w, "Некорректный запрос", 400)
@@ -573,8 +613,8 @@ func (q *queue) workAction(a workRequest, t *Tenant) (any, error) {
 		if !ownCode {
 			return nil, bad("Запуск собственных программ не разрешён для учётной записи")
 		}
-		if len(a.Binary) == 0 || len(a.Binary) > maxCode {
-			return nil, bad("Загрузите программу или zip-архив проекта до 32 МиБ")
+		if len(a.Binary) == 0 || len(a.Binary) > maxInline {
+			return nil, bad("Загрузите программу или zip-архив проекта; больше 32 МиБ передаются частями")
 		}
 		if err := q.keepModule(a.Binary); err != nil {
 			return nil, err
@@ -639,6 +679,42 @@ func (q *queue) workAction(a workRequest, t *Tenant) (any, error) {
 		})
 	case "chain-cancel", "chain-pause", "chain-resume", "chain-retry", "chain-skip", "chain-delete":
 		return locked(func() (any, error) { return q.chainAction(a.Action, a.ID, a.Stage, a.Output, owner, now) })
+	case "chain-redo":
+		return locked(func() (any, error) {
+			// The parts of a stage, or of a task of its own.
+			c := q.chain(a.ID)
+			job := a.ID
+			if c != nil {
+				if owner != nil && c.Owner != *owner {
+					return nil, bad("Запуск цепочки не найден")
+				}
+				if s := c.stage(a.Stage); s != nil {
+					job = s.Job
+				}
+			}
+			j, err := q.ownJob(job, owner)
+			if err != nil {
+				return nil, err
+			}
+			if owner != nil {
+				r := request{Task: j.Task, approved: j.Template != "" || c != nil && c.Approved}
+				if j.Plan != nil {
+					r.Plan = *j.Plan
+				}
+				r.Mode = "distributed"
+				if err := q.checkTask(q.tenantCopy(j.Owner), &r, now); err != nil {
+					return nil, err
+				}
+			}
+			if c == nil {
+				return q.action(request{Action: "redo", ID: a.ID, Redo: a.Parts}, now)
+			}
+			_, spec, err := q.chainSpec(c)
+			if err != nil {
+				return nil, err
+			}
+			return true, q.redoStage(c, spec, a.Stage, a.Parts, "Повтор по запросу", "", now)
+		})
 	case "secrets":
 		return locked(func() (any, error) { return q.secretViews(t), nil })
 	case "secret-save", "secret-delete":
@@ -868,6 +944,9 @@ func (q *queue) notRepeatable(j Job) string {
 	if j.Plan != nil {
 		for _, p := range byGroup(q.Jobs)[j.ID] {
 			files = append(files, p.Attach...)
+			if p.Slice != nil && q.storedFile(p.Slice.File) == nil {
+				return "исходный объект изменён или удалён в S3"
+			}
 			if p.Blob != "" {
 				if _, ok := q.Blobs[p.Blob]; !ok {
 					return "исходные файлы удалены"

@@ -147,14 +147,9 @@ function openNode(name, keep = false, tab = 'state') {
   const head = `<div class="sheetHead"><span class="state ${n.Paused ? 'pending' : n.Running ? 'running' : 'done'}">${n.Paused ? 'Приостановлено' : n.Running ? 'Выполняет задачи' : 'Свободно'}</span><span>${esc(osName(n.OS))}</span></div>${deviceTabs(n, tab)}`;
   const html = head + (tab === 'settings' ? deviceForm(n) : nodeState_(n));
   if (keep) {
-    // What was unfolded stays so when the figures change.
-    const open = $('sheetBody').querySelector('details.more')?.open;
     put($('sheetBody'), html);
-    const more = $('sheetBody').querySelector('details.more');
-    if (more && open) more.open = true;
     return;
   }
-  $('sheetBody')._html = html;
   sheet(n.Name, html, { type: 'node', id: name, tab });
   if (tab === 'settings') bindDeviceForm(n);
 }
@@ -189,7 +184,7 @@ function deviceForm(n) {
 ${settingsState(n) ? `<p class="hint">${settingsState(n)}</p>` : ''}
 <section class="setSection"><header><h2>Участие в работе</h2></header><div class="setRows">
 ${may('devices.pause') ? setRow('Приём задач', 'При отключении текущие задачи завершаются, новые не назначаются.', toggle('aActive', !n.Paused, 'Приём задач'), 'aActive') : ''}
-${setRow('Одновременных задач', 'Наибольшее число запусков на устройстве, от 1 до 32.', unitInput('aTasks', s.MaxTasks || '', 'шт.', 'min="1" max="32" step="1" placeholder="Без ограничения"'), 'aTasks')}
+${setRow('Одновременных задач', 'По умолчанию ограничено процессором и памятью.', unitInput('aTasks', s.MaxTasks || '', '', 'min="1" step="1" placeholder="Без ограничения"'), 'aTasks')}
 ${setRow('Доступ пользователей', 'Задачи, проекты и файлы приглашённых пользователей.', toggle('aShared', n.Shared, 'Доступ пользователей'), 'aShared')}
 ${d && may('storage.manage') ? setRow('Хранение данных', d.Draining || d.Maintenance ? storeState(d).title + '.' : `Размещено ${gib(d.StoredMiB)}.`, `<span class="btnRow">${holderButton(n.Name, d.Draining, d.Maintenance)}</span>`) : ''}
 </div></section>
@@ -299,20 +294,25 @@ function deviceExtra(n) {
     s.WiFi != null ? (s.WiFi ? 'подключено к Wi-Fi' : 'сеть не Wi-Fi') : '',
   ].filter(Boolean).join(', ');
   const unknown = Object.entries(s.Unknown || {});
-  const tools = Object.entries(n.Tools || {}).map(([k, v]) => `<span class="toolTag"><b>${toolNames[k] || esc(k)}</b> ${esc(v.join(', '))}</span>`).join('');
+  const codecs = Object.keys(n.Tools || {}).filter((k) => k.startsWith('ffmpeg.')).map((k) => k.slice(7)).filter((k) => k !== 'checking');
+  const encoders = codecs.filter((k) => !k.includes('.')).map((k) => k + (codecs.includes(k + '.10bit') ? ' (10 бит)' : ''));
+  const decoders = [...new Set(codecs.filter((k) => k.startsWith('decode.')).map((k) => k.split('.')[2]))];
+  const tools = Object.entries(n.Tools || {}).filter(([k]) => !k.startsWith('ffmpeg.')).map(([k, v]) => `<span class="toolTag"><b>${toolNames[k] || esc(k)}</b> ${esc(v.join(', '))}</span>`).join('');
   const facts = [
     n.Site ? ['Площадка', esc(n.Site)] : null,
     ['Задачи с секретами', own.Trusted || n.Trusted ? 'разрешены' : 'не назначаются'],
     own.Rules ? ['Правила владельца', esc(rulesText(own.Rules))] : null,
     now_ ? ['Сейчас', now_] : null,
     n.OS !== 'browser' ? ['Папки хранилища', n.CanMount ? 'подключаются к задаче как файловая система' : `готовятся копией${n.NoMount && !n.NoMount.includes('готовятся копией') ? `: ${esc(n.NoMount)}` : ''}`] : null,
+    encoders.length ? ['Кодирование видео', esc(encoders.join(', ')) + (n.Tools['ffmpeg.nvenc.sessions'] ? `; NVENC одновременно ${n.Tools['ffmpeg.nvenc.sessions'][0] === '12' ? '12 или больше' : esc(n.Tools['ffmpeg.nvenc.sessions'][0])}` : '')] : null,
+    decoders.length ? ['Аппаратное декодирование', esc(decoders.join(', '))] : null,
     n.SyncDirs?.length ? ['Папки для синхронизации', esc(n.SyncDirs.join(', '))] : null,
   ].filter(Boolean);
   return `<dl class="facts">${facts.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('')}</dl>
 ${unknown.length ? `<details class="more"><summary>Недоступные показатели (${unknown.length})</summary><ul class="plainList muted">${unknown.map(([k, v]) => `<li>${senseNames[k] || esc(k)}: ${esc(v)}</li>`).join('')}</ul></details>` : ''}
 ${(n.Cards?.length || 0) > 1 || n.Cards?.[0]?.Shared ? `<h3>Видеокарты</h3><div class="byWorker">${n.Cards.map((c) => `<div><b>${c.Index}. ${esc(c.Name)}</b><span>${mib(c.Used)} из ${mib(c.MiB)}, загрузка ${sensorText(c.Load, '%')}, температура ${sensorText(c.Temp, ' °C')}${c.Shared ? '; встроенная, использует память компьютера' : ''}${c.Held ? `, занято задачами ${mib(c.Held)}` : ''}</span></div>`).join('')}</div>` : ''}
 ${tools ? `<h3>Установленные программы</h3><div class="toolTags">${tools}</div>` : ''}
-${n.OS !== 'browser' && n.Level >= 13 ? `<h3>Скорость</h3>${b ? `<div class="metricRow"><span><small>Одно ядро</small><b>${speed(b.CPU1)}</b></span><span><small>Все ядра</small><b>${speed(b.CPUAll)}</b></span><span><small>Память</small><b>${speed(b.Memory)}</b></span><span><small>Диск, запись</small><b>${speed(b.DiskWrite)}</b></span><span><small>Диск, чтение</small><b>${speed(b.DiskRead)}</b></span></div><p class="hint">Измерено ${ago(b.At)}. Планировщик учитывает скорость при выборе устройства.</p>` : '<p class="hint">Измерение не проводилось.</p>'}${may('devices.configure') ? `<div class="row"><button class="ghost" data-devx="bench" data-name="${esc(n.Name)}">${icon('repeat', 16)}Измерить снова</button></div>` : ''}` : ''}`;
+${n.OS !== 'browser' && n.Level >= 13 ? `<h3>Скорость</h3>${b ? `<div class="metricRow five"><span><small>Одно ядро</small><b>${speed(b.CPU1)}</b></span><span><small>Все ядра</small><b>${speed(b.CPUAll)}</b></span><span><small>Память</small><b>${speed(b.Memory)}</b></span><span><small>Диск, запись</small><b>${speed(b.DiskWrite)}</b></span><span><small>Диск, чтение</small><b>${speed(b.DiskRead)}</b></span></div><p class="hint">Измерено ${ago(b.At)}. Учитывается при выборе устройства.</p>` : '<p class="hint">Измерение не проводилось.</p>'}${may('devices.configure') ? `<div class="row"><button class="ghost" data-devx="bench" data-name="${esc(n.Name)}">${icon('repeat', 16)}Измерить снова</button></div>` : ''}` : ''}`;
 }
 
 const hourRow = (h = { Days: [1, 2, 3, 4, 5], From: '19:00', To: '08:00' }) => `<div class="hourRow"><span class="days">${dayOrder.map((d) => `<label><input type="checkbox" value="${d}" ${h.Days?.includes(d) ? 'checked' : ''}><span>${weekDays[d]}</span></label>`).join('')}</span><input type="time" class="hf" value="${h.From}" aria-label="С" required><span>–</span><input type="time" class="ht" value="${h.To === '24:00' ? '23:59' : h.To}" aria-label="До" required><button type="button" class="ghost icon" data-devx="hourdel" aria-label="Удалить">${icon('close', 14)}</button></div>`;

@@ -142,7 +142,7 @@ function mapPaths() {
     peers = data.Nodes.filter((n) => n.Peer),
     shut = peers.filter((n) => peerState(n).closed);
   const lead = `<b>${esc(c.Host || 'Main')}</b>`;
-  const where = hosts.length ? `устройства с сайтами: ${nameList(hosts.map((n) => n.Name), 'и')}` : 'устройства с сайтами (сейчас их нет)';
+  const where = hosts.length ? `устройства с сайтами: ${nameList(hosts.map((n) => n.Name), 'и')}` : 'устройства с сайтами (отсутствуют)';
   return [
     [
       'site',
@@ -161,7 +161,7 @@ function mapPaths() {
       'swap',
       'Файлы между устройствами',
       peers.length
-        ? `Устройства передают файлы друг другу напрямую.${shut.length ? ` У ${nameList(shut.map((n) => n.Name), 'и')} закрыт порт: данные идут ${relayReady() ? 'через соседнее устройство' : 'через Main'}.` : ''} Когда прямого пути нет, файлы передаёт Main.`
+        ? `Устройства передают файлы друг другу напрямую.${shut.length ? ` У ${nameList(shut.map((n) => n.Name), 'и')} порт закрыт: данные передаются ${relayReady() ? 'через соседнее устройство' : 'через Main'}.` : ''} При отсутствии прямого пути файлы передаёт Main.`
         : 'Прямой обмен отключён: файлы передаёт Main.',
       `напрямую ${size((f.Direct || 0) + (f.Relay || 0) + (f.Mesh || 0))}, через Main ${size(f.InMain || 0)}`,
     ],
@@ -250,7 +250,7 @@ function drawMap() {
   join(down ? mainsBox : lead, devs, 'ctl', 'задачи');
   const tips = ['site', 'ctl', 'bad'].map((k) => `<marker id="tip-${k}" viewBox="0 0 8 8" refX="2" refY="4" markerWidth="7" markerHeight="7" markerUnits="userSpaceOnUse" orient="auto"><path class="tip ${k}" d="M0 0L8 4L0 8z"/></marker>`).join('');
   const html = `<defs>${tips}</defs>${lines.join('')}`;
-  if (svg._html !== html) (svg.innerHTML = html), (svg._html = html);
+  put(svg, html);
 }
 const mapWatch = new ResizeObserver(() => drawMap());
 function exchangeRows() {
@@ -283,7 +283,7 @@ function renderNetwork() {
   const mode = data.Settings?.Raw?.Peer || '';
   const rows = exchangeRows(),
     gates = gatewayRows(true);
-  const block = (title, hint, control, content) => `<div class="block"><div class="head"><h2>${title}</h2><div class="headOps">${control}</div></div>${hint ? `<p class="hint">${hint}</p>` : ''}${content}</div>`;
+  const block = (title, hint, control, content) => `<div class="block"><div class="head"><h2>${title}${hint ? ' ' + tip(hint) : ''}</h2><div class="headOps">${control}</div></div>${content}</div>`;
   put(
     body,
     `${networkMap()}
@@ -293,7 +293,7 @@ ${block(
   `<button type="button" class="ghost" data-net="check">${icon('repeat', 16)}Проверить</button><select data-exchange="" data-focus="ex-all" aria-label="Обмен в кластере">${[['on', 'Включён'], ['', 'По параметрам агентов'], ['off', 'Отключён']].map(([v, t]) => `<option value="${v}" ${mode === v ? 'selected' : ''}>${t}</option>`).join('')}</select>`,
   rows ? `<div class="hostlist exchange">${rows}</div>` : '<p class="quiet">Устройства не подключены.</p>',
 )}
-${block('Шлюзы', 'Принимают посетителей сайтов; сайты остаются доступны при недоступности Main. Шлюзом может стать любое устройство с публичным адресом: укажите домен, остальное настраивается автоматически.', `<button type="button" data-net="gateway">${icon('plus', 16)}Добавить шлюз</button>`, gates ? `<div class="hostlist">${gates}</div>` : '<p class="quiet">Шлюзы не подключены, запросы принимает Main.</p>')}
+${block('Шлюзы', 'Шлюзы принимают посетителей сайтов и сохраняют доступность сайтов при отказе Main. Шлюзом может быть любое устройство с публичным адресом.', `<button type="button" data-net="gateway">${icon('plus', 16)}Добавить шлюз</button>`, gates ? `<div class="hostlist">${gates}</div>` : '<p class="quiet">Шлюзы не подключены, запросы принимает Main.</p>')}
 ${block(
   'Управляющие узлы',
   'Резервный узел принимает управление при отказе основного.',
@@ -509,7 +509,7 @@ function gatewayDialog(name = '') {
     `<form class="devSet"><p class="prose">Устройство будет принимать посетителей сайтов из интернета. Требуются публичный адрес и свободные порты 80 и 443; сертификат HTTPS оформляется автоматически.</p>
 <section class="setSection"><div class="setRows">
 ${name ? '' : setRow('Устройство', '', `<select id="gdName">${list.map((x) => `<option>${esc(x.Name)}</option>`).join('')}</select>`, 'gdName')}
-${setRow('Домен шлюза', 'Отдельное имя, запись DNS для которого вы можете создать.', `<input id="gdHost" required placeholder="${esc(hint)}" autocomplete="off" spellcheck="false" inputmode="url">`, 'gdHost')}
+${setRow('Домен шлюза', 'Отдельное имя, для которого доступно создание записи DNS.', `<input id="gdHost" required placeholder="${esc(hint)}" autocomplete="off" spellcheck="false" inputmode="url">`, 'gdHost')}
 </div></section>
 <p class="fit wait" id="gdBox" ${n?.Container ? '' : 'hidden'}>Агент работает в контейнере: порты 80 и 443 контейнера должны быть опубликованы.</p>
 <div class="devActions">${name ? '' : '<button type="button" class="ghost" data-net="gateway-server">Отдельный сервер без агента</button>'}<span class="grow"></span><button class="primary">Сделать шлюзом</button></div></form>`,
@@ -547,7 +547,7 @@ function edgeSteps(name) {
       : `${other}Создайте у регистратора домена запись:${record}Проверка повторяется автоматически. Обновление DNS занимает от минуты до нескольких часов.${c.DNS?.length ? `<p><button type="button" class="link" data-net="gateway-force" data-name="${esc(name)}" data-host="${esc(c.Host)}">Адрес верный, продолжить</button></p>` : ''}`,
   ]);
   const denied = {
-    linux: ['Агент запущен не от root, поэтому система не даёт занять порты 80 и 443. Выполните на устройстве один раз:', "echo 'net.ipv4.ip_unprivileged_port_start=80' | sudo tee /etc/sysctl.d/50-orbita-gateway.conf && sudo sysctl --system"],
+    linux: ['Агент запущен не от root, поэтому порты 80 и 443 недоступны. Однократно выполните на устройстве:', "echo 'net.ipv4.ip_unprivileged_port_start=80' | sudo tee /etc/sysctl.d/50-orbita-gateway.conf && sudo sysctl --system"],
   }[n?.OS] || ['Система не разрешает агенту занять порты 80 и 443.', ''];
   const ports = !dnsOK ? 'wait' : !e.State || e.State === 'wait' ? 'run' : e.State === 'denied' || e.State === 'busy' ? 'bad' : 'ok';
   steps.push([
@@ -556,7 +556,7 @@ function edgeSteps(name) {
     ports === 'ok' ? 'Заняты шлюзом.' : ports === 'wait' ? 'Будут открыты после проверки DNS.' : ports === 'run' ? 'Устройство получает настройку…' : e.State === 'denied' ? `${denied[0]}${denied[1] ? cmdBox('gdPorts', denied[1]) : ''}` : `Порт ${esc((e.Detail || '').replace(/^.*:/, ''))} занят другой программой, например веб-сервером. Остановите её или выберите другое устройство; попытка повторяется каждые 10 секунд.`,
   ]);
   const cert = ports !== 'ok' ? 'wait' : e.State === 'on' ? 'ok' : e.Detail ? 'bad' : 'run';
-  steps.push([cert, 'Сертификат HTTPS', cert === 'ok' ? 'Получен, продлевается автоматически.' : cert === 'run' ? 'Оформляется в Let’s Encrypt, обычно до минуты.' : cert === 'wait' ? 'Оформляется после открытия портов.' : `Не получен. Обычно это означает, что порты 80 и 443 закрыты межсетевым экраном или не перенаправлены на роутере. Следующая попытка будет выполнена автоматически.<p class="hint">${esc(e.Detail)}</p>`]);
+  steps.push([cert, 'Сертификат HTTPS', cert === 'ok' ? 'Получен, продлевается автоматически.' : cert === 'run' ? 'Оформляется в Let’s Encrypt, обычно до минуты.' : cert === 'wait' ? 'Оформляется после открытия портов.' : `Не получен. Проверьте доступность портов 80 и 443; попытка повторяется автоматически.<p class="hint">${esc(e.Detail)}</p>`]);
   const open = cert !== 'ok' ? 'wait' : c.Open ? 'ok' : 'run';
   steps.push([open, 'Доступ из интернета', open === 'ok' ? `Шлюз отвечает: <a href="https://${esc(c.Host)}" target="_blank" rel="noopener">https://${esc(c.Host)}</a>` : open === 'wait' ? 'Проверяется после получения сертификата.' : esc(c.Detail || 'Проверяется…')]);
   return { host: c.Host, steps, done: open === 'ok' && on, online: !!n };
@@ -643,15 +643,15 @@ function standbyWizard() {
   const run = (n) => `cluster main -ha -listen 127.0.0.1:8080 \\\n  -state ${shq2(state)} \\\n  -url https://main-${n}.example.net`;
   modal(
     'Резервный управляющий узел',
-    `<p class="prose">Резервный узел автоматически принимает управление: через 2–3 секунды после сбоя программы, через 10–15 секунд после отказа сервера. Требуются общий каталог и общая база данных.</p>
+    `<p class="prose">Резервный узел принимает управление через 2–3 секунды после сбоя программы и через 10–15 секунд после отказа сервера.</p>
 <div class="start inDialog"><ol>
 ${step(pg, 'Общая PostgreSQL', pg ? 'Main уже хранит состояние в PostgreSQL. База данных должна быть доступна со второго сервера.' : 'Состояние хранится в файле. Перенесите его в PostgreSQL: раздел 2.6 руководства.')}
 ${step(c.HA, 'Режим -ha у этого Main', c.HA ? 'Включён.' : 'Перезапустите этот Main командой ниже с адресом main-a.')}
 ${step(spares().length > 0, 'Резервный узел', spares().length ? `Готовы: ${esc(spares().map((m) => m.Host).join(', '))}.` : 'Состояние обновится после запуска.')}
 </ol></div>
-<h3>Общий каталог</h3><p class="hint">Каталог <code>${esc(state.replace(/\/[^/]*$/, '') || '.')}</code> должен быть одним и тем же на обоих серверах: сетевой диск. Копия каталога не допускается.</p>
+<h3>Общий каталог</h3><p class="hint">${state.includes('/') ? `Каталог <code>${esc(state.replace(/\/[^/]*$/, '') || '/')}</code>` : 'Рабочий каталог Main'} размещается на сетевом диске, доступном обоим серверам. Копия каталога не допускается.</p>
 <h3>Команда для каждого сервера</h3>${cmdBox('haRun', run(c.HA ? 'b' : 'a'))}
-<p class="hint">Переменные окружения (<code>main.env</code>, <code>database.env</code>) у всех Main одинаковые: скопируйте файлы. Запускайте под systemd или Docker с автоматическим перезапуском. Устройства и посетители подключаются через шлюз.</p>`,
+<p class="hint">Переменные окружения (<code>main.env</code>, <code>database.env</code>) одинаковы на обоих серверах. Требуется автоматический перезапуск средствами systemd или Docker. Устройства и посетители подключаются через шлюз.</p>`,
   );
 }
 
@@ -693,7 +693,7 @@ document.addEventListener('click', async (e) => {
         toast('Адрес принят, оформляется сертификат');
         break;
       case 'gateway-off':
-        if (!(await ask(`Отключить шлюз на устройстве ${name}?`, 'Посетители, пришедшие по его адресу, не получат ответа. Устройство останется в кластере.', 'Отключить'))) return;
+        if (!(await ask(`Отключить шлюз на устройстве ${name}?`, 'Запросы по адресу шлюза останутся без ответа. Устройство сохраняется в кластере.', 'Отключить'))) return;
         await act('gateway-device', { Name: name, Input: '' });
         toast('Шлюз отключён');
         closeLayer($('modal'));

@@ -73,12 +73,21 @@ func (q *queue) peerRPC(session string, cmd peerCommand) (string, error) {
 // Select a holder and optionally a third device. Both NATed agents can
 // dial out to the relay. The relay has no facility to dial a target.
 func (q *queue) peerRoute(d, target string, relay bool) (peerRoute, bool) {
+	return q.peerRouteRange(d, target, relay, 0, 0)
+}
+
+// peerRouteRange is a way to a range of a chunk, size 0 for all of it.
+func (q *queue) peerRouteRange(d, target string, relay bool, off, size int64) (peerRoute, bool) {
 	var r peerRoute
 	q.Lock()
 	dest := q.nodes[target]
 	// Only the internal gateway download handler uses an empty target.
 	// Worker sessions have at least 16 characters.
 	b := q.Blobs[d]
+	ranged := size > 0
+	if ranged {
+		b.Size = size
+	}
 	if !q.peerOn() || b.Size <= 0 || !b.PerChunk || b.IV == "" ||
 		target != "" && (!dest.Peer || q.Paused[dest.Name] || int64(dest.DiskMiB-q.reservedDisk(target))<<20 < b.Size) {
 		q.Unlock()
@@ -88,6 +97,9 @@ func (q *queue) peerRoute(d, target string, relay bool) (peerRoute, bool) {
 	for id, n := range q.nodes {
 		if id == target || !n.Peer || !n.Storage || q.Paused[n.Name] {
 			continue
+		}
+		if ranged && n.Level < streamLevel && slices.Contains(b.Holders, n.Name) {
+			continue // it would send the chunk from its start
 		}
 		if slices.Contains(b.Holders, n.Name) && (relay || len(q.peerAddrs(n)) > 0) {
 			sources = append(sources, n)
@@ -124,7 +136,7 @@ func (q *queue) peerRoute(d, target string, relay bool) (peerRoute, bool) {
 	// waiting, and Main can still pass the data itself.
 	for _, p := range paths[:min(3, len(paths))] {
 		src, endpoint := p.src, p.endpoint
-		r = peerRoute{Addr: addrs[endpoint.Session][0], More: addrs[endpoint.Session][1:], Ticket: digest([]byte(rand.Text() + rand.Text())), Digest: d, Size: b.Size, Relay: relay}
+		r = peerRoute{Addr: addrs[endpoint.Session][0], More: addrs[endpoint.Session][1:], Ticket: digest([]byte(rand.Text() + rand.Text())), Digest: d, Size: b.Size, Off: off, Ranged: ranged, Relay: relay}
 		grant := peerCommand{Op: "grant", Route: r}
 		if relay {
 			grant.Upload = digest([]byte(rand.Text() + rand.Text()))

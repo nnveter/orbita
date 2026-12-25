@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"path"
 	"regexp"
@@ -26,7 +27,8 @@ type Stage struct {
 	ID   string `json:"id"`
 	Name string `json:"name,omitempty"`
 	// Type: task, template, files, merge, condition or notify; by the fields
-	// when empty.
+	// when empty. split, parts and reduce are tasks too: one that writes a
+	// manifest, one that runs its parts and one that joins their results.
 	Type string `json:"type,omitempty"`
 	// After lists stages to wait for; "check.yes" and "check.no" follow one
 	// way out of a condition.
@@ -43,8 +45,11 @@ type Stage struct {
 	Merge    *MergeSpec     `json:"merge,omitempty"`
 	If       string         `json:"if,omitempty"`
 	Notify   *NotifySpec    `json:"notify,omitempty"`
-	X        float64        `json:"x,omitempty"`
-	Y        float64        `json:"y,omitempty"`
+	// Redo is how many times this stage may send unusable parts of a stage
+	// before it back: it fails and names them in CLUSTER_PROGRESS.
+	Redo int     `json:"redo,omitempty"`
+	X    float64 `json:"x,omitempty"`
+	Y    float64 `json:"y,omitempty"`
 }
 
 // FilesSpec works with files of the storage without moving their data
@@ -161,10 +166,6 @@ func ancestors(stages []Stage, id string) map[string]bool {
 }
 
 func (s Spec) checkStages(add func(field, text string)) {
-	if len(s.Stages) > maxStages {
-		add("stages", fmt.Sprintf("этапов — до %d", maxStages))
-		return
-	}
 	ids := map[string]string{}
 	for i, x := range s.Stages {
 		at := fmt.Sprintf("stages[%d]", i)
@@ -186,8 +187,16 @@ func (s Spec) checkStages(add func(field, text string)) {
 		if n != 1 {
 			add(at, "укажите одно действие этапа: task, template, files, merge, if или notify")
 		}
-		if x.Type != "" && !slices.Contains([]string{"task", "template", "files", "merge", "condition", "notify"}, x.Type) {
+		if x.Type != "" && !slices.Contains([]string{"task", "split", "parts", "reduce", "template", "files", "merge", "condition", "notify"}, x.Type) {
 			add(at+".type", "неизвестный тип этапа")
+		}
+		if slices.Contains([]string{"split", "parts", "reduce"}, x.Type) && x.Task == nil {
+			add(at+".type", "этапы split, parts и reduce описываются в task")
+		} else if x.Type == "parts" && x.Task.Input.Manifest == "" {
+			add(at+".task.input", "укажите манифест частей, например manifest: ${{ stages.split.job }}")
+		}
+		if x.Redo < 0 || x.Redo > maxCount || x.Redo > 0 && x.Task == nil {
+			add(at+".redo", "повторов частей — не меньше 0, только у этапа task")
 		}
 		if x.OnError != "" && x.OnError != "stop" && x.OnError != "continue" {
 			add(at+".on_error", "при ошибке — stop или continue")
@@ -279,7 +288,7 @@ func stageText(s Stage) Stage {
 // checkExpr tries a condition with empty values.
 func checkExpr(s string) error {
 	env := exprEnv{look: func(p string) (any, error) {
-		if top, _, _ := strings.Cut(p, "."); top != "stages" && top != "params" && top != "event" && top != "run" {
+		if top, _, _ := strings.Cut(p, "."); top != "stages" && top != "params" && top != "event" && top != "run" && top != "cluster" {
 			return nil, errors.New("значения берутся из stages, params, event и run, например stages.check.output")
 		}
 		return 0.0, nil
@@ -332,19 +341,23 @@ type StageRun struct {
 	Job       string `json:",omitempty"`
 	// Jobs are all tasks of a stage that runs its values as separate tasks;
 	// Job is the last of them.
-	Jobs     []string     `json:",omitempty"`
-	Attempt  int          `json:",omitempty"`
-	Started  int64        `json:",omitempty"`
-	Finished int64        `json:",omitempty"`
-	Error    string       `json:",omitempty"`
-	Note     string       `json:",omitempty"`
-	Output   string       `json:",omitempty"`
-	Cut      bool         `json:",omitempty"` // the output is longer
-	Files    []OutputFile `json:",omitempty"`
-	Folder   string       `json:",omitempty"`
-	Branch   string       `json:",omitempty"`
+	Jobs     []string `json:",omitempty"`
+	Attempt  int      `json:",omitempty"`
+	Started  int64    `json:",omitempty"`
+	Finished int64    `json:",omitempty"`
+	Error    string   `json:",omitempty"`
+	Note     string   `json:",omitempty"`
+	Output   string   `json:",omitempty"`
+	Cut      bool     `json:",omitempty"` // the output is longer
+	// Full is the file with the whole output of a stage without a task.
+	Full   string       `json:",omitempty"`
+	Files  []OutputFile `json:",omitempty"`
+	Folder string       `json:",omitempty"`
+	Branch string       `json:",omitempty"`
 	// Continued: it failed, but the chain was told to go on.
 	Continued bool `json:",omitempty"`
+	// Redone counts how often it has sent parts back by itself.
+	Redone int `json:",omitempty"`
 }
 
 const maxStageOutput = 64 << 10
@@ -515,6 +528,13 @@ func (q *queue) stageValues(c *ChainRun) map[string]any {
 			files, names = append(files, f.File), append(names, f.Name)
 		}
 		v["files"], v["names"], v["count"] = files, names, len(files)
+		if j, ok := q.find(s.Job); ok { // the files given to the stage, in their version
+			inputs := []any{}
+			for _, a := range j.Attach {
+				inputs = append(inputs, a.File)
+			}
+			v["inputs"] = inputs
+		}
 		if len(files) > 0 {
 			v["file"] = files[0]
 		}
@@ -594,9 +614,14 @@ func (q *queue) chainLook(c *ChainRun) func(string) (any, error) {
 				return nil, errors.New("этап «" + s.ID + "» выполняется несколькими задачами: используйте его output, json или files")
 			}
 			if s := c.stage(steps[1]); s.Cut && len(steps) > 2 && (steps[2] == "output" || steps[2] == "json" || steps[2] == "lines") {
+				if s.Job == "" {
+					return nil, errors.New("вывод этапа «" + s.ID + "» больше 64 КиБ: укажите в нём merge.to и передайте файл через ${{ stages." + s.ID + ".files }}")
+				}
 				return nil, errors.New("вывод этапа «" + s.ID + "» больше 64 КиБ: передайте его через input.from: ${{ stages." + s.ID + ".job }} или сохраните в файл")
 			}
 			return safeValue(dig(any(values), steps[1:])), nil
+		case "cluster":
+			return safeValue(dig(any(q.clusterFacts(c.Owner)), steps[1:])), nil
 		case "run":
 			return safeValue(dig(any(c.runInfo()), steps[1:])), nil
 		case "event":
@@ -660,7 +685,13 @@ func (q *queue) stageReady(c *ChainRun, s Stage) (string, string, error) {
 // runChains moves every active run on. Called with q locked.
 func (q *queue) runChains(now time.Time) {
 	for _, id := range q.activeChains() {
-		for range maxStages + 1 { // decisions may follow at once
+		steps := 1
+		for _, c := range q.Chains {
+			if c.ID == id {
+				steps += len(c.Stages)
+			}
+		}
+		for range steps { // decisions may follow at once
 			if !q.stepChain(id, now) {
 				break
 			}
@@ -690,6 +721,10 @@ func (q *queue) stepChain(id string, now time.Time) bool {
 		q.logErr(q.updateChain(id, func(c *ChainRun) { c.State, c.Error, c.Finished = "failed", clipName(err.Error(), 1000), now.Unix() }))
 		return false
 	}
+	sent, unsent := q.sendBack(c, spec, now)
+	if sent {
+		return true
+	}
 	by := map[string]Stage{}
 	for _, s := range spec.Stages {
 		by[s.ID] = s
@@ -709,7 +744,12 @@ func (q *queue) stepChain(id string, now time.Time) bool {
 			if slices.ContainsFunc(s.jobs(), func(id string) bool { j, ok := q.find(id); return ok && j.State == "pending" }) {
 				continue
 			}
-			set(i, func(s *StageRun) { q.finishStage(s, by[s.ID], now) })
+			set(i, func(s *StageRun) {
+				q.finishStage(s, by[s.ID], now)
+				if x := unsent[s.ID]; x != "" && s.State == "failed" {
+					s.Error = clipName(s.Error+"; "+x, 1000)
+				}
+			})
 		case "waiting":
 			what, why, err := q.stageReady(&next, by[s.ID])
 			switch {
@@ -780,8 +820,9 @@ func (q *queue) finishStage(s *StageRun, spec Stage, now time.Time) {
 		return
 	}
 	s.Finished = j.Finished
-	s.Files = j.Outputs
+	s.Files = slices.Clip(j.Outputs)
 	s.setOutput(q.output(j))
+	s.Cut = s.Cut || j.Full != ""
 	if s.Output == "" && j.Pi != 0 {
 		s.Output = fmt.Sprintf("%.15f", j.Pi)
 	}
@@ -800,7 +841,7 @@ func (q *queue) finishStage(s *StageRun, spec Stage, now time.Time) {
 func (q *queue) finishSeries(s *StageRun, spec Stage) {
 	s.State, s.Error, s.Files = "done", "", nil
 	var broken []string
-	cancelled := false
+	cancelled, full := false, false
 	for i, id := range s.Jobs {
 		j, ok := q.find(id)
 		switch {
@@ -812,8 +853,10 @@ func (q *queue) finishSeries(s *StageRun, spec Stage) {
 			broken = append(broken, fmt.Sprintf("вариант %d: %s", i+1, j.Error))
 		}
 		s.Files = append(s.Files, j.Outputs...)
+		full = full || j.Full != ""
 	}
 	s.setOutput(q.seriesOutput(s.Jobs))
+	s.Cut = s.Cut || full
 	switch {
 	case len(broken) > 0:
 		s.State, s.Error, s.Continued = "failed", clipName(strings.Join(broken, "; "), 1000), spec.OnError == "continue"
@@ -823,10 +866,21 @@ func (q *queue) finishSeries(s *StageRun, spec Stage) {
 }
 
 func (q *queue) seriesOutput(ids []string) string {
-	out := []string{}
+	out, size := []string{}, 0
 	for _, id := range ids {
+		if size > maxStageOutput { // the rest would be cut off anyway
+			break
+		}
 		j, _ := q.find(id)
-		out = append(out, strings.TrimRight(q.output(j), "\r\n"))
+		out = append(out, q.output(j))
+		size += len(out[len(out)-1])
+	}
+	return textList(out)
+}
+
+func textList(out []string) string {
+	for i := range out {
+		out[i] = strings.TrimRight(out[i], "\r\n")
 	}
 	var b strings.Builder
 	e := json.NewEncoder(&b)
@@ -836,7 +890,7 @@ func (q *queue) seriesOutput(ids []string) string {
 }
 
 func (s *StageRun) setOutput(text string) {
-	s.Output, s.Cut = text, false
+	s.Output, s.Cut, s.Full = text, false, ""
 	if len(text) > maxStageOutput {
 		s.Output, s.Cut = strings.ToValidUTF8(text[:maxStageOutput], ""), true
 	}
@@ -1101,39 +1155,7 @@ func (q *queue) stageFiles(run ChainRun, s Stage, finish func(func(*StageRun)) e
 		return []OutputFile{{Name: path.Base(name), File: f.ID, Size: f.Size}}, nil
 	}
 	if s.Merge != nil {
-		var parts []string
-		var files []OutputFile
-		q.Lock()
-		for _, a := range s.After {
-			id, branch := afterStage(a)
-			x := run.stage(id)
-			if x == nil || x.State != "done" || branch != "" {
-				continue
-			}
-			text := x.Output
-			if x.Cut {
-				if len(x.Jobs) > 0 {
-					text = q.seriesOutput(x.Jobs)
-				} else if j, ok := q.find(x.Job); ok {
-					text = q.output(j)
-				}
-			}
-			parts = append(parts, text)
-			files = append(files, x.Files...)
-		}
-		q.Unlock()
-		out, err := joinTexts(parts, s.Merge.How)
-		if err != nil {
-			return err
-		}
-		if s.Merge.To != "" {
-			saved, err := save(s.Merge.To, out)
-			if err != nil {
-				return err
-			}
-			files = append(files, saved...)
-		}
-		return done(out, files, "")
+		return q.mergeStages(run, s, finish)
 	}
 	f := s.Files
 	if f.Do == "write" {
@@ -1202,46 +1224,23 @@ func (q *queue) stageFiles(run ChainRun, s Stage, finish func(func(*StageRun)) e
 
 // storeText saves a small file made by Main.
 func (q *queue) storeText(owner, name string, data []byte) (StoredFile, error) {
+	return q.storeStream(owner, name, bytes.NewReader(data), int64(len(data)))
+}
+
+// storeStream saves a file made by Main; about is its size as far as known.
+func (q *queue) storeStream(owner, name string, data io.Reader, about int64) (StoredFile, error) {
 	q.Lock()
 	copies := q.folderReplicas(owner, name)
 	limit := q.storageLimit(owner)
 	q.Unlock()
-	f, err := q.upload(context.Background(), bytes.NewReader(data), StoredFile{ID: randomID(), Name: name, Owner: owner, Replicas: copies, Created: time.Now().Unix()}, 0, limit)
+	if limit <= 0 {
+		return StoredFile{}, errors.New("превышен лимит хранилища учётной записи")
+	}
+	f, err := q.upload(context.Background(), data, StoredFile{ID: randomID(), Name: name, Owner: owner, Replicas: copies, Created: time.Now().Unix()}, chunkSize(about, 0), limit)
 	if err == nil {
 		q.kickStorage()
 	}
 	return f, err
-}
-
-func joinTexts(parts []string, how string) (string, error) {
-	switch how {
-	case "json":
-		out := []any{}
-		for _, p := range parts {
-			var x any
-			if json.Unmarshal([]byte(p), &x) == nil {
-				out = append(out, x)
-			} else {
-				out = append(out, p)
-			}
-		}
-		b, err := json.Marshal(out)
-		return string(b), err
-	case "sum":
-		total := 0.0
-		for i, p := range parts {
-			f, ok := asNumber(p)
-			if !ok {
-				return "", fmt.Errorf("результат %d — не число", i+1)
-			}
-			total += f
-		}
-		return plainText(total), nil
-	}
-	for i := range parts {
-		parts[i] = strings.TrimRight(parts[i], "\r\n")
-	}
-	return strings.Join(parts, "\n"), nil
 }
 
 /* Control */
@@ -1496,7 +1495,9 @@ func (q *queue) chainDetail(id string, owner *string, viewer string) (any, error
 		ChainRun
 		Graph  []graphStage
 		Source bool
-	}{ChainRun: run, Source: !q.templateHidden(c.Template, viewer)}
+		// Asked are the questions the parameters answer.
+		Asked []Param `json:",omitempty"`
+	}{ChainRun: run, Source: !q.templateHidden(c.Template, viewer), Asked: spec.Params}
 	for _, s := range spec.Stages {
 		if r := c.stage(s.ID); r != nil {
 			out.Graph = append(out.Graph, graphStage{ID: s.ID, Title: s.title(), Kind: s.kind(), After: s.After, When: s.When, If: s.If, X: s.X, Y: s.Y, StageRun: *r})

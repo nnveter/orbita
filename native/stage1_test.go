@@ -105,12 +105,6 @@ func TestSubmitWithScheduleIsAtomic(t *testing.T) {
 	}
 	r.Zone = "Asia/Tokyo"
 	q.Lock()
-	q.Schedules = make([]Schedule, maxSchedules)
-	q.Unlock()
-	if err := call(url, "submit", "admin", r, new(any)); err == nil {
-		t.Fatal("the limit of schedules was ignored")
-	}
-	q.Lock()
 	q.Schedules = nil
 	n := len(q.Jobs)
 	file := q.file
@@ -410,4 +404,11 @@ func TestScheduleActionsOverHTTP(t *testing.T) {
 		q.Unlock()
 		act(request{Action: "schedule-delete", ID: s.ID}, &ok)
 	}
+}
+
+func newMainFor(t *testing.T, q *queue) string {
+	t.Helper()
+	s := httptest.NewServer(q.api("admin", "worker"))
+	t.Cleanup(s.Close)
+	return s.URL
 }
