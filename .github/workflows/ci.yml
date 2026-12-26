@@ -1,15 +1,48 @@
 name: CI
 
+# Tags are tested by release.yml, which calls this workflow.
 on:
   push:
+    branches: [main]
   pull_request:
+  workflow_call:
+  workflow_dispatch:
 
 permissions:
   contents: read
 
+# A new push to a pull request stops the previous run; main and tags always finish.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
+  changes:
+    name: Changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      code: ${{ steps.diff.outputs.code }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+      # A pull request that touches only documents skips the other jobs.
+      - id: diff
+        run: |
+          code=true
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            files=$(git diff --name-only --no-renames HEAD^1 HEAD)
+            echo "$files"
+            if [ -n "$files" ] && ! grep -qvE '(\.md$|^docs/|^LICENSE$|^native/LICENSE-[^/]*\.txt$)' <<< "$files"; then code=false; fi
+          fi
+          echo "code=$code" | tee -a "$GITHUB_OUTPUT"
+
   go:
     name: Go · ${{ matrix.os }}
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
@@ -59,6 +92,9 @@ jobs:
 
   sdk:
     name: Python SDK
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    timeout-minutes: 10
     runs-on: ubuntu-latest
     strategy:
       matrix:
@@ -72,6 +108,9 @@ jobs:
 
   web:
     name: Web panel
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    timeout-minutes: 10
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -85,6 +124,7 @@ jobs:
     name: PostgreSQL and Docker image
     runs-on: ubuntu-latest
     needs: go
+    timeout-minutes: 20
     services:
       postgres:
         image: postgres:17-alpine
@@ -122,3 +162,18 @@ jobs:
           docker build -t local/cluster-node:ci .
           docker run --rm local/cluster-node:ci version
           docker run --rm --entrypoint sh local/cluster-node:ci -c 'test -s /opt/orbita/cluster.exe' 
+
+  # The only check the rules of main require: jobs may be renamed or skipped.
+  passed:
+    name: CI passed
+    needs: [changes, go, sdk, web, docker]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<< "$RESULTS"
+          jq -e '.changes.result == "success" and (.changes.outputs.code as $code
+            | del(.changes) | all(.[]; .result == "success" or ($code == "false" and .result == "skipped")))' <<< "$RESULTS"

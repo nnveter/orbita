@@ -69,7 +69,7 @@
 | Main | Linux x86-64 или Windows; для работы в Docker — Docker с Compose v2. Для публичного доступа — домен и обратный прокси с HTTPS (рекомендуется Caddy) |
 | База данных | PostgreSQL 17: в Docker Compose запускается вместе с Main, в остальных случаях нужна отдельная пустая база. Без базы Main не запускается |
 | Агент | Windows x64, macOS (Apple Silicon и Intel), Linux x86-64 и ARM64, Android (64-бит; приложение для Android 8 и новее либо Termux) или контейнер Docker. Для собственного кода — нужные среды выполнения (python, node и т. д.); для GPU — драйвер видеокарты; для контейнерных задач и проектов — Docker |
-| Сборка из исходников | Go 1.26; для сборки образа — Docker; для приложения Android — Android SDK и JDK |
+| Сборка из исходников | Go 1.26.12; для сборки образа — Docker; для приложения Android — Android SDK и JDK |
 
 Готовый комплект содержит `bin/cluster.exe` (Windows), `bin/cluster` (Linux), агенты для macOS, Linux ARM64 и Android (`bin/cluster-*`), приложение для Android `bin/orbita.apk` и образ Docker `bin/cluster-amd64.tar` (`local/cluster-node:1.10.0`). Для первого запуска Compose понадобится доступ к образу `postgres:17-alpine` или его локальная копия. Образ PostgreSQL загружается отдельно.
 
@@ -1189,6 +1189,13 @@ python -B -m unittest discover -s sdk            # тесты SDK
 Для интеграционных тестов PostgreSQL укажите в `ORBITA_TEST_DATABASE_URL` адрес отдельной тестовой базы и выполните `go test -count=1 -run '(?i)postgres' .`. Тесты с настоящим Docker запускаются с переменной `ORBITA_DOCKER_TEST=1`, MySQL — ещё с `ORBITA_DOCKER_MYSQL=1`. Подключение папок проверяется в Linux с `/dev/fuse` и правом `SYS_ADMIN`, иначе тест пропускается. В GitHub Actions выполняются gofmt, go vet, тесты с детектором гонок на Linux, тесты на Windows, проверки PostgreSQL 17, тесты SDK на Python 3.10 и 3.13, проверка JavaScript панели и сборка образа. Для правки панели без пересборки Main запускается с `ORBITA_WEB_DIR`, указывающей на папку `web`.
 
 Приложение для Android собирает `go run ./android` из `bin/cluster-android-arm64` и исходников в `android/app`; нужны Android SDK (build-tools и любая платформа) и JDK 11 или новее, Gradle не требуется. Без них `build.ps1` пропускает этот шаг, если готового `bin/orbita.apk` ещё нет, и панель предлагает только Termux. Ключ подписи создаётся при первой сборке в `~/.orbita/android.jks` (другой файл — `ORBITA_ANDROID_KEYSTORE`, пароль — `ORBITA_ANDROID_KEYSTORE_PASSWORD`). Сохраните его копию: приложение, подписанное другим ключом, не установится поверх прежнего.
+
+**Выпуск версии.** Релиз собирает и публикует GitHub Actions ([release.yml](https://github.com/nnveter/orbita/blob/main/.github/workflows/release.yml)):
+
+1. Поменяйте версию в `queue.go`, в метках образа `local/cluster-node` и в руководствах, опишите изменения в `docs/releases/vВЕРСИЯ.md` и влейте всё в `main`.
+2. Поставьте на этот коммит тег и отправьте его: `git tag v1.10.1 && git push origin v1.10.1`.
+
+Дальше проходят все проверки CI, собираются программы, приложение Android, образ Docker и ZIP с контрольной суммой, затем появляется релиз. Если тег не совпадает с версией, стоит не на `main` или нет описания, выпуск остановится. Ключ подписи Android хранится в секрете `ANDROID_KEYSTORE_BASE64` окружения `release`, доступного только тегам `v*`. Ручной запуск собирает пробный комплект с временным ключом и ничего не публикует.
 
 Модули в `kernels` пересобираются Clang:
 

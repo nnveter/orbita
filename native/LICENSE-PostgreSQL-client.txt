@@ -79,7 +79,7 @@ WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ----------------------------------------
 
-golang.org/x/text@v0.29.0
+golang.org/x/text@v0.45.0
 
 Copyright 2009 The Go Authors.
 

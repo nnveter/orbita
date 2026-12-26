@@ -34,3 +34,6 @@ orbita-*.cmd
 orbita-*.sh
 orbita-*-browser/
 /native/extension/config.json
+
+# Local working notes
+/PROMPT-*.md
