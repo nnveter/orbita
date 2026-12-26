@@ -118,7 +118,7 @@ jobs:
         with:
           node-version: 22
       - name: Syntax check
-        run: for f in native/web/*.js; do node --check "$f" || exit 1; done
+        run: for f in native/web/*.js native/examples/plugins/*/ui/*.js; do node --check "$f" || exit 1; done
 
   docker:
     name: PostgreSQL and Docker image

@@ -248,6 +248,7 @@ func (q *queue) tenantStatus(t *Tenant) map[string]any {
 		out["Hosting"] = q.hostingView(t)
 	}
 	out["Chains"] = q.chainViews(&t.ID)
+	out["Plugins"] = q.pluginLinks(t.ID)
 	if t.can(accessStorage) {
 		out["Storage"] = q.storageView(&t.ID)
 	}

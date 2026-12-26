@@ -249,6 +249,14 @@ func runImage(ctx context.Context, run *runner, j Job, stdin io.Reader, out, err
 		"--cpus", fmt.Sprint(j.CPU), "--memory", fmt.Sprintf("%dm", j.MiB), "--memory-swap", fmt.Sprintf("%dm", j.MiB), "--pids-limit", "4096", "--cpu-shares", "256", "--oom-score-adj", "500",
 		"-e", fmt.Sprintf("CLUSTER_PART=%d", j.Index), "-e", "CLUSTER_TASK=" + j.root(), "-e", fmt.Sprintf("CLUSTER_CPU=%d", j.CPU), "-e", fmt.Sprintf("CLUSTER_MEMORY_MIB=%d", j.MiB)}
 	args = append(args, boxCards(j, node)...)
+	if j.Plugin != nil {
+		box, done, err := boxPlugin(ctx, run, j, node)
+		if err != nil {
+			return err
+		}
+		defer done()
+		args = append(args, box...)
+	}
 	if err := run.restore(ctx); err != nil {
 		return err
 	}

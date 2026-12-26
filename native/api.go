@@ -75,6 +75,7 @@ type request struct {
 	variants  []manifestVariant
 	// partsAtOnce bounds the parts of a manifest that run together, 0: all.
 	partsAtOnce int
+	manifest    string // where the parts are described
 }
 
 const maxWait = 20 * time.Second
@@ -374,6 +375,14 @@ func (q *queue) action(a request, now time.Time) (any, error) {
 			delete(db.Paused, a.Name)
 		}
 		return true, q.save(db)
+	}
+	switch a.Action {
+	case "repeat", "repeat-failed", "redo", "continue":
+		if j, ok := q.find(a.ID); ok && !a.lostMesh {
+			if err := q.pluginRepeat(j); err != nil {
+				return nil, err
+			}
+		}
 	}
 	if a.Action == "why" {
 		if j, ok := q.find(a.ID); ok && j.Parent == "" {

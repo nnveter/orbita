@@ -262,11 +262,11 @@ async function templatesPage(box) {
   put(box, `<div class="toolbar"><div class="chips" id="tplChips"></div><div class="tools"><label class="field search"><span data-icon="search">${icon('search', 16)}</span><input type="search" id="tplQ" value="${esc(tplQuery)}" placeholder="Поиск по шаблонам" aria-label="Поиск по шаблонам"></label>${ownCode() ? `<label class="button ghost">${icon('upload', 16)}Импорт<input type="file" hidden id="tplImport" accept=".yaml,.yml,.json"></label><a class="button" href="#new">${icon('plus', 16)}Новый</a>` : ''}</div></div><div class="tplGrid" id="tplGrid"></div>`, true);
   const paint = () => {
     const q = tplQuery.toLowerCase();
-    const kinds = [['all', 'Все', () => true], ['mine', 'Мои', (t) => t.Mine], ['shared', 'Общие', (t) => !t.Builtin && (t.Shared || !t.Mine)], ['builtin', 'Встроенные', (t) => t.Builtin]];
+    const kinds = [['all', 'Все', () => true], ['mine', 'Мои', (t) => t.Mine], ['shared', 'Общие', (t) => !t.Builtin && !t.Plugin && (t.Shared || !t.Mine)], ['plugin', 'Из плагинов', (t) => t.Plugin], ['builtin', 'Встроенные', (t) => t.Builtin]];
     put($('tplChips'), kinds.filter(([k, , f]) => k === 'all' || k === tplFilter || templates.some(f)).map(([k, t, f]) => `<button aria-pressed="${tplFilter === k}" data-tplfilter="${k}">${t}<em>${templates.filter(f).length}</em></button>`).join(''), true);
     const list = templates.filter(kinds.find(([k]) => k === tplFilter)[2]).filter((t) => !q || [t.Name, t.Description, t.About?.category].join(' ').toLowerCase().includes(q));
     put($('tplGrid'), list
-        .map((t) => `<a class="tplCard" href="#new/templates/${t.ID}"><span class="ic">${icon(t.About?.icon && paths[t.About.icon] ? t.About.icon : t.Kind === 'chain' ? 'share' : 'tasks', 20)}</span><b>${esc(t.Name)}</b><small>${esc(t.Description || '')}</small><span class="tags">${t.Builtin ? '<i>Встроенный</i>' : t.Mine ? '<i>Мой</i>' : `<i>${esc(t.OwnerName || 'Администратор')}</i>`}${t.Kind === 'chain' ? '<i>Цепочка</i>' : ''}${t.Approved ? '<i class="ok">Утверждён</i>' : ''}</span></a>`)
+        .map((t) => `<a class="tplCard" href="#new/templates/${t.ID}"><span class="ic">${icon(t.About?.icon && paths[t.About.icon] ? t.About.icon : t.Kind === 'chain' ? 'share' : 'tasks', 20)}</span><b>${esc(t.Name)}</b><small>${esc(t.Description || '')}</small><span class="tags">${t.Builtin ? '<i>Встроенный</i>' : t.Mine ? '<i>Мой</i>' : `<i>${esc(t.OwnerName || 'Администратор')}</i>`}${t.Kind === 'chain' ? '<i>Цепочка</i>' : ''}${t.Approved && !t.Plugin ? '<i class="ok">Утверждён</i>' : ''}</span></a>`)
         .join('') || `<p class="quiet">${templates.length ? 'Ничего не найдено.' : 'Шаблоны отсутствуют.'}</p>`, true);
   };
   paint();
@@ -302,20 +302,20 @@ async function templatePage(box, id) {
   tplOpen = { t, values: keep };
   const a = t.About || {};
   const facts = [['Вход', a.inputs], ['Результат', a.outputs], ['Требуется', a.needs], ['Устройства', a.devices], ['Ограничения', a.limits]].filter(([, v]) => v);
-  const canApprove = may('templates.approve');
+  const canApprove = may('templates.approve') && !t.Plugin;
   const cur = t.Items?.[0];
   put(box, `<div class="nt tplRun"><div class="ntForm"><p class="ntBack"><a href="#new/templates">${icon('undo', 16)}Шаблоны</a><b>${esc(t.Name)}</b></p>
 <p class="lead">${esc(t.Description || '')}</p>
 <form id="tplForm" class="ntSect" novalidate><h2>Параметры запуска</h2><div class="grid paramGrid">${paramForm(t.Params, keep)}</div></form>
-${facts.length ? `<section class="ntSect"><h2>О шаблоне</h2><dl class="facts">${facts.map(([k, v]) => `<dt>${k}</dt><dd>${esc(v)}</dd>`).join('')}</dl></section>` : ''}
+${facts.length || t.Plugin ? `<section class="ntSect"><h2>О шаблоне</h2><dl class="facts">${facts.map(([k, v]) => `<dt>${k}</dt><dd>${esc(v)}</dd>`).join('')}${t.Plugin ? `<dt>Плагин</dt><dd><a href="#plugins/${esc(t.Plugin)}">${esc(t.PluginName)}</a> ${esc(t.PluginVersion)}</dd>` : ''}</dl></section>` : ''}
 <section class="ntSect"><h2>Действия</h2><div class="row">
 <button type="button" data-tpl="schedule">${icon('clock', 16)}По расписанию</button><button type="button" data-tpl="rule">${icon('repeat', 16)}По событию</button>
-${has(t, 'view') && ownCode() ? `<button type="button" data-tpl="${has(t, 'edit') ? 'edit' : 'use'}">${icon('settings', 16)}${has(t, 'edit') ? 'Изменить' : 'Использовать как основу'}</button><button type="button" data-tpl="copy">${icon('copy', 16)}Создать копию</button>` : ''}
+${has(t, 'view') && ownCode() && !t.Plugin ? `<button type="button" data-tpl="${has(t, 'edit') ? 'edit' : 'use'}">${icon('settings', 16)}${has(t, 'edit') ? 'Изменить' : 'Использовать как основу'}</button><button type="button" data-tpl="copy">${icon('copy', 16)}Создать копию</button>` : ''}
 ${has(t, 'view') ? `<button type="button" data-tpl="export-yaml">${icon('download', 16)}YAML</button><button type="button" data-tpl="export-json">${icon('download', 16)}JSON</button>` : ''}
-${!t.Builtin && t.Items?.length && has(t, 'view') ? `<button type="button" data-tpl="versions">${icon('journal', 16)}Версии (${t.Items.length})</button>` : ''}
+${!t.Builtin && !t.Plugin && t.Items?.length && has(t, 'view') ? `<button type="button" data-tpl="versions">${icon('journal', 16)}Версии (${t.Items.length})</button>` : ''}
 ${!t.Builtin && has(t, 'publish') ? `<button type="button" data-tpl="access">${icon('users', 16)}Доступ</button>` : ''}
 ${canApprove && cur ? (cur.Approved ? `<button type="button" data-tpl="unapprove">Снять утверждение</button>` : `<button type="button" data-tpl="approve">${icon('shield', 16)}Утвердить версию ${cur.N}</button>`) : ''}
-${!t.Builtin && (t.Mine || role !== 'tenant') ? `<button type="button" class="danger" data-tpl="delete">${icon('trash', 16)}Удалить</button>` : ''}</div>
+${!t.Builtin && !t.Plugin && (t.Mine || role !== 'tenant') ? `<button type="button" class="danger" data-tpl="delete">${icon('trash', 16)}Удалить</button>` : ''}</div>
 ${canApprove ? `<p class="hint">${t.Approved ? `Версия ${t.Approved} утверждена и доступна пользователям без права на собственный код.` : 'Без утверждения шаблон доступен только пользователям с правом на собственный код.'}</p>` : ''}</section></div>
 <aside class="ntPlan" aria-label="План выполнения"><h2>План выполнения</h2><div id="tplPlan"></div><p id="tplState" class="ntState" role="status"></p><div class="planActs"><button type="button" class="primary wide" data-tpl="run">${icon('play', 16)}Запустить</button>${t.Kind === 'task' ? '<button type="button" class="wide" data-tpl="trial">Пробный запуск</button>' : ''}</div><p class="error" id="tplError" role="alert"></p></aside></div>`, true);
   const form = $('tplForm');

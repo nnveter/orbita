@@ -37,6 +37,8 @@ type Template struct {
 	// Access gives rights to users by ID, "*" to all: view, run, edit, publish.
 	Access  map[string][]string `json:",omitempty"`
 	Builtin bool                `json:"-"`
+	// Plugin the template is a tool of (plugins.go).
+	Plugin string `json:"-"`
 }
 
 type TemplateVersion struct {
@@ -59,6 +61,11 @@ var templateRights = []string{"view", "run", "edit", "publish"}
 // templateRight checks one right. "edit" shows the source as well, since
 // nobody edits blindly; "run" shows nothing but the questions.
 func (q *queue) templateRight(t Template, user, right string) bool {
+	if t.Plugin != "" {
+		p := q.plugin(t.Plugin)
+		_, tool, _ := splitToolID(t.ID)
+		return p != nil && (right == "run" && q.pluginRight(p, user, "run", tool) || right == "view" && q.pluginRight(p, user, "manage", ""))
+	}
 	if user == "" || !t.Builtin && t.Owner == user {
 		return !t.Builtin || right == "view" || right == "run" || user == "" && right == "publish"
 	}
@@ -70,6 +77,9 @@ func (q *queue) templateRight(t Template, user, right string) bool {
 }
 
 func (q *queue) template(id string) (Template, bool) {
+	if pluginOf(id) != "" {
+		return q.pluginTemplate(id)
+	}
 	if strings.HasPrefix(id, builtinID) {
 		for _, t := range builtinTemplates() {
 			if t.ID == id {
@@ -93,6 +103,9 @@ func (q *queue) template(id string) (Template, bool) {
 // newest, or the newest approved one for those who may not run own code.
 // Called with q locked.
 func (q *queue) templateForRun(id string, version int, user string) (Template, TemplateVersion, error) {
+	if pluginOf(id) != "" {
+		return q.pluginForRun(id, version, user, false)
+	}
 	t, ok := q.template(id)
 	if !ok || !q.templateRight(t, user, "run") {
 		return t, TemplateVersion{}, bad("Шаблон не найден или недоступен")
@@ -287,6 +300,9 @@ func (q *queue) templateAction(action, id string, r templateRequest, t *Tenant, 
 		if !ok || !q.templateRight(src, user, "view") {
 			return nil, bad("Шаблон не найден или его исходник недоступен")
 		}
+		if src.Plugin != "" {
+			return nil, bad("Инструмент плагина не копируется в шаблоны: копия осталась бы без обновлений и проверок плагина. Соберите цепочку с этим инструментом")
+		}
 		if t != nil && !t.Programs {
 			return nil, bad("Создание шаблонов требует права на собственный код")
 		}
@@ -342,6 +358,9 @@ func (q *queue) templateAction(action, id string, r templateRequest, t *Tenant, 
 		// administrator or the permission for it.
 		if t != nil && !q.permsOf(t).may(permTemplates) {
 			return nil, errNoPerm
+		}
+		if pluginOf(id) != "" {
+			return nil, bad("Инструменты плагина утверждаются при установке его версии, а доступ к ним задаётся в карточке плагина")
 		}
 		if x, ok := q.template(id); ok && action == "template-approve" {
 			for _, v := range x.Versions {
@@ -425,6 +444,7 @@ func (q *queue) eachModule(f func(module, owner string)) {
 			}
 		}
 	}
+	q.pluginModules(func(_ *Plugin, _ *PluginVersion, m string) { f(m, "") })
 	for _, c := range q.Chains {
 		for _, m := range c.Modules {
 			f(m, c.Owner)
@@ -457,8 +477,12 @@ type templateView struct {
 	Approved         int   `json:",omitempty"`
 	Created, Updated int64 `json:",omitempty"`
 	Kind             string
-	Params           []Param    `json:",omitempty"`
-	About            *AboutSpec `json:",omitempty"`
+	// Plugin the template belongs to, with its name and version.
+	Plugin        string     `json:",omitempty"`
+	PluginName    string     `json:",omitempty"`
+	PluginVersion string     `json:",omitempty"`
+	Params        []Param    `json:",omitempty"`
+	About         *AboutSpec `json:",omitempty"`
 }
 
 func (q *queue) viewTemplate(t Template, user string) templateView {
@@ -473,6 +497,12 @@ func (q *queue) viewTemplate(t Template, user string) templateView {
 	for _, x := range t.Versions {
 		if x.Approved > 0 {
 			v.Approved = x.N
+		}
+	}
+	if p := q.plugin(t.Plugin); t.Plugin != "" && p != nil {
+		v.Plugin, v.PluginName, v.OwnerName = p.ID, p.title(), p.title()
+		if x := p.version(0); x != nil {
+			v.PluginVersion = x.Manifest.Version
 		}
 	}
 	// What is asked before a run is shown for the version that would run.
@@ -527,6 +557,18 @@ func (q *queue) templateList(user string) []templateView {
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Updated > out[j].Updated })
+	for i := range q.Plugins {
+		p := &q.Plugins[i]
+		cur := p.version(0)
+		if cur == nil || p.open() != nil || cur.Manifest.fitsOrbita() != "" {
+			continue
+		}
+		for _, x := range cur.Manifest.Tools {
+			if t, ok := q.template(pluginToolID(p.ID, x.ID)); ok && !x.Hidden && q.templateRight(t, user, "run") {
+				out = append(out, q.viewTemplate(t, user))
+			}
+		}
+	}
 	for _, b := range builtinTemplates() {
 		t, _ := q.template(b.ID)
 		out = append(out, q.viewTemplate(t, user))

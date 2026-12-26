@@ -99,6 +99,14 @@ func (s *server) serve(w http.ResponseWriter, r *http.Request) {
 		q.hostingAPI(w, r, admin, worker)
 		return
 	}
+	if strings.HasPrefix(r.URL.Path, uiPrefix) {
+		q.servePage(w, r)
+		return
+	}
+	if strings.HasPrefix(r.URL.Path, "/github/") {
+		q.gitHubPage(w, r)
+		return
+	}
 	if r.URL.Path == "/work" || strings.HasPrefix(r.URL.Path, "/work/") {
 		w.Header().Set("Cache-Control", "no-store")
 		s.workAPI(w, r)
@@ -145,7 +153,7 @@ func (s *server) serve(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Referrer-Policy", "no-referrer")
-	w.Header().Set("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
+	w.Header().Set("Content-Security-Policy", "default-src 'self'; frame-src "+panelFrames(r)+"; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
 	switch path := r.URL.Path; {
 	case r.Method == "GET" && path == "/metrics":
 		s.serveMetrics(w, r)
@@ -265,7 +273,7 @@ func (s *server) agentRequest(w http.ResponseWriter, r *http.Request) {
 		writeReply(w, permits, nil)
 		return
 	case "/config":
-		out := agentConfig{AgentSettings: q.Agents[p.Name], Update: q.updateFor(p.Node), Exchange: q.peerMode(p.Name), Gateways: q.gatewayURLs(), Syncs: q.syncOrders(p.Name), Keep: q.keepOrders(p.Name), Gateway: q.gatewayOrder(p.Name)}
+		out := agentConfig{AgentSettings: q.Agents[p.Name], Update: q.updateFor(p.Node), Exchange: q.peerMode(p.Name), Gateways: q.gatewayURLs(), Syncs: q.syncOrders(p.Name), Keep: q.keepOrders(p.Name), Gateway: q.gatewayOrder(p.Name), Programs: q.toolOrders(p.Node)}
 		q.Unlock()
 		writeReply(w, out, nil)
 		return
@@ -592,14 +600,14 @@ func (s *server) submitRequest(w http.ResponseWriter, r *http.Request, user, bos
 	writeReply(w, out, e)
 }
 
-var mimes = map[string]string{"/": "text/html; charset=utf-8", "/connect": "text/html; charset=utf-8", "/connect.js": "text/javascript; charset=utf-8", "/app.js": "text/javascript; charset=utf-8", "/style.css": "text/css; charset=utf-8", "/latin.woff2": "font/woff2", "/cyrillic.woff2": "font/woff2", "/art.js": "text/javascript; charset=utf-8", "/morph.js": "text/javascript; charset=utf-8", "/favicon.svg": "image/svg+xml", "/theme.js": "text/javascript; charset=utf-8", "/hosting.js": "text/javascript; charset=utf-8", "/users.js": "text/javascript; charset=utf-8", "/roles.js": "text/javascript; charset=utf-8", "/storage.js": "text/javascript; charset=utf-8", "/lists.js": "text/javascript; charset=utf-8", "/project.js": "text/javascript; charset=utf-8", "/newtask.js": "text/javascript; charset=utf-8", "/work.js": "text/javascript; charset=utf-8", "/chains.js": "text/javascript; charset=utf-8", "/keep.js": "text/javascript; charset=utf-8", "/files.js": "text/javascript; charset=utf-8", "/settings.js": "text/javascript; charset=utf-8", "/network.js": "text/javascript; charset=utf-8", "/devices.js": "text/javascript; charset=utf-8"}
+var mimes = map[string]string{"/": "text/html; charset=utf-8", "/connect": "text/html; charset=utf-8", "/connect.js": "text/javascript; charset=utf-8", "/app.js": "text/javascript; charset=utf-8", "/style.css": "text/css; charset=utf-8", "/latin.woff2": "font/woff2", "/cyrillic.woff2": "font/woff2", "/art.js": "text/javascript; charset=utf-8", "/morph.js": "text/javascript; charset=utf-8", "/favicon.svg": "image/svg+xml", "/theme.js": "text/javascript; charset=utf-8", "/hosting.js": "text/javascript; charset=utf-8", "/users.js": "text/javascript; charset=utf-8", "/roles.js": "text/javascript; charset=utf-8", "/storage.js": "text/javascript; charset=utf-8", "/lists.js": "text/javascript; charset=utf-8", "/project.js": "text/javascript; charset=utf-8", "/newtask.js": "text/javascript; charset=utf-8", "/work.js": "text/javascript; charset=utf-8", "/chains.js": "text/javascript; charset=utf-8", "/keep.js": "text/javascript; charset=utf-8", "/files.js": "text/javascript; charset=utf-8", "/settings.js": "text/javascript; charset=utf-8", "/network.js": "text/javascript; charset=utf-8", "/devices.js": "text/javascript; charset=utf-8", "/plugins.js": "text/javascript; charset=utf-8"}
 
 // serveModule streams a leased task's WASI module. Called with q locked.
 func (q *queue) serveModule(w http.ResponseWriter, r *http.Request, p Poll, key string) {
 	mod := ""
 	if n := q.nodes[p.Session]; n.Key == key && n.Name == p.Name {
 		id := r.URL.Query().Get("id")
-		if j, ok := q.find(id); ok && (j.Kind == "wasm" || j.Kind == "program" || j.Kind == "build") && q.leases[id].Owner == p.Session {
+		if j, ok := q.find(id); ok && (j.Kind == "wasm" || j.Kind == "program" || j.Kind == "build" || j.Kind == "image" && j.Plugin != nil) && q.leases[id].Owner == p.Session {
 			mod = j.Module
 		}
 	}

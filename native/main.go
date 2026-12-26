@@ -78,7 +78,7 @@ func send(ctx context.Context, c *http.Client, base, path, secret string, in, ou
 }
 func main() {
 	if len(os.Args) < 2 {
-		log.Fatal("cluster key | version | main | gateway | worker | run | check | export | templates | logs | redo | submit | status | download | storage | settings (use -h after command)")
+		log.Fatal("cluster key | version | main | gateway | worker | run | check | export | templates | logs | redo | plugin | submit | status | download | storage | settings (use -h after command)")
 	}
 	cmd := os.Args[1]
 	f := flag.NewFlagSet(cmd, flag.ExitOnError)
@@ -217,6 +217,8 @@ func main() {
 				q.saveFlow() // often: a new leader goes on from here
 				q.recheckDomains(now)
 				q.pollGitHub()
+				q.checkPlugins(now)
+				q.tidyPlugins(now)
 				q.watchRepos()
 				q.runLife(now)
 				q.Lock()
@@ -252,6 +254,9 @@ func main() {
 		return
 	case "run", "check", "export", "templates", "logs", "redo":
 		runCLI(cmd, os.Args[2:])
+		return
+	case "plugin":
+		pluginCLI(os.Args[2:])
 		return
 	case "worker", "submit", "status", "download":
 	default:

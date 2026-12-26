@@ -37,6 +37,8 @@ type agentConfig struct {
 	Syncs []SyncRule `json:",omitempty"`
 	// Keep are the disks and databases of this device.
 	Keep []keepOrder `json:",omitempty"`
+	// Programs of plugins to look for on this device.
+	Programs []toolOrder `json:",omitempty"`
 }
 
 /* Main */

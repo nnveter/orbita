@@ -1,0 +1,14 @@
+orbita: 1
+name: Кадр из видео
+about: {inputs: Видеофайл хранилища., outputs: Файл JPEG.}
+params:
+  - {name: source, title: Видео, type: file, required: true}
+  - {name: at, title: "Время, с", type: number, default: 0, min: 0}
+task:
+  program:
+    file: scripts/frame.py
+    command: python scripts/frame.py
+  environment:
+    streams: ["${{ source }}"]
+    tools: [ffmpeg, "python>=3.9"]
+  resources: {cpu: 1, memory_mib: 512, timeout: 300}

@@ -21,6 +21,10 @@ const permGroups = [
     ['hosting.view', 'Просмотр всех проектов', 'Состояние, статистика и журналы; значения переменных скрыты.'],
     ['hosting.manage', 'Управление всеми проектами', 'Публикация, настройки, домены, остановка и удаление.'],
   ]],
+  ['Плагины', [
+    ['plugins.view', 'Просмотр плагинов', 'Список, состояние, инструменты и разрешения.'],
+    ['plugins.manage', 'Управление плагинами', 'Установка, обновление и удаление плагинов, предоставление доступа. Установленный код становится доступен другим пользователям.', true],
+  ]],
   ['Хранилище', [
     ['storage.manage', 'Управление хранением', 'Вывод устройств, бакеты S3, проверка целостности.'],
     ['storage.files', 'Все файлы кластера', 'Чтение, изменение и удаление файлов всех пользователей.', true],
@@ -44,7 +48,7 @@ const permNames = Object.fromEntries(permGroups.flatMap(([, ps]) => ps.map(([k, 
 // includes: managing something also shows it.
 const permIncludes = {
   'devices.connect': 'devices.view', 'devices.revoke': 'devices.view', 'devices.pause': 'devices.view', 'devices.configure': 'devices.view', 'storage.manage': 'devices.view',
-  'tasks.manage': 'tasks.view', 'hosting.manage': 'hosting.view', 'users.invite': 'users.view', 'users.manage': 'users.view', 'roles.manage': 'users.view',
+  'tasks.manage': 'tasks.view', 'hosting.manage': 'hosting.view', 'users.invite': 'users.view', 'users.manage': 'users.view', 'roles.manage': 'users.view', 'plugins.manage': 'plugins.view',
 };
 const roleTemplates = [
   ['Администратор', 0, ['administrator'], 'Полный доступ к кластеру'],
@@ -109,6 +113,7 @@ function syncNav() {
       group.hidden = true;
       continue;
     }
+    if (!el.hash) continue; // pages of plugins, drawn by plugins.js
     el.hidden = !open.includes(el.hash.slice(1));
     if (!el.hidden && group && role === 'admin') group.hidden = false;
     if (!el.hidden && group && role !== 'admin' && (me().Perms || []).length) group.hidden = false;

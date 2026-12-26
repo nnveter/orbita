@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -146,6 +147,12 @@ type toolChest struct {
 	codecs   map[string][]foundTool
 	codecsOf string
 	codecsAt time.Time
+	// orders are programs of plugins (pluginrun.go), notes how their
+	// preparation goes; again asks for one more look after this one.
+	orders   []toolOrder
+	ordersOf string
+	notes    map[string]string
+	again    bool
 }
 
 var toolbox toolChest
@@ -158,10 +165,16 @@ func (c *toolChest) look(every time.Duration) {
 		return
 	}
 	c.busy = true
+	list := probes()
+	for _, o := range c.orders {
+		list = append(list, o.probe())
+	}
 	go func() {
-		found := findTools(probes())
+		found := findTools(list)
 		c.Lock()
-		c.found, c.at = found, time.Now()
+		if c.found, c.at = found, time.Now(); c.again {
+			c.again, c.at = false, time.Time{}
+		}
 		c.Unlock()
 		c.media(found)
 		c.Lock()
@@ -247,6 +260,12 @@ func (c *toolChest) report() (map[string][]string, int64) {
 	return out, c.at.Unix()
 }
 
+func (c *toolChest) noted() map[string]string {
+	c.Lock()
+	defer c.Unlock()
+	return maps.Clone(c.notes)
+}
+
 // choose finds an installed version that fits the task's requirements.
 func (c *toolChest) choose(j Job, name string) (foundTool, bool) {
 	c.Lock()
@@ -305,7 +324,7 @@ func lacksTool(j Job, n Node) string {
 		if any := strings.Split(t, "|"); len(any) > 1 {
 			one := j
 			if !slices.ContainsFunc(any, func(x string) bool { one.Tools = []string{x}; return lacksTool(one, n) == "" }) {
-				return "нет ни одного из: " + strings.Join(any, ", ")
+				return "нет ни одного из: " + plainTool(strings.Join(any, ", "))
 			}
 			continue
 		}
@@ -319,9 +338,9 @@ func lacksTool(j Job, n Node) string {
 		have := n.Tools[name]
 		if !slices.ContainsFunc(have, func(x string) bool { return versionFits(x, op, v) }) {
 			if len(have) == 0 {
-				return "нет " + t
+				return "нет " + plainTool(t)
 			}
-			return "нужен " + t + ", установлен " + strings.Join(have, ", ")
+			return "нужен " + plainTool(t) + ", установлен " + strings.Join(have, ", ")
 		}
 	}
 	if need := scriptTool(j); need != "" && n.Tools != nil && len(n.Tools[need]) == 0 {

@@ -41,6 +41,8 @@ const (
 	permSettings         = "settings.manage"
 	permBackup           = "cluster.backup"
 	permTemplates        = "templates.approve" // code others may run
+	permPluginsView      = "plugins.view"
+	permPluginsManage    = "plugins.manage" // install code others may run
 
 	// accessNone marks a user with roles but without own resources.
 	accessNone = "none"
@@ -55,6 +57,7 @@ var permissions = map[string][]string{
 	permTasksManage: {permTasksView}, permHostingManage: {permHostingView},
 	permUsersInvite: {permUsersView}, permUsersManage: {permUsersView}, permRolesManage: {permUsersView},
 	permAuditView: nil, permSettings: nil, permBackup: nil, permTemplates: nil,
+	permPluginsView: nil, permPluginsManage: {permPluginsView},
 }
 
 // Role is a named set of permissions.

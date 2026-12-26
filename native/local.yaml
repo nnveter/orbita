@@ -1,6 +1,6 @@
 services:
   agent:
-    image: local/cluster-node:1.10.1
+    image: local/cluster-node:1.11.0
     pull_policy: never
     network_mode: service:main
     depends_on: [main]

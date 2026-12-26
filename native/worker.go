@@ -101,6 +101,7 @@ func run(a *agent) {
 		}
 		toolbox.look(30 * time.Minute)
 		node.Tools, node.ToolsAt = toolbox.report()
+		node.ToolNotes = toolbox.noted()
 		node.Senses = readSenses()
 		if a.benchDue && len(active) == 0 {
 			a.benchDue = false

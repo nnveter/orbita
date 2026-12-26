@@ -1,0 +1,38 @@
+orbita: 1
+name: Распределённый анализ яркости
+about:
+  inputs: Видеофайл хранилища.
+  outputs: Файл brightness.json со значениями яркости по отрезкам.
+  devices: Доверенные устройства с FFmpeg. Отрезки распределяются между ними.
+params:
+  - {name: source, title: Видео, type: file, required: true}
+  - {name: segment, title: "Длина отрезка, с", type: number, default: 10, min: 1, max: 600}
+stages:
+  - id: split
+    type: split
+    name: Разделение
+    task:
+      program: {file: scripts/split.py}
+      environment: {streams: ["${{ source }}"], tools: [ffprobe, "python>=3.9"]}
+      resources: {cpu: 1, memory_mib: 256, timeout: 600}
+  - id: measure
+    type: parts
+    name: Измерение
+    after: [split]
+    task:
+      program: {file: scripts/measure.py}
+      input: {manifest: "${{ stages.split.job }}"}
+      environment: {tools: [ffmpeg, "python>=3.9"]}
+      distribute: {merge: parts}
+      resources: {cpu: 1, memory_mib: 256, timeout: 1800}
+      control: {retries: 1}
+  - id: report
+    type: reduce
+    name: Отчёт
+    after: [measure]
+    redo: 2
+    task:
+      program: {file: scripts/report.py}
+      input: {from: "${{ stages.measure.job }}"}
+      environment: {tools: ["python>=3.9"]}
+      resources: {cpu: 1, memory_mib: 256, timeout: 600}

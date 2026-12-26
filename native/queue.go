@@ -20,11 +20,11 @@ import (
 	"time"
 )
 
-const version = "1.10.1"
+const version = "1.11.0"
 
 // agentLevel grows with what agents can do (storage, encryption per chunk,
 // disk encryption reports…); the panel asks to update agents below it.
-const agentLevel = 14
+const agentLevel = 15
 const leaseTTL = 30 * time.Second
 
 // Main fails a leased task once its own timeout plus this grace has elapsed,
@@ -188,7 +188,7 @@ func (t Task) valid() bool {
 				return false
 			}
 		}
-		return size <= 1<<20 && t.Module == ""
+		return size <= 1<<20 && (t.Module == "" || t.Plugin != nil && len(t.Module) == 64)
 	case "fetch":
 		return strings.HasPrefix(t.Input, "http") && len(t.Input) <= 2000 && t.Root != "" && !t.GPU
 	case "grep":
@@ -346,6 +346,8 @@ type Node struct {
 	// the first look; ToolsAt is when it was.
 	Tools   map[string][]string `json:",omitempty"`
 	ToolsAt int64               `json:",omitempty"`
+	// ToolNotes tell how the preparation of a plugin's program goes.
+	ToolNotes map[string]string `json:",omitempty"`
 	// Senses is what the device knows about its owner's use of it.
 	Senses *senses `json:",omitempty"`
 	// Bench is the last speed test.
@@ -424,6 +426,14 @@ type database struct {
 	Rules           []Rule                     `json:",omitempty"`
 	Secrets         []Secret                   `json:",omitempty"`
 	Held            []heldModule               `json:",omitempty"`
+	// Plugins with their versions, the programs prepared for them on devices,
+	// and accounts of GitHub their packages come from.
+	Plugins    []Plugin    `json:",omitempty"`
+	ToolOrders []ToolOrder `json:",omitempty"`
+	// PluginNumbers are the last versions of plugins whose records are gone.
+	PluginNumbers map[string]int  `json:",omitempty"`
+	GitHubs       []GitConnection `json:",omitempty"`
+	GitUsers      []GitUser       `json:",omitempty"`
 	// LifeRules move, archive or delete old files.
 	LifeRules []LifeRule `json:",omitempty"`
 	// SyncRules pair folders of devices with folders of the storage.
@@ -487,58 +497,66 @@ type loadPoint struct {
 const historySize = 240 // 20 minutes at one sample per 5 seconds
 
 type queue struct {
-	chainWake    chan struct{}
-	stageWork    map[string]bool          // stages being started
-	firing       map[string]bool          // events being handled
-	live         map[string]liveRun       // reports of running programs
-	listingNow   map[string]bool          // buckets being listed
-	s3Working    map[string]bool          // changes of buckets being made
-	directs      map[string]*directUpload // objects devices are sending
-	s3AddOnly    map[string]bool          // connections proved to replace nothing
-	s3Claims     map[string]bool          // names of objects on their way
-	s3Taken      map[string]time.Time     // names services have refused
-	merging      map[string]*mergeState   // long results being merged
-	storeStat    *storeStats              // totals of files (storelist.go)
-	folderMu     sync.Mutex
-	folderLists  map[string]*folderList // lists devices read page by page
-	placed       map[string]placedName  // names results are on their way to
-	lifeMu       sync.Mutex
-	spread       *spreadReport
-	syncStates   map[string]syncReport
-	keepStates   map[string]keepState
-	versions     map[string]*versionWindow // statistics of deployments
-	lastNames    map[string]string         // devices by session, also gone ones
-	restUntil    map[string]restNote
-	pace         map[paceKey]paceNote
-	pacedAt      time.Time
-	benchMean    float64
-	logLimit     atomic.Int64 // bytes of one log, 0: usual
-	lastLogs     time.Time
-	firstSeen    map[string]time.Time // events, by rule
-	eagerRules   bool                 // tests do not wait
-	gitCache     map[string]string    // repository@commit to its program
-	edgeOnly     bool
-	hits         []siteHit // with edgeOnly: requests to report to Main
-	gatewayKey   string
-	gateways     map[string]*gatewayInfo
-	edgeChecks   map[string]gatewayCheck
-	certLeases   map[string]certificateLease
-	gateSecret   []byte // with edgeOnly: signs the password cookies of projects
-	peerLinks    map[string]peerLink
-	storeClash   map[string]time.Time // devices with a folder number in use, since
-	netWatch     netWatch
-	flow         []flowHour
-	mainBytes    atomic.Uint64
-	members      []member // controllers, with -ha
-	tookFrom     string   // the controller this one replaced
-	meshPeers    map[string]string
-	meshLost     map[string]time.Time // running groups without their coordinator, since
-	claims       map[string]claim
-	unconfirmed  map[string]bool // claims of the previous controller, until their agents report
-	recoverUntil time.Time
-	peers        map[string]string // administrator-defined listener addresses, immutable
-	jobs         jobIndex
-	history      []loadPoint
+	chainWake   chan struct{}
+	stageWork   map[string]bool          // stages being started
+	firing      map[string]bool          // events being handled
+	live        map[string]liveRun       // reports of running programs
+	listingNow  map[string]bool          // buckets being listed
+	s3Working   map[string]bool          // changes of buckets being made
+	directs     map[string]*directUpload // objects devices are sending
+	s3AddOnly   map[string]bool          // connections proved to replace nothing
+	s3Claims    map[string]bool          // names of objects on their way
+	s3Taken     map[string]time.Time     // names services have refused
+	merging     map[string]*mergeState   // long results being merged
+	storeStat   *storeStats              // totals of files (storelist.go)
+	folderMu    sync.Mutex
+	folderLists map[string]*folderList // lists devices read page by page
+	placed      map[string]placedName  // names results are on their way to
+	lifeMu      sync.Mutex
+	spread      *spreadReport
+	syncStates  map[string]syncReport
+	keepStates  map[string]keepState
+	versions    map[string]*versionWindow // statistics of deployments
+	lastNames   map[string]string         // devices by session, also gone ones
+	restUntil   map[string]restNote
+	pace        map[paceKey]paceNote
+	pacedAt     time.Time
+	benchMean   float64
+	logLimit    atomic.Int64 // bytes of one log, 0: usual
+	lastLogs    time.Time
+	firstSeen   map[string]time.Time // events, by rule
+	eagerRules  bool                 // tests do not wait
+	gitCache    map[string]string    // repository@commit to its program
+	// Packages of plugins shown but not installed yet, open pages, and
+	// sign-ins at GitHub under way.
+	staged          sync.Map // token -> *stagedPlugin
+	checkingPlugins atomic.Bool
+	pages           uiSessions
+	toolsLive       liveTools
+	gitTokens       sync.Map // connection and installation -> gitToken
+	gitFlows        sync.Map // state -> gitFlow
+	edgeOnly        bool
+	hits            []siteHit // with edgeOnly: requests to report to Main
+	gatewayKey      string
+	gateways        map[string]*gatewayInfo
+	edgeChecks      map[string]gatewayCheck
+	certLeases      map[string]certificateLease
+	gateSecret      []byte // with edgeOnly: signs the password cookies of projects
+	peerLinks       map[string]peerLink
+	storeClash      map[string]time.Time // devices with a folder number in use, since
+	netWatch        netWatch
+	flow            []flowHour
+	mainBytes       atomic.Uint64
+	members         []member // controllers, with -ha
+	tookFrom        string   // the controller this one replaced
+	meshPeers       map[string]string
+	meshLost        map[string]time.Time // running groups without their coordinator, since
+	claims          map[string]claim
+	unconfirmed     map[string]bool // claims of the previous controller, until their agents report
+	recoverUntil    time.Time
+	peers           map[string]string // administrator-defined listener addresses, immutable
+	jobs            jobIndex
+	history         []loadPoint
 	sync.Mutex
 	file string
 	database
@@ -1698,7 +1716,7 @@ func (q *queue) statusFor(need statusNeed) map[string]any {
 	}
 	return map[string]any{"Nodes": list, "Jobs": jobs, "Keys": keys, "JoinTokens": q.joinTokens(), "Version": version, "AgentLevel": agentLevel, "AgentBuilds": q.agentBuilds(), "Now": time.Now().UnixMilli(), "Since": q.started.Unix(), "History": q.history, "Hosting": hosting,
 		"Agents": q.Agents, "MainDisk": mainDisk(q.file), "InDocker": inDocker, "Storage": storage, "Schedules": q.Schedules, "Chains": chains, "RequireDiskCrypt": q.RequireDiskCrypt,
-		"ProgramMiB": limits().ProgramMiB, "Settings": q.settingsView(), "Me": q.me(nil), "Roles": q.Roles, "Control": q.controlView(time.Now())}
+		"Plugins": q.pluginLinks(""), "ProgramMiB": limits().ProgramMiB, "Settings": q.settingsView(), "Me": q.me(nil), "Roles": q.Roles, "Control": q.controlView(time.Now())}
 }
 
 // inDocker tells the panel whether Main itself runs in a container, which

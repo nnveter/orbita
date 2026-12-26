@@ -1,0 +1,8 @@
+orbita: 1
+name: Квадраты чисел
+params:
+  - {name: numbers, title: Целые числа через пробел, type: string, required: true, default: 1 2 3}
+task:
+  program: {file: scripts/squares.wasm}
+  input: {text: "x x * ; ${{ numbers }}"} # формула модуля, затем данные
+  resources: {cpu: 1, memory_mib: 128, timeout: 60}
