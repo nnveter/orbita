@@ -471,7 +471,7 @@ ORBITA
     echo "Caddy не принял настройку, прежняя возвращена. Направьте ${o.host} на http://127.0.0.1:8081 сами"
   fi
 else
-  echo "Направьте ${o.host} на http://127.0.0.1:8081 в вашем веб-сервере (без буферизации, с WebSocket)"
+  echo "Направьте ${o.host} на http://127.0.0.1:8081 в веб-сервере (без буферизации, с WebSocket)"
 fi
 sleep 2
 systemctl is-active --quiet orbita-gateway && echo "Шлюз работает. Агенты с сайтами подключатся к нему автоматически." || { journalctl -u orbita-gateway -n 5 --no-pager; exit 1; }

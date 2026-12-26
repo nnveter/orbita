@@ -1846,7 +1846,7 @@ details.more {
 /* Compact rail on medium screens: icons with short captions */
 @media (920px <= width < 1200px) {
   :root {
-    --rail: 84px;
+    --rail: 100px;
   }
   .rail {
     padding: 18px 8px;
@@ -6189,7 +6189,7 @@ html {
   margin-top: 0;
 }
 /* On a phone the bar holds every section, so it shows icons only. */
-@media (width < 600px) {
+@media (width < 920px) {
   .rail {
     padding-inline: 4px;
     gap: 0;
@@ -8290,7 +8290,7 @@ form.grid .paramGrid,
 #navMore {
   display: none;
 }
-@media (width < 600px) {
+@media (width < 920px) {
   .rail {
     align-items: flex-end;
   }
@@ -9095,15 +9095,30 @@ table.jobs.full tbody tr {
 }
 
 /* Plugins */
+#navPages {
+  display: contents;
+}
+@media (width >= 1200px) {
+  #navPages a.sub {
+    padding-left: 22px;
+  }
+}
+@media (920px <= width < 1200px) {
+  .rail nav {
+    grid-template-columns: minmax(0, 1fr);
+    & > :not(a, #navPages) {
+      padding-inline: 0;
+      text-align: center;
+    }
+  }
+  #navPages b {
+    max-width: 100%;
+    overflow-wrap: anywhere;
+  }
+}
 /* Of the section and its page only the page is marked. */
 nav:has(#navPages [aria-current]) #navPluginsLink:not(:hover) {
   background: none;
-}
-#navPages {
-  display: contents;
-  & a.sub {
-    padding-left: 22px;
-  }
 }
 .plugCard .ic img,
 .plugTop .ic img,
@@ -9243,6 +9258,7 @@ nav:has(#navPages [aria-current]) #navPluginsLink:not(:hover) {
 .plugParts li {
   display: flex;
   flex-wrap: wrap;
+  align-items: baseline;
   gap: 2px 16px;
   justify-content: space-between;
   padding: 7px 0;
