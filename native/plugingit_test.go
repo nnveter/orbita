@@ -372,7 +372,7 @@ func TestPluginFromPublicGitHub(t *testing.T) {
 	}
 	// Another repository took the name.
 	h.repos["me/tiny"].id = 8
-	refusedWith(t, work(link, "admin", workRequest{Action: "plugin-check", ID: id}, nil), "теперь другой")
+	refusedWith(t, work(link, "admin", workRequest{Action: "plugin-check", ID: id}, nil), "заменён другим")
 	_, err = install(t, link, "admin", PluginSource{Repo: "me/tiny"})
 	refusedWith(t, err, "другого источника")
 	// Kinds of references, and a folder of a larger repository.
@@ -417,7 +417,7 @@ func TestPluginFromPrivateGitHub(t *testing.T) {
 	h.release("me/secret", tinyFiles(), "v1.0.0")
 	h.release("me/other", tinyFiles("id: com.example.tiny", "id: com.example.other"), "v1.0.0")
 	_, err := install(t, link, "admin", PluginSource{Repo: "me/secret"})
-	refusedWith(t, err, "Если он приватный, подключите GitHub")
+	refusedWith(t, err, "Для приватного репозитория требуется подключение GitHub")
 
 	boss := addUser(t, q, "zed", false, permAdmin)
 	begin := func(key string) string {
@@ -477,7 +477,7 @@ func TestPluginFromPrivateGitHub(t *testing.T) {
 	conn := q.GitHubs[0].ID
 	src := PluginSource{Repo: "me/secret", Connection: conn}
 	_, err = install(t, link, "admin", src)
-	refusedWith(t, err, "Проверьте список репозиториев GitHub App")
+	refusedWith(t, err, "Перечень репозиториев задаётся в настройках GitHub App")
 	h.allow = true
 	if err := work(link, "admin", workRequest{Action: "github-refresh", ID: conn}, nil); err != nil || len(q.GitHubs[0].Installs) != 1 {
 		t.Fatal(err)
@@ -506,7 +506,7 @@ func TestPluginFromPrivateGitHub(t *testing.T) {
 	}
 	work(link, "admin", workRequest{Action: "github-users", ID: conn, GitHub: &gitRequest{Users: []string{"mia"}}}, nil)
 	_, err = install(t, link, mia, src)
-	refusedWith(t, err, "Войдите в GitHub")
+	refusedWith(t, err, "Требуется вход в GitHub")
 	var out struct{ URL string }
 	if err := work(link, mia, workRequest{Action: "github-user-start", ID: conn, GitHub: &gitRequest{Origin: link}}, &out); err != nil {
 		t.Fatal(err)
@@ -582,7 +582,7 @@ func TestPluginFromPrivateGitHub(t *testing.T) {
 		return work(link, "admin", workRequest{Action: "github-token-add", GitHub: &gitRequest{Token: token}}, nil)
 	}
 	refusedWith(t, add("ghp_classic"), "fine-grained")
-	refusedWith(t, add("github_pat_bad"), "не принял")
+	refusedWith(t, add("github_pat_bad"), "отклонил доступ")
 	if err := add("github_pat_good"); err != nil {
 		t.Fatal(err)
 	}

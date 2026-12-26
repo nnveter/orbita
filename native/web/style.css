@@ -4949,6 +4949,24 @@ label.button.ghost {
     background: var(--accent-soft);
   }
 }
+/* A row that is a button spans the list like the others: no box of its own. */
+button.pickRow {
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  justify-content: stretch;
+  width: 100%;
+  height: auto;
+  min-height: 38px;
+  border: 0;
+  border-radius: 0;
+  text-align: start;
+  &:focus-visible {
+    outline-offset: -2px; /* the list clips what is outside */
+  }
+}
+.gitRepos .pickRow span {
+  white-space: normal; /* names differ at the end */
+  overflow-wrap: anywhere;
+}
 .sizeCards,
 .mergeCards,
 .platforms {
@@ -9360,6 +9378,59 @@ pre.readme {
   gap: 12px;
   grid-template-columns: repeat(auto-fill, minmax(min(100%, 340px), 1fr));
   margin-top: 18px;
+}
+.plugConns {
+  & h2 {
+    margin: 0;
+    font-size: inherit;
+    font-weight: 700;
+    line-height: inherit;
+    letter-spacing: normal;
+  }
+  & .ops {
+    row-gap: 4px;
+  }
+  & .ops .primary {
+    padding: 0 12px;
+  }
+  & .ops .button {
+    margin: 0 8px; /* its frame stands under the text */
+    height: 32px;
+    padding: 0 12px;
+    font-size: 13px;
+  }
+  @media (pointer: coarse) {
+    & .ops :is(button, .button) {
+      height: 44px;
+    }
+  }
+}
+/* Small text on a tint needs more contrast than the plain colour gives. */
+.plugTop .fit,
+.modal p.fit.wait {
+  color: var(--ink);
+}
+.plugConns .warnText {
+  color: color-mix(in srgb, var(--warn) 80%, var(--ink)) !important;
+}
+:is(input, textarea, select)[aria-invalid='true']:is(*, :focus, :focus-visible) {
+  border-color: var(--bad);
+  outline-color: var(--bad);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--bad) 18%, transparent);
+}
+.modal form.grid > p.fit {
+  margin-top: 0; /* the grid keeps the distance */
+}
+.modal form.grid > p.fit:first-child {
+  margin-top: 6px; /* as a hint in its place */
+}
+/* A hint belongs to the field above it. */
+.modal label + small.hint {
+  margin-top: -10px;
+}
+[aria-busy='true']:is(button, .button) {
+  opacity: 0.6;
+  cursor: progress;
 }
 .plugHead {
   display: flex;

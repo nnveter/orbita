@@ -60,10 +60,13 @@ function pluginNav() {
    changes, not with every figure of the cluster. */
 let plugKey = '',
   plugPage = null;
+function plugKeyNow() {
+  const [, id, sub] = location.hash.slice(1).split('/');
+  return [location.hash, sub === 'ui' ? (data.Plugins || []).find((p) => p.ID === id)?.Rev : JSON.stringify((data.Plugins || []).map((p) => [p.ID, p.Rev]))].join('|');
+}
 function renderPlugins(force = false) {
   const [, id = '', sub = '', a = '', b = ''] = location.hash.slice(1).split('/');
-  const link = (data.Plugins || []).find((p) => p.ID === id);
-  const next = [location.hash, sub === 'ui' ? link?.Rev : JSON.stringify((data.Plugins || []).map((p) => [p.ID, p.Rev]))].join('|');
+  const next = plugKeyNow();
   if (!force && next === plugKey) return;
   plugKey = next;
   plugPage?.close();
@@ -71,6 +74,7 @@ function renderPlugins(force = false) {
   const box = $('pluginsBody');
   $('titleRow').hidden = !!id;
   if (id === 'github') return void gitPage(box, sub, a, b);
+  gitBack = false;
   if (sub === 'ui') return void pagePage(box, id, a);
   if (id) return void pluginCard(box, id);
   pluginList(box);
@@ -80,6 +84,7 @@ function leavePlugins() {
   plugPage?.close();
   plugPage = null;
   plugKey = '';
+  gitBack = false;
 }
 const plugState = (p) => (p.Removed ? ['paused', 'Удалён, данные сохранены'] : p.Problem ? ['failed', 'Несовместим'] : p.Disabled ? ['paused', 'Выключен'] : p.Setup ? ['pending', 'Требуется настройка'] : ['done', 'Включён']);
 let plugQuery = '';
@@ -141,7 +146,7 @@ ${conns.length ? '' : '<p class="hint">Для приватных репозит�
     try {
       const list = await work('github-repos', { ID: $('psConn').value });
       put($('psRepos'), list.map((r) => `<option value="${esc(r.full_name)}">${esc(r.description || '')}</option>`).join(''), true);
-      note(list.length ? `Доступно репозиториев: ${list.length}.` : 'Доступные репозитории отсутствуют. Их перечень задаётся в GitHub.');
+      note(list.length ? `Доступно репозиториев: ${list.length}.` : 'Доступные репозитории отсутствуют. Перечень задаётся в GitHub.');
     } catch (e) {
       note(e.message);
     }
@@ -172,7 +177,7 @@ ${conns.length ? '' : '<p class="hint">Для приватных репозит�
     try {
       let ask = { Source: from() };
       if (kind === 'zip') {
-        if (!$('psFile').files[0]) throw Error('Выберите архив');
+        if (!$('psFile').files[0]) throw Error('Архив не выбран');
         ask = { Module: (await sendProgram($('psFile').files[0])).Module };
       }
       const p = await work('plugin-preview', { Plugin: ask }, 600000);
@@ -466,102 +471,158 @@ function plugAccessDialog(p) {
 }
 
 /* Access to GitHub */
+let gitBack = false; // came from the settings, and goes back there
 async function gitPage(box, sub, state, code) {
   box._card = '';
-  const at = (h) => history.replaceState(null, '', h);
+  document.title = 'Подключения GitHub · Орбита';
+  // The address is made plain, and the page still counts as drawn: otherwise
+  // the next figures of the cluster would draw it anew without its message.
+  const plain = () => {
+    history.replaceState(null, '', '#plugins/github');
+    plugKey = plugKeyNow();
+  };
+  const bad = (e) => `<p class="fit bad" role="alert">${esc(e.message)}</p>`;
   let note = '';
-  if (sub === 'finish') {
-    at('#plugins/github'); // the code works once and need not stay in the address
-    plugKey = '';
+  if (sub === 'settings') {
+    gitBack = true;
+    plain();
+  } else if (sub === 'finish') {
+    plain(); // the code works once and need not stay in the address
     put(box, loading, true);
     try {
       const r = await work('github-finish', { GitHub: { State: state, Code: code } });
-      if (r.Install) note = `<div class="fit ok plugNew"><span>Приложение создано. Необходимо выбрать доступные ему репозитории.</span><a class="button primary" href="${esc(r.Install)}">Выбрать репозитории</a></div>`;
+      if (r.Install) note = `<div class="fit ok plugNew" role="status"><span>Приложение создано. Требуется выбор репозиториев.</span><a class="button primary" href="${esc(r.Install)}">Выбрать репозитории</a></div>`;
       else toast(r.Login ? 'Вход выполнен: ' + r.Login : 'GitHub подключён');
     } catch (e) {
-      note = `<p class="fit bad">${esc(e.message)}</p>`;
+      note = bad(e);
     }
   } else if (sub === 'refused') {
-    at('#plugins/github');
-    note = '<p class="fit wait">Подключение не подтверждено на стороне GitHub.</p>';
+    plain();
+    note = '<p class="fit wait" role="status">Подключение не подтверждено в GitHub.</p>';
   }
-  let list = await work('github-connections').catch((e) => ((note += `<p class="fit bad">${esc(e.message)}</p>`), []));
+  let list = await work('github-connections').catch((e) => ((note += bad(e)), []));
   if (sub === 'installed') {
-    at('#plugins/github');
-    await Promise.allSettled(list.filter((c) => c.Manage && c.Kind === 'app').map((c) => work('github-refresh', { ID: c.ID })));
+    plain();
+    const done = await Promise.allSettled(list.filter((c) => c.Manage && c.Kind === 'app').map((c) => work('github-refresh', { ID: c.ID })));
     list = await work('github-connections').catch(() => list);
-    toast('Список репозиториев обновлён');
+    if (done.every((x) => x.status === 'fulfilled')) toast('Список репозиториев обновлён'); // a card tells of its failure
   }
   if (!location.hash.startsWith('#plugins/github')) return;
   const users = data.Hosting?.Tenants || [],
     owner = role !== 'tenant';
-  put(box, `<div class="plugTop"><p class="ntBack"><a href="#plugins">${icon('undo', 16)}Плагины</a></p><h1>Подключения GitHub</h1>${note}
-<p class="lead">Предназначены для установки плагинов из приватных репозиториев. Ключи хранятся на Main в зашифрованном виде.</p>
-${owner ? `<div class="row"><button class="primary" data-git="app">${icon('git', 16)}Подключить GitHub</button><button id="gitMore">${icon('more', 16)}Другие способы</button></div>` : ''}</div>
-<div class="plugConns">${list.map((c) => `<article class="autoCard"><div><b>${esc(c.Name)}</b><small>${c.Kind === 'app' ? 'GitHub App' : 'Токен'}${c.Account ? ', ' + esc(c.Account) : ''}${c.Checked ? '. Проверено ' + ago(c.Checked) : ''}</small>${c.Error ? `<small class="badText">${esc(c.Error)}</small>` : ''}
-${c.Manage && c.Kind === 'app' ? (c.Installs?.length ? c.Installs.map((i) => `<small>${esc(i.Account)}: ${i.Selection === 'all' ? 'все репозитории' : 'выбранные репозитории'}${i.Suspended ? ', <span class="badText">приостановлено</span>' : ''} ${i.URL ? `<a href="${esc(i.URL)}" target="_blank" rel="noreferrer">Изменить в GitHub</a>` : ''}</small>`).join('') : '<small class="warnText">Репозитории не выбраны.</small>') : ''}
-${c.Manage && c.Users?.length ? `<small>Доступ: ${c.Users.map((u) => esc(ownerName(u))).join(', ')}</small>` : ''}${c.Login ? `<small>Учётная запись: ${esc(c.Login)}</small>` : ''}</div>
-<div class="ops">${c.Install ? `<a class="button" href="${esc(c.Install)}">Выбрать репозитории</a>` : ''}<button class="ghost" data-git="repos" data-id="${c.ID}">Репозитории</button>${c.Manage ? `<button class="ghost" data-git="refresh" data-id="${c.ID}">Обновить</button>${users.length ? `<button class="ghost" data-git="users" data-id="${c.ID}">Доступ</button>` : ''}<button class="ghost danger" data-git="remove" data-id="${c.ID}">Удалить</button>` : c.CanLogin ? `<button data-git="${c.Login ? 'logout' : 'login'}" data-id="${c.ID}">${c.Login ? 'Выйти' : 'Войти в GitHub'}</button>` : ''}</div></article>`).join('') || '<p class="hint">Подключения отсутствуют.</p>'}</div>`, true);
+  put(box, `<div class="plugTop"><p class="ntBack"><a href="${gitBack ? '#settings/integrations' : '#plugins'}">${icon('undo', 16)}${gitBack ? 'Настройки' : 'Плагины'}</a></p><h1>Подключения GitHub</h1>${note}
+<p class="lead">Доступ к приватным репозиториям для установки плагинов.</p>
+${owner ? `<div class="row"><button class="primary" data-git="app">${icon('git', 16)}Подключить GitHub</button><button id="gitMore" aria-haspopup="menu">${icon('more', 16)}Другие способы</button></div>` : ''}</div>
+<div class="plugConns">${list.map((c) => gitCard(c, users)).join('') || '<p class="hint">Подключения отсутствуют.</p>'}</div>`, true);
   box.onclick = async (e) => {
     if (e.target.closest('#gitMore')) return popMenu([['own', 'Существующее приложение GitHub', 'git'], ['token', 'Токен доступа', 'key']], $('gitMore'), (k) => gitAct(k, null, users));
     const b = e.target.closest('[data-git]');
-    if (!b) return;
-    b.disabled = true;
+    // A disabled button would lose the focus.
+    if (!b || b.getAttribute('aria-busy') === 'true') return;
+    b.setAttribute('aria-busy', 'true');
     const c = list.find((x) => x.ID === b.dataset.id);
     try {
       await gitAct(b.dataset.git, c, users);
     } catch (err) {
       fail(err);
     }
-    b.disabled = false;
+    b.removeAttribute('aria-busy');
   };
+}
+function gitCard(c, users) {
+  const app = c.Kind === 'app',
+    bare = c.Manage && app && !c.Installs?.length, // reaches nothing yet
+    signIn = !c.Manage && app && !c.Login;
+  // Cards have the same buttons: the name tells whose they are.
+  const act = (what, text, cls = 'ghost') => `<button class="${cls}" data-git="${what}" data-id="${c.ID}" aria-label="${text}: ${esc(c.Name)}">${text}</button>`;
+  return `<article class="autoCard"><div><h2>${esc(c.Name)}</h2><small>${app ? 'GitHub App' : 'Токен'}${c.Account && !c.Name.includes(c.Account) ? ', ' + esc(c.Account) : ''}${c.Checked ? '. Проверено ' + ago(c.Checked) : ''}</small>${c.Error ? `<small class="badText">${esc(c.Error)}</small>` : ''}
+${bare ? '<small class="warnText">Репозитории не выбраны.</small>' : c.Manage && app ? c.Installs.map((i) => `<small>${esc(i.Account)}: ${i.Selection === 'all' ? 'все репозитории' : 'выбранные репозитории'}${i.Suspended ? ', <span class="badText">приостановлено</span>' : ''} ${i.URL ? `<a href="${esc(i.URL)}" target="_blank" rel="noreferrer" aria-label="Изменить в GitHub: ${esc(i.Account)}">Изменить в GitHub</a>` : ''}</small>`).join('') : ''}
+${c.Manage && c.Users?.length ? `<small>Доступ: ${c.Users.map((u) => esc(ownerName(u))).join(', ')}</small>` : ''}${c.Login ? `<small>Учётная запись: ${esc(c.Login)}</small>` : ''}${signIn && !c.CanLogin ? '<small>Вход в GitHub недоступен: Client secret не указан администратором.</small>' : ''}</div>
+<div class="ops">${bare && c.Install ? `<a class="button" href="${esc(c.Install)}" aria-label="Выбрать репозитории: ${esc(c.Name)}">Выбрать репозитории</a>` : ''}${signIn ? (c.CanLogin ? act('login', 'Войти в GitHub', 'primary') : '') : bare ? '' : act('repos', 'Установить плагин')}${c.Manage ? act('refresh', 'Проверить') + (users.length ? act('users', 'Доступ') : '') + act('remove', 'Удалить', 'ghost danger') : c.Login ? act('logout', 'Выйти') : ''}</div></article>`;
 }
 async function gitAct(what, c, users) {
   const again = () => renderPlugins(true),
     Origin = data.Settings?.PublicURL || location.origin;
   if (what === 'app')
-    return formModal('Подключить GitHub', `<form class="grid"><p class="hint">Для кластера создаётся приложение GitHub с правом чтения содержимого. Доступные репозитории выбираются на следующем шаге. Требуется предварительный вход в GitHub в этом браузере.</p><label>Организация<input id="gaOrg" placeholder="Личный аккаунт" autocomplete="off" spellcheck="false"></label><label>Название приложения<input id="gaName" maxlength="34" placeholder="Назначается автоматически" autocomplete="off"></label>${Origin !== location.origin ? `<p class="fit wait">Возврат выполняется по публичному адресу ${esc(Origin)}. Для завершения подключения панель должна быть открыта по этому адресу.</p>` : ''}<div class="actions"><button class="primary">Продолжить</button></div></form>`, async () => {
+    return formModal('Подключить GitHub', `<form class="grid"><p class="hint">Создаётся приложение GitHub с правом чтения. Репозитории выбираются на следующем шаге.</p><label>Организация<input id="gaOrg" data-field="Org" aria-describedby="gaOrgHint" autocomplete="off" autocapitalize="none" spellcheck="false"></label><small class="hint" id="gaOrgHint">Для личного аккаунта не заполняется.</small><label>Название приложения (необязательно)<input id="gaName" maxlength="34" autocomplete="off"></label>${Origin !== location.origin ? `<p class="fit wait">Подключение завершается только в панели, открытой по адресу ${esc(Origin)}.</p>` : ''}<div class="actions"><button class="primary">Продолжить</button></div></form>`, async () => {
       const r = await work('github-app-start', { GitHub: { Origin, Org: $('gaOrg').value.trim(), Name: $('gaName').value.trim() } });
       location.assign(r.URL);
     });
   if (what === 'own')
-    return formModal('Существующее приложение GitHub', `<form class="grid"><p class="hint">Требуется GitHub App с правом Contents: read, установленное для выбранных репозиториев. Адрес возврата (Callback URL): <code>${esc(Origin)}/github/callback</code></p><label>App ID<input id="goID" type="number" min="1" required></label><label>Закрытый ключ (.pem)<textarea id="goKey" rows="5" required autocomplete="off" spellcheck="false"></textarea></label><label>Client secret<input id="goSecret" type="password" autocomplete="off" placeholder="Необходим для входа других пользователей"></label><div class="actions"><button class="primary">Подключить</button></div></form>`, async () => {
+    return formModal('Существующее приложение GitHub', `<form class="grid"><p class="hint">Требуется право Contents: read. Callback URL: <code>${esc(Origin)}/github/callback</code></p><label>App ID<input id="goID" data-field="AppID" inputmode="numeric" pattern="[0-9]+" title="Только цифры" required autocomplete="off"></label><label>Закрытый ключ (.pem)<textarea id="goKey" data-field="Key" rows="5" required autocomplete="off" autocapitalize="none" spellcheck="false"></textarea></label><label>Client secret<input id="goSecret" type="password" autocomplete="off" aria-describedby="goSecretHint"></label><small class="hint" id="goSecretHint">Требуется только для входа других пользователей.</small><div class="actions"><button class="primary">Подключить</button></div></form>`, async () => {
       await work('github-app-add', { GitHub: { AppID: +$('goID').value, Key: $('goKey').value, Secret: $('goSecret').value } });
       closeLayer($('modal'));
+      toast('GitHub подключён');
       again();
     });
   if (what === 'token')
-    return formModal('Токен доступа', `<form class="grid"><p class="hint">Требуется fine-grained токен с правом Contents: read для выбранных репозиториев.</p><label>Название<input id="gtName" maxlength="60"></label><label>Токен<input id="gtToken" type="password" required autocomplete="off" placeholder="github_pat_…"></label><div class="actions"><button class="primary">Подключить</button></div></form>`, async () => {
+    return formModal('Токен доступа', `<form class="grid"><p class="hint">Требуется fine-grained токен с правом Contents: read. <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noreferrer">Создать токен в GitHub</a></p><label>Название (необязательно)<input id="gtName" maxlength="60" autocomplete="off"></label><label>Токен<input id="gtToken" data-field="Token" type="password" required autocomplete="off"></label><div class="actions"><button class="primary">Подключить</button></div></form>`, async () => {
       await work('github-token-add', { GitHub: { Name: $('gtName').value, Token: $('gtToken').value } });
       closeLayer($('modal'));
+      toast('GitHub подключён');
       again();
     });
   if (what === 'repos') {
-    modal('Репозитории: ' + c.Name, loading);
-    const list = await work('github-repos', { ID: c.ID });
-    show($('modal'), 'Репозитории: ' + c.Name, `<div class="picker"><input type="search" id="grQ" placeholder="Найти" aria-label="Найти"><div class="pickList" id="grList"></div></div>`);
-    const paint = () => put($('grList'), list.filter((r) => r.full_name.toLowerCase().includes($('grQ').value.toLowerCase())).slice(0, 200).map((r) => `<button type="button" class="pickRow" data-repo="${esc(r.full_name)}">${icon('git', 16)}<span>${esc(r.full_name)}</span><small>${r.private ? 'приватный' : ''}</small></button>`).join('') || '<p class="quiet">Репозитории отсутствуют.</p>', true);
+    const title = 'Выбор репозитория: ' + c.Name;
+    modal(title, loading);
+    const mine = $('modalBody').firstElementChild; // closed or taken by another dialog meanwhile
+    const here = () => $('modal').open && mine.isConnected;
+    let list;
+    try {
+      list = await work('github-repos', { ID: c.ID });
+    } catch (e) {
+      if (!here()) return;
+      show($('modal'), title, '');
+      throw e;
+    }
+    if (!here()) return;
+    if (!list.length) return show($('modal'), title, '<p class="quiet">Доступные репозитории отсутствуют. Перечень задаётся в GitHub.</p>');
+    show($('modal'), title, `<div class="picker"><input type="search" id="grQ" placeholder="Найти" aria-label="Найти репозиторий" autocomplete="off" autocapitalize="none" spellcheck="false"><div class="pickList gitRepos" id="grList"></div></div><p class="hint" id="grNote" role="status"></p>`);
+    const most = 200;
+    const paint = () => {
+      const q = $('grQ').value.trim().toLowerCase(),
+        found = list.filter((r) => r.full_name.toLowerCase().includes(q));
+      put($('grList'), found.slice(0, most).map((r) => `<button type="button" class="pickRow" data-repo="${esc(r.full_name)}">${icon('git', 16)}<span>${esc(r.full_name)}</span><small>${r.private ? 'приватный' : ''}</small></button>`).join(''), true);
+      $('grList').hidden = !found.length;
+      $('grNote').textContent = !found.length ? 'Ничего не найдено.' : found.length > most ? `Показаны первые ${most} из ${found.length}.` : '';
+    };
     paint();
     $('grQ').oninput = paint;
+    $('grQ').focus();
     $('grList').onclick = (e) => {
       const b = e.target.closest('[data-repo]');
       if (b) installDialog(b.dataset.repo, { Connection: c.ID });
     };
     return;
   }
-  if (what === 'refresh') await work('github-refresh', { ID: c.ID });
-  if (what === 'users')
-    return formModal('Доступ: ' + c.Name, `<form class="grid"><p class="hint">Пользователям с правом управления плагинами доступны только репозитории, открытые их учётным записям GitHub.</p>${users.map((u) => `<label class="check"><input type="checkbox" name="gu" value="${esc(u.ID)}" ${c.Users?.includes(u.ID) ? 'checked' : ''}>${esc(u.Name)}</label>`).join('')}<div class="actions"><button class="primary">Сохранить</button></div></form>`, async () => {
+  if (what === 'users') {
+    const about = c.Kind === 'token' ? '<p class="fit wait">Предоставляется доступ ко всем репозиториям токена без входа в GitHub. Требуется право управления плагинами.</p>' : `<p class="hint">Предоставляется доступ к репозиториям, открытым учётной записи GitHub пользователя. Требуется право управления плагинами.</p>${c.CanLogin ? '' : '<p class="fit wait">Client secret не указан: вход пользователей в GitHub невозможен.</p>'}`;
+    return formModal('Доступ: ' + c.Name, `<form class="grid">${about}<fieldset class="plain"><legend>Пользователи</legend>${users.map((u) => `<label class="check"><input type="checkbox" name="gu" value="${esc(u.ID)}" ${c.Users?.includes(u.ID) ? 'checked' : ''}>${esc(u.Name)}</label>`).join('')}</fieldset><div class="actions"><button class="primary">Сохранить</button></div></form>`, async () => {
       await work('github-users', { ID: c.ID, GitHub: { Users: [...document.querySelectorAll('[name=gu]:checked')].map((x) => x.value) } });
       closeLayer($('modal'));
+      toast('Права доступа сохранены');
       again();
     });
-  if (what === 'remove') {
-    if (!(await ask('Удалить подключение?', 'Ключи удаляются с Main. Установленные плагины сохраняются, но обновление из приватных репозиториев становится недоступно. Приложение на стороне GitHub удаляется отдельно.', 'Удалить'))) return;
-    await work('github-remove', { ID: c.ID });
   }
   if (what === 'login') return location.assign((await work('github-user-start', { ID: c.ID, GitHub: { Origin } })).URL);
-  if (what === 'logout') await work('github-user-remove', { ID: c.ID });
+  if (what === 'refresh') {
+    try {
+      await work('github-refresh', { ID: c.ID });
+      toast('Подключение проверено');
+    } finally {
+      again(); // the card shows a failure too
+    }
+    return;
+  }
+  if (what === 'remove') {
+    if (!(await ask('Удалить подключение?', `Установленные плагины сохраняются, их обновление через это подключение становится недоступным. ${c.Kind === 'app' ? 'Приложение' : 'Токен'} в GitHub удаляется отдельно.`, 'Удалить'))) return;
+    await work('github-remove', { ID: c.ID });
+    toast('Подключение удалено');
+  }
+  if (what === 'logout') {
+    await work('github-user-remove', { ID: c.ID });
+    toast('Выход выполнен');
+  }
   again();
 }
 

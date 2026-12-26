@@ -983,13 +983,36 @@ function formModal(title, html, submit) {
   modal(title, html);
   const form = $('modal').querySelector('form');
   form.querySelector('input')?.focus();
+  // A field refused by the server is marked until it is edited.
+  const mark = (el, on) => {
+    const ids = (el.getAttribute('aria-describedby') || '').split(' ').filter((x) => x && x !== 'modalError');
+    if (on) ids.push('modalError');
+    ids.length ? el.setAttribute('aria-describedby', ids.join(' ')) : el.removeAttribute('aria-describedby');
+    on ? el.setAttribute('aria-invalid', 'true') : el.removeAttribute('aria-invalid');
+  };
+  form.oninput = (e) => {
+    if (!e.target.matches('[aria-invalid]')) return;
+    mark(e.target, false);
+    $('modalError').textContent = '';
+  };
+  let busy = false;
   form.onsubmit = async (e) => {
     e.preventDefault();
+    if (busy) return; // sent already
+    busy = true;
+    const button = e.submitter;
+    button?.setAttribute('aria-busy', 'true');
+    $('modalError').textContent = '';
+    for (const el of form.querySelectorAll('[aria-invalid]')) mark(el, false);
     try {
       await submit();
     } catch (err) {
       fail(err);
+      const el = err.field && form.isConnected && form.querySelector(`[data-field="${CSS.escape(err.field)}"]`);
+      if (el) mark(el, true), el.focus();
     }
+    busy = false;
+    button?.removeAttribute('aria-busy');
   };
 }
 

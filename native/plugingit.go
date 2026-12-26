@@ -185,16 +185,16 @@ func (g *github) ask(method, address, auth string, body, out any) error {
 		case resp.StatusCode == 429 || resp.StatusCode == 403 && (h.Get("X-RateLimit-Remaining") == "0" || h.Get("Retry-After") != ""):
 			text = "Исчерпан лимит запросов к GitHub"
 			if at, err := strconv.ParseInt(h.Get("X-RateLimit-Reset"), 10, 64); err == nil {
-				text += fmt.Sprintf(". Повторите через %d мин", max(1, int(time.Until(time.Unix(at, 0)).Minutes())+1))
+				text += fmt.Sprintf(". Повторный запрос возможен через %d мин", max(1, int(time.Until(time.Unix(at, 0)).Minutes())+1))
 			} else if s, err := strconv.Atoi(h.Get("Retry-After")); err == nil {
-				text += fmt.Sprintf(". Повторите через %d с", s)
+				text += fmt.Sprintf(". Повторный запрос возможен через %d с", s)
 			}
 			if auth == "" {
-				text += ". Без подключения GitHub лимит меньше"
+				text += ". Подключение GitHub увеличивает лимит"
 			}
 			return ghError{429, text}
 		case resp.StatusCode == 401:
-			text = "GitHub не принял доступ: ключ или токен отозван либо истёк. Переподключите GitHub"
+			text = "GitHub отклонил доступ: ключ или токен отозван либо истёк. Требуется повторное подключение"
 		case resp.StatusCode == 403:
 			text = "GitHub запретил доступ: " + clipName(e.Message, 200)
 		case resp.StatusCode >= 500:
@@ -222,7 +222,7 @@ func (g *github) ask(method, address, auth string, body, out any) error {
 func appKey(text string) (*rsa.PrivateKey, error) {
 	b, _ := pem.Decode([]byte(strings.TrimSpace(text)))
 	if b == nil {
-		return nil, badAt("Key", "Вставьте закрытый ключ приложения целиком, вместе со строками BEGIN и END")
+		return nil, badAt("Key", "Требуется полный закрытый ключ, включая строки BEGIN и END")
 	}
 	if k, err := x509.ParsePKCS1PrivateKey(b.Bytes); err == nil {
 		return k, nil
@@ -250,7 +250,7 @@ func appToken(id int64, key *rsa.PrivateKey, now time.Time) (string, error) {
 func (q *queue) appPass(c GitConnection) (string, error) {
 	text := q.seal.open(c.Key)
 	if text == "" {
-		return "", bad("Ключ подключения GitHub не читается: ключ администратора изменился. Подключите GitHub заново")
+		return "", bad("Ключ подключения GitHub недоступен: изменён ключ администратора. Требуется повторное подключение")
 	}
 	key, err := appKey(text)
 	if err != nil {
@@ -284,9 +284,9 @@ func (q *queue) installToken(c GitConnection, install int64, repo string) (strin
 	if err := q.gh.ask("POST", fmt.Sprintf("/app/installations/%d/access_tokens", install), pass, body, &out); err != nil {
 		switch ghStatus(err) {
 		case 403:
-			return "", ghError{403, "Установка GitHub App приостановлена или не даёт права чтения содержимого. Проверьте её в GitHub"}
+			return "", ghError{403, "Установка GitHub App приостановлена или не предоставляет право чтения содержимого"}
 		case 404, 422:
-			return "", ghError{404, "Доступ GitHub App к репозиторию отозван. Откройте настройки установки в GitHub и выберите репозиторий"}
+			return "", ghError{404, "Доступ GitHub App к репозиторию отозван. Репозиторий выбирается в настройках установки в GitHub"}
 		}
 		return "", err
 	}
@@ -303,7 +303,7 @@ func (q *queue) forgetTokens(connection string) {
 	})
 }
 
-const noRepoText = "Репозиторий не найден. Возможно, он приватный, а у подключения нет к нему доступа"
+const noRepoText = "Репозиторий не найден или недоступен этому подключению"
 
 // gitAccess finds a connection the user may use and a token for a repository.
 // An empty connection is public access. Called without the lock.
@@ -319,7 +319,7 @@ func (q *queue) gitAccess(connection, repo, user string) (string, error) {
 		if t := q.seal.open(c.Key); t != "" {
 			return t, nil
 		}
-		return "", bad("Токен подключения GitHub не читается. Подключите GitHub заново")
+		return "", bad("Токен подключения GitHub недоступен. Требуется повторное подключение")
 	}
 	if user != "" {
 		// The App may see more than this person does: GitHub decides.
@@ -344,7 +344,7 @@ func (q *queue) gitAccess(connection, repo, user string) (string, error) {
 	}
 	if err := q.gh.ask("GET", "/repos/"+repo+"/installation", pass, nil, &at); err != nil {
 		if ghStatus(err) == 404 {
-			return "", ghError{404, noRepoText + ". Проверьте список репозиториев GitHub App"}
+			return "", ghError{404, noRepoText + ". Перечень репозиториев задаётся в настройках GitHub App"}
 		}
 		return "", err
 	}
@@ -503,7 +503,7 @@ func (q *queue) userToken(c GitConnection, user string) (string, error) {
 		u = q.GitUsers[i]
 	}
 	q.Unlock()
-	need := badAt("GitHubUser", "Войдите в GitHub: «Плагины → Подключения GitHub». Доступны репозитории, открытые учётной записи GitHub")
+	need := badAt("GitHubUser", "Требуется вход в GitHub: «Плагины → Подключения GitHub»")
 	if i < 0 {
 		return "", need
 	}
@@ -536,7 +536,7 @@ func (q *queue) tradeCode(c GitConnection, body map[string]string) (userGrant, e
 	body["client_id"], body["client_secret"] = c.ClientID, q.seal.open(c.Secret)
 	err := q.gh.ask("POST", gitHubWeb()+"/login/oauth/access_token", "", body, &out)
 	if err == nil && (out.Error != "" || out.Access == "") {
-		err = bad("GitHub отклонил вход. Повторите его")
+		err = bad("Вход отклонён GitHub")
 	}
 	return out, err
 }
@@ -615,7 +615,7 @@ func (q *queue) gitHubAction(a workRequest, t *Tenant) (any, error) {
 			return nil, bad("Не удалось определить адрес панели")
 		}
 		if r.Org != "" && !regexp.MustCompile(`^[A-Za-z0-9-]{1,39}$`).MatchString(r.Org) {
-			return nil, badAt("Org", "Укажите имя организации GitHub")
+			return nil, badAt("Org", "Некорректное имя организации GitHub")
 		}
 		state := q.startFlow(gitFlow{kind: "app", user: user, session: a.session, origin: origin, org: r.Org, name: r.Name}, time.Hour)
 		return map[string]string{"URL": "/github/start?state=" + state}, nil
@@ -623,7 +623,7 @@ func (q *queue) gitHubAction(a workRequest, t *Tenant) (any, error) {
 		return q.finishFlow(r, user, a.session)
 	case "github-app-add":
 		if r.AppID <= 0 {
-			return nil, badAt("AppID", "Укажите App ID из настроек приложения")
+			return nil, badAt("AppID", "Некорректный App ID")
 		}
 		if _, err := appKey(r.Key); err != nil {
 			return nil, err
@@ -632,7 +632,7 @@ func (q *queue) gitHubAction(a workRequest, t *Tenant) (any, error) {
 	case "github-token-add":
 		r.Token = strings.TrimSpace(r.Token)
 		if !strings.HasPrefix(r.Token, "github_pat_") {
-			return nil, badAt("Token", "Требуется fine-grained токен (github_pat_…) с правом Contents: read. Классические токены не поддерживаются")
+			return nil, badAt("Token", "Требуется fine-grained токен (github_pat_…). Классические токены не поддерживаются")
 		}
 		var who struct{ Login string }
 		if err := q.gh.ask("GET", "/user", r.Token, nil, &who); err != nil {
@@ -673,7 +673,7 @@ func (q *queue) gitHubAction(a workRequest, t *Tenant) (any, error) {
 			return nil, err
 		}
 		if c.ClientID == "" || c.Secret == "" {
-			return nil, bad("Для входа пользователей в подключении нужны Client ID и Client secret приложения")
+			return nil, bad("Для входа пользователей требуются Client ID и Client secret приложения")
 		}
 		origin, err := clusterOrigin(r.Origin)
 		if err != nil {
@@ -720,7 +720,7 @@ func (q *queue) startFlow(f gitFlow, keep time.Duration) string {
 // very session that began: a link made by somebody else connects nothing.
 func (q *queue) finishFlow(r gitRequest, user, session string) (any, error) {
 	v, ok := q.gitFlows.LoadAndDelete(r.State)
-	stale := bad("Подключение устарело или начато в другом сеансе. Начните его заново")
+	stale := bad("Подключение устарело или начато в другом сеансе. Требуется повторное подключение")
 	if !ok {
 		return nil, stale
 	}
@@ -778,7 +778,7 @@ func (q *queue) addApp(c GitConnection, key, secret string) (any, error) {
 		return nil, err
 	}
 	if app.Permissions["contents"] == "" {
-		return nil, bad("У приложения нет права Contents: read. Добавьте его в настройках приложения на GitHub")
+		return nil, bad("У приложения отсутствует право Contents: read")
 	}
 	c.Kind, c.Name, c.Slug, c.URL, c.Account = "app", app.Name, app.Slug, app.HTML, app.Owner.Login
 	if c.ClientID == "" {
@@ -834,7 +834,7 @@ func (q *queue) gitHubPage(w http.ResponseWriter, r *http.Request) {
 	case "/github/start":
 		x, ok := q.gitFlows.Load(v.Get("state"))
 		if !ok || x.(gitFlow).kind != "app" || time.Now().After(x.(gitFlow).expires) {
-			http.Error(w, "Ссылка устарела. Начните подключение заново в панели", http.StatusNotFound)
+			http.Error(w, "Ссылка устарела. Требуется повторное подключение в панели", http.StatusNotFound)
 			return
 		}
 		f := x.(gitFlow)
@@ -847,9 +847,9 @@ func (q *queue) gitHubPage(w http.ResponseWriter, r *http.Request) {
 		}
 		h.Set("Content-Type", "text/html; charset=utf-8")
 		fmt.Fprintf(w, `<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><meta name="color-scheme" content="light dark"><title>Подключение GitHub</title>
-<style>body{font:16px/1.5 system-ui;max-width:32rem;margin:15vh auto;padding:0 1.25rem}button{font:inherit;padding:.6rem 1.1rem;cursor:pointer}</style>
-<h1>Подключение GitHub</h1><p>Для кластера создаётся приложение GitHub с правом чтения содержимого. Доступные репозитории выбираются после его создания.</p><p>Требуется предварительный вход в GitHub в этом браузере; в противном случае подключение необходимо начать повторно.</p>
-<form method="post" action="%s"><input type="hidden" name="manifest" value="%s"><button autofocus>Перейти в GitHub</button></form></html>`,
+<style>:root{color-scheme:light dark}body{font:16px/1.5 system-ui;max-width:28rem;margin:15vh auto;padding:0 1.25rem;background:light-dark(#f4f5f7,#0d0f13);color:light-dark(#15171c,#e8eaef)}main{padding:1.5rem;border:1px solid light-dark(#e4e6ea,#232731);border-radius:14px;background:light-dark(#fff,#14171d)}h1{margin:0;font-size:1.4rem}form{display:flex;flex-wrap:wrap;gap:.5rem 1rem;align-items:center}button{font:inherit;font-weight:600;min-height:44px;padding:0 1.1rem;border:0;border-radius:8px;background:light-dark(#3d3bf3,#8f8dff);color:light-dark(#fff,#0d0f13);cursor:pointer}a{color:light-dark(#3d3bf3,#8f8dff);padding:.6rem 0}:focus-visible{outline:2px solid light-dark(#3d3bf3,#8f8dff);outline-offset:2px}</style>
+<main><h1>Подключение GitHub</h1><p>Требуется предварительный вход в GitHub в этом браузере.</p>
+<form method="post" action="%s"><input type="hidden" name="manifest" value="%s"><button autofocus>Перейти в GitHub</button><a href="/#plugins/github">Отмена</a></form></main></html>`,
 			html.EscapeString(to+"?state="+url.QueryEscape(v.Get("state"))), html.EscapeString(string(b)))
 	case "/github/callback":
 		state, code := v.Get("state"), v.Get("code")
@@ -906,7 +906,7 @@ func parsePluginSource(s PluginSource) (PluginSource, error) {
 		return s, badAt("Path", "Папка плагина указывается относительно репозитория")
 	}
 	if !slices.Contains([]string{"", "release", "tag", "branch", "commit"}, s.RefKind) || len(s.Ref) > 250 || strings.ContainsAny(s.Ref, " \x00\n\r?#\\") || strings.Contains(s.Ref, "..") {
-		return s, badAt("Ref", "Укажите релиз, тег, ветку или commit")
+		return s, badAt("Ref", "Некорректный релиз, тег, ветка или коммит")
 	}
 	return s, nil
 }
@@ -943,7 +943,7 @@ func (q *queue) resolveSource(s PluginSource, user string) (PluginSource, string
 		}
 		if ghStatus(err) == 404 {
 			if s.Connection == "" {
-				return s, "", badAt("Connection", "Публичный репозиторий "+s.Repo+" не найден. Если он приватный, подключите GitHub и выберите подключение")
+				return s, "", badAt("Connection", "Публичный репозиторий "+s.Repo+" не найден. Для приватного репозитория требуется подключение GitHub")
 			}
 			return s, "", ghError{404, noRepoText}
 		}
@@ -954,7 +954,7 @@ func (q *queue) resolveSource(s PluginSource, user string) (PluginSource, string
 		var c commitInfo
 		err := q.gh.ask("GET", "/repos/"+s.Repo+"/commits/"+url.PathEscape(ref), token, nil, &c)
 		if err == nil && !commitSHA.MatchString(c.SHA) {
-			err = ghError{404, "commit не найден"}
+			err = ghError{404, "Коммит не найден"}
 		}
 		return c.SHA, err
 	}
@@ -967,7 +967,7 @@ func (q *queue) resolveSource(s PluginSource, user string) (PluginSource, string
 		case err != nil && ghStatus(err) != 404:
 			return s, "", err
 		case s.RefKind == "release":
-			return s, "", badAt("Ref", "В репозитории нет релизов")
+			return s, "", badAt("Ref", "Релизы в репозитории отсутствуют")
 		default:
 			s.RefKind, s.Ref = "branch", info.Branch
 		}
@@ -1009,7 +1009,7 @@ func (q *queue) fetchPlugin(r pluginRequest, user string) (*stagedPlugin, string
 		}
 		q.Unlock()
 		if !ok {
-			return nil, "", bad("Загруженный архив не найден. Загрузите его ещё раз")
+			return nil, "", bad("Загруженный архив не найден. Требуется повторная загрузка")
 		}
 		rd, _, err := q.openModule(r.Module)
 		if err != nil {
@@ -1033,7 +1033,7 @@ func (q *queue) fetchPlugin(r pluginRequest, user string) (*stagedPlugin, string
 			return nil, "", err
 		}
 	default:
-		return nil, "", bad("Укажите репозиторий GitHub или загрузите ZIP-архив")
+		return nil, "", bad("Требуется репозиторий GitHub или ZIP-архив")
 	}
 	if err := f.Close(); err != nil {
 		return nil, "", err
@@ -1048,7 +1048,7 @@ type cappedFile struct {
 
 func (c *cappedFile) Write(b []byte) (int, error) {
 	if c.left -= int64(len(b)); c.left < 0 {
-		return 0, bad("Архив плагина слишком велик")
+		return 0, bad("Размер архива плагина превышает допустимый")
 	}
 	return c.f.Write(b)
 }
@@ -1056,7 +1056,7 @@ func (c *cappedFile) Write(b []byte) (int, error) {
 // pluginRefs lists what can be installed from a repository.
 func (q *queue) pluginRefs(r pluginRequest, user string) (any, error) {
 	if r.Source == nil {
-		return nil, bad("Укажите репозиторий")
+		return nil, bad("Репозиторий не указан")
 	}
 	src := *r.Source
 	src.Ref, src.RefKind = "", ""
@@ -1101,7 +1101,7 @@ func (q *queue) checkPluginSource(id string) (any, error) {
 	src, cur, previews := p.Source, *p.version(0), p.Previews
 	q.Unlock()
 	if src.Kind != "github" {
-		return nil, bad("Плагин установлен из архива: новую версию загрузите вручную")
+		return nil, bad("Плагин установлен из архива: новая версия загружается вручную")
 	}
 	found, err := q.newerRelease(src, cur, previews)
 	q.Lock()
@@ -1136,7 +1136,7 @@ func (q *queue) newerRelease(src PluginSource, cur PluginVersion, previews bool)
 			return nil, err
 		}
 		if now.RepoID != src.RepoID {
-			return nil, bad("Репозиторий " + src.Repo + " теперь другой: прежний удалён или переименован")
+			return nil, bad("Репозиторий " + src.Repo + " заменён другим: прежний удалён или переименован")
 		}
 		if now.SHA == src.SHA {
 			return nil, nil
@@ -1145,7 +1145,7 @@ func (q *queue) newerRelease(src PluginSource, cur PluginVersion, previews bool)
 	default:
 		now, _, err := q.resolveSource(PluginSource{Repo: src.Repo, RefKind: "tag", Ref: src.Ref, Connection: src.Connection}, "")
 		if err == nil && now.RepoID != src.RepoID {
-			return nil, bad("Репозиторий " + src.Repo + " теперь другой: прежний удалён или переименован")
+			return nil, bad("Репозиторий " + src.Repo + " заменён другим: прежний удалён или переименован")
 		} else if err != nil && !isBad(err) {
 			return nil, err
 		}
@@ -1197,7 +1197,7 @@ func (q *queue) newerRelease(src PluginSource, cur PluginVersion, previews bool)
 	case err != nil:
 		best.Problem = clipName(err.Error(), 300)
 	case m.ID != cur.Manifest.ID:
-		best.Problem = "в источнике теперь другой плагин: " + m.ID
+		best.Problem = "в источнике размещён другой плагин: " + m.ID
 	default:
 		best.Version, best.Problem = m.Version, m.fitsOrbita()
 		best.Manual = versionDoubt(*best, m.Version, cur.Manifest.Version, previews)

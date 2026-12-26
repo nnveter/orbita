@@ -648,7 +648,7 @@ function route() {
   $('add').hidden = !may('devices.connect') || !(view === 'home' || view === 'nodes');
   $('add').classList.toggle('primary', view === 'nodes');
   $('titleRow').hidden = (view === 'hosting' || view === 'plugins') && inner;
-  if (was !== view) settingsDirty = false;
+  if (was !== view) settingsDirty = gitAsked = false;
   if (was === 'plugins' && view !== was) leavePlugins();
   page = 0;
   for (const a of document.querySelectorAll('.rail nav a'))

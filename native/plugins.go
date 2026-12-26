@@ -1771,7 +1771,7 @@ func (q *queue) autoUpdatePlugin(id string) {
 		}
 	}
 	if s.pkg.m.ID != id {
-		drop("В источнике теперь другой плагин: " + s.pkg.m.ID)
+		drop("В источнике размещён другой плагин: " + s.pkg.m.ID)
 		return
 	}
 	// What the package itself says counts, not the name of the tag.
