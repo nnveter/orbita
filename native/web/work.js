@@ -266,7 +266,7 @@ async function templatesPage(box) {
     put($('tplChips'), kinds.filter(([k, , f]) => k === 'all' || k === tplFilter || templates.some(f)).map(([k, t, f]) => `<button aria-pressed="${tplFilter === k}" data-tplfilter="${k}">${t}<em>${templates.filter(f).length}</em></button>`).join(''), true);
     const list = templates.filter(kinds.find(([k]) => k === tplFilter)[2]).filter((t) => !q || [t.Name, t.Description, t.About?.category].join(' ').toLowerCase().includes(q));
     put($('tplGrid'), list
-        .map((t) => `<a class="tplCard" href="#new/templates/${t.ID}"><span class="ic">${icon(t.About?.icon && paths[t.About.icon] ? t.About.icon : t.Kind === 'chain' ? 'share' : 'tasks', 20)}</span><b>${esc(t.Name)}</b><small>${esc(t.Description || '')}</small><span class="tags">${t.Builtin ? '<i>Встроенный</i>' : t.Mine ? '<i>Мой</i>' : `<i>${t.Plugin ? icon('share', 12) : ''}${esc(t.OwnerName || 'Администратор')}</i>`}${t.Kind === 'chain' ? '<i>Цепочка</i>' : ''}${t.Approved && !t.Plugin ? '<i class="ok">Утверждён</i>' : ''}</span></a>`)
+        .map((t) => `<a class="tplCard" href="#new/templates/${t.ID}"><span class="ic">${icon(t.About?.icon && paths[t.About.icon] ? t.About.icon : t.Kind === 'chain' ? 'share' : 'tasks', 20)}</span><b>${esc(t.Name)}</b><small>${esc(t.Description || '')}</small><span class="tags">${t.Builtin ? '<i>Встроенный</i>' : t.Mine ? '<i>Мой</i>' : `<i>${esc(t.OwnerName || 'Администратор')}</i>`}${t.Kind === 'chain' ? '<i>Цепочка</i>' : ''}${t.Approved && !t.Plugin ? '<i class="ok">Утверждён</i>' : ''}</span></a>`)
         .join('') || `<p class="quiet">${templates.length ? 'Ничего не найдено.' : 'Шаблоны отсутствуют.'}</p>`, true);
   };
   paint();
@@ -307,12 +307,11 @@ async function templatePage(box, id) {
   put(box, `<div class="nt tplRun"><div class="ntForm"><p class="ntBack"><a href="#new/templates">${icon('undo', 16)}Шаблоны</a><b>${esc(t.Name)}</b></p>
 <p class="lead">${esc(t.Description || '')}</p>
 <form id="tplForm" class="ntSect" novalidate><h2>Параметры запуска</h2><div class="grid paramGrid">${paramForm(t.Params, keep)}</div></form>
-${facts.length ? `<section class="ntSect"><h2>О шаблоне</h2><dl class="facts">${facts.map(([k, v]) => `<dt>${k}</dt><dd>${esc(v)}</dd>`).join('')}</dl></section>` : ''}
+${facts.length || t.Plugin ? `<section class="ntSect"><h2>О шаблоне</h2><dl class="facts">${facts.map(([k, v]) => `<dt>${k}</dt><dd>${esc(v)}</dd>`).join('')}${t.Plugin ? `<dt>Плагин</dt><dd><a href="#plugins/${esc(t.Plugin)}">${esc(t.PluginName)}</a> ${esc(t.PluginVersion)}</dd>` : ''}</dl></section>` : ''}
 <section class="ntSect"><h2>Действия</h2><div class="row">
 <button type="button" data-tpl="schedule">${icon('clock', 16)}По расписанию</button><button type="button" data-tpl="rule">${icon('repeat', 16)}По событию</button>
 ${has(t, 'view') && ownCode() && !t.Plugin ? `<button type="button" data-tpl="${has(t, 'edit') ? 'edit' : 'use'}">${icon('settings', 16)}${has(t, 'edit') ? 'Изменить' : 'Использовать как основу'}</button><button type="button" data-tpl="copy">${icon('copy', 16)}Создать копию</button>` : ''}
 ${has(t, 'view') ? `<button type="button" data-tpl="export-yaml">${icon('download', 16)}YAML</button><button type="button" data-tpl="export-json">${icon('download', 16)}JSON</button>` : ''}
-${t.Plugin ? `<a class="button" href="#plugins/${esc(t.Plugin)}">${icon('share', 16)}Плагин «${esc(t.PluginName)}» ${esc(t.PluginVersion)}</a>` : ''}
 ${!t.Builtin && !t.Plugin && t.Items?.length && has(t, 'view') ? `<button type="button" data-tpl="versions">${icon('journal', 16)}Версии (${t.Items.length})</button>` : ''}
 ${!t.Builtin && has(t, 'publish') ? `<button type="button" data-tpl="access">${icon('users', 16)}Доступ</button>` : ''}
 ${canApprove && cur ? (cur.Approved ? `<button type="button" data-tpl="unapprove">Снять утверждение</button>` : `<button type="button" data-tpl="approve">${icon('shield', 16)}Утвердить версию ${cur.N}</button>`) : ''}

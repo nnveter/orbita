@@ -295,7 +295,7 @@ func (p *Plugin) settingsOf(v *PluginVersion) (map[string]any, error) {
 		for _, e := range list {
 			texts = append(texts, e.Text)
 		}
-		return nil, bad("Плагин «" + v.Manifest.Name + "» требует настройки: " + strings.Join(texts, "; ") + ". Откройте карточку плагина, «Настроить»")
+		return nil, bad("Плагин «" + v.Manifest.Name + "» требует настройки: " + strings.Join(texts, "; ") + ". Параметры задаются в карточке плагина")
 	}
 	return set, err
 }
@@ -893,7 +893,7 @@ func (q *queue) previewPlugin(r pluginRequest, user string) (any, error) {
 	default:
 		out.State = "update"
 		if c == 0 {
-			out.Warnings = append(out.Warnings, "Номер версии не изменился, хотя содержимое пакета другое.")
+			out.Warnings = append(out.Warnings, "Содержимое пакета изменено без изменения номера версии.")
 		}
 	}
 	if !from.same(s.source) {
@@ -951,10 +951,10 @@ func (c *pluginChange) compare(was, now *pluginPackage) {
 // pluginRisks tells what no permission can bound.
 func pluginRisks(f pluginFacts) (out []string) {
 	if slices.ContainsFunc(f.Tools, func(t pluginToolView) bool { return t.Isolation == "native" }) {
-		out = append(out, "Инструменты выполняют программы без изоляции: с правами агента, с доступом к сети и файлам устройства. Они запускаются только на устройствах, отмеченных доверенными.")
+		out = append(out, "Программы плагина выполняются без изоляции, с правами агента и только на доверенных устройствах. Установка допустима при доверии к разработчику.")
 	}
 	if len(f.Packages) > 0 {
-		out = append(out, "Пакеты Python загружаются из PyPI на устройство. Версии самих пакетов закреплены, версии их зависимостей — нет.")
+		out = append(out, "Пакеты Python загружаются из PyPI; версии их зависимостей не закреплены.")
 	}
 	return out
 }
@@ -989,7 +989,7 @@ func (q *queue) installPlugin(r pluginRequest, user, author string) (any, error)
 				}
 			}
 		}
-		return nil, bad("Предварительный просмотр устарел. Откройте плагин заново")
+		return nil, bad("Срок предварительной проверки истёк. Требуется повторная проверка пакета")
 	}
 	s := v.(*stagedPlugin)
 	s.mu.Lock()
@@ -1004,7 +1004,7 @@ func (q *queue) installPlugin(r pluginRequest, user, author string) (any, error)
 	}
 	m := s.pkg.m
 	if r.Hash != s.pkg.hash {
-		return nil, bad("Подтверждено другое содержимое пакета. Откройте плагин заново")
+		return nil, bad("Подтверждено другое содержимое пакета. Требуется повторная проверка")
 	}
 	if why := m.fitsOrbita(); why != "" {
 		return nil, bad("Плагин несовместим: " + why)
@@ -1031,7 +1031,7 @@ func (q *queue) installPlugin(r pluginRequest, user, author string) (any, error)
 			return nil
 		}
 		if old.Removed == 0 && !old.Source.same(s.source) && !r.OtherSource {
-			return badAt("OtherSource", "Плагин "+m.ID+" установлен из другого источника: "+old.Source.title()+". Подтвердите смену источника, если доверяете новому")
+			return badAt("OtherSource", "Плагин "+m.ID+" установлен из другого источника: "+old.Source.title()+". Требуется подтверждение смены источника")
 		}
 		return nil
 	}
@@ -1484,7 +1484,7 @@ func (q *queue) reinstallPlugin(p Plugin, user, author string) (any, error) {
 			}
 			os.Remove(z.file)
 		}
-		return nil, bad("Пакет установлен из архива. Загрузите тот же архив ещё раз: версия и её задачи сохранятся")
+		return nil, bad("Пакет установлен из архива. Для восстановления требуется повторная загрузка того же архива; версия и её задачи сохраняются")
 	}
 	src := v.Source
 	src.RefKind, src.Ref = "commit", v.Source.SHA
@@ -1495,7 +1495,7 @@ func (q *queue) reinstallPlugin(p Plugin, user, author string) (any, error) {
 	if s.pkg.hash != v.Hash {
 		q.staged.Delete(token)
 		s.pkg.drop()
-		return nil, bad("Содержимое источника отличается от установленной версии. Откройте обновление плагина и проверьте изменения")
+		return nil, bad("Содержимое источника отличается от установленной версии. Требуется обновление с проверкой изменений")
 	}
 	s.source = v.Source
 	return q.installPlugin(pluginRequest{Token: token, Hash: v.Hash, Permissions: v.Manifest.Permissions, OtherSource: true}, user, author)

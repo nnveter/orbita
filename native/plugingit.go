@@ -503,7 +503,7 @@ func (q *queue) userToken(c GitConnection, user string) (string, error) {
 		u = q.GitUsers[i]
 	}
 	q.Unlock()
-	need := badAt("GitHubUser", "Войдите в GitHub: «Плагины → Подключения GitHub → Войти». Доступны только репозитории, которые GitHub открывает вам")
+	need := badAt("GitHubUser", "Войдите в GitHub: «Плагины → Подключения GitHub». Доступны репозитории, открытые учётной записи GitHub")
 	if i < 0 {
 		return "", need
 	}
@@ -632,7 +632,7 @@ func (q *queue) gitHubAction(a workRequest, t *Tenant) (any, error) {
 	case "github-token-add":
 		r.Token = strings.TrimSpace(r.Token)
 		if !strings.HasPrefix(r.Token, "github_pat_") {
-			return nil, badAt("Token", "Нужен fine-grained токен (github_pat_…) с правом Contents: read. Классические токены открывают слишком много")
+			return nil, badAt("Token", "Требуется fine-grained токен (github_pat_…) с правом Contents: read. Классические токены не поддерживаются")
 		}
 		var who struct{ Login string }
 		if err := q.gh.ask("GET", "/user", r.Token, nil, &who); err != nil {
@@ -807,7 +807,7 @@ func (q *queue) addConnection(c GitConnection) (map[string]string, error) {
 		db.GitHubs[i] = c
 	} else {
 		if len(db.GitHubs) >= 50 {
-			return nil, bad("Подключений GitHub слишком много")
+			return nil, bad("Достигнуто наибольшее число подключений GitHub: 50")
 		}
 		c.ID = rand.Text()
 		db.GitHubs = append(db.GitHubs, c)
@@ -848,8 +848,8 @@ func (q *queue) gitHubPage(w http.ResponseWriter, r *http.Request) {
 		h.Set("Content-Type", "text/html; charset=utf-8")
 		fmt.Fprintf(w, `<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><meta name="color-scheme" content="light dark"><title>Подключение GitHub</title>
 <style>body{font:16px/1.5 system-ui;max-width:32rem;margin:15vh auto;padding:0 1.25rem}button{font:inherit;padding:.6rem 1.1rem;cursor:pointer}</style>
-<h1>Подключение GitHub</h1><p>GitHub создаст приложение для этого кластера с правом только читать содержимое выбранных репозиториев. Затем вы выберете репозитории.</p><p>Сначала войдите в GitHub в этом браузере: иначе данные приложения потеряются при входе, и подключение придётся начать заново.</p>
-<form method="post" action="%s"><input type="hidden" name="manifest" value="%s"><button autofocus>Продолжить на GitHub</button></form></html>`,
+<h1>Подключение GitHub</h1><p>Для кластера создаётся приложение GitHub с правом чтения содержимого. Доступные репозитории выбираются после его создания.</p><p>Требуется предварительный вход в GitHub в этом браузере; в противном случае подключение необходимо начать повторно.</p>
+<form method="post" action="%s"><input type="hidden" name="manifest" value="%s"><button autofocus>Перейти в GitHub</button></form></html>`,
 			html.EscapeString(to+"?state="+url.QueryEscape(v.Get("state"))), html.EscapeString(string(b)))
 	case "/github/callback":
 		state, code := v.Get("state"), v.Get("code")
@@ -1224,7 +1224,7 @@ func versionDoubt(r PluginRelease, version, installed string, previews bool) str
 	tag, ok := tagSemver(r.Ref)
 	switch {
 	case ok && tag.compare(v) != 0:
-		return "в пакете версия " + version + ", а тег называется " + r.Ref
+		return "в пакете версия " + version + ", в теге указано " + r.Ref
 	case v.compare(have) <= 0:
 		return "в пакете версия " + version + ", она не новее установленной " + installed
 	case v.pre != "" && !previews:

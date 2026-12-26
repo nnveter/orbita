@@ -11,7 +11,7 @@
     <header>
       <button id="pick" class="primary">Выбрать видео</button>
       <span id="file" class="muted">Файл не выбран</span>
-      <label>Шаг, с <input id="step" type="number" min="0.1" max="60" step="0.1" value="1" /></label>
+      <label>Шаг измерения, с <input id="step" type="number" min="0.1" max="60" step="0.1" value="1" /></label>
       <button id="run" disabled>Анализировать</button>
       <button id="cancel" hidden>Отменить</button>
     </header>
@@ -19,11 +19,11 @@
     <progress id="bar" max="1" hidden></progress>
     <section id="result" hidden>
       <canvas id="chart" tabindex="0" role="img" aria-label="Битрейт по времени"></canvas>
-      <p class="hint">Проведите по графику, чтобы выбрать отрезок. С клавиатуры: стрелки двигают отрезок, Shift со стрелками меняет его длину, Esc снимает выбор.</p>
+      <p class="hint">Отрезок выбирается мышью или клавишами: стрелки — положение, Shift и стрелки — длина, Esc — сброс.</p>
       <dl id="facts"></dl>
       <div class="row">
-        <button id="frame">Кадр из начала отрезка</button>
-        <button id="save">Сохранить отрезок в CSV</button>
+        <button id="frame">Извлечь начальный кадр</button>
+        <button id="save">Сохранить данные в CSV</button>
       </div>
       <figure id="shot" hidden><img alt="Кадр видео" /><figcaption></figcaption></figure>
     </section>

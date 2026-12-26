@@ -2,8 +2,8 @@ orbita: 1
 name: Распределённый анализ яркости
 about:
   inputs: Видеофайл хранилища.
-  outputs: brightness.json с яркостью каждого отрезка.
-  devices: Доверенные устройства с FFmpeg; каждое получает свои отрезки.
+  outputs: Файл brightness.json со значениями яркости по отрезкам.
+  devices: Доверенные устройства с FFmpeg. Отрезки распределяются между ними.
 params:
   - {name: source, title: Видео, type: file, required: true}
   - {name: segment, title: "Длина отрезка, с", type: number, default: 10, min: 1, max: 600}

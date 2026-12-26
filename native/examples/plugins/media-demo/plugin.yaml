@@ -2,7 +2,7 @@ plugin_api: 1
 id: dev.orbita.media-demo
 name: Медиаанализ
 version: 1.0.0
-description: Демонстрационный плагин — инструмент на FFmpeg, библиотека Python, распределённый анализ и интерактивный график битрейта.
+description: Анализ видеофайлов и табличных данных. Демонстрирует возможности плагинов Орбиты.
 author: Orbita
 license: MIT
 icon: assets/icon.svg
@@ -26,39 +26,39 @@ dependencies:
   - {tool: ffprobe, title: FFprobe, homepage: "https://ffmpeg.org", license: LGPL-2.1-or-later}
 
 settings:
-  - {name: quality, title: Качество кадров JPEG, type: number, default: 3, min: 1, max: 31, integer: true, hint: "Меньше — лучше."}
+  - {name: quality, title: Качество кадров JPEG, type: number, default: 3, min: 1, max: 31, integer: true, hint: "От 1 до 31. Меньшее значение соответствует более высокому качеству."}
 
 tools:
   - id: frame
     name: Кадр из видео
-    description: Сохраняет один кадр видео в JPEG.
+    description: Извлекает кадр видео в формате JPEG.
     category: Медиа
     icon: image
     template: templates/frame.yaml
     menu: {title: Извлечь кадр, files: [mp4, mkv, mov, webm, avi], param: source}
   - id: table
     name: Таблица Excel из CSV
-    description: Преобразует CSV в книгу XLSX со сводкой по числовым столбцам.
+    description: Преобразует таблицу CSV в формат XLSX и составляет сводку по числовым столбцам.
     category: Данные
     icon: chart
     template: templates/table.yaml
     menu: {title: Преобразовать в XLSX, files: [csv], param: source}
   - id: brightness
     name: Распределённый анализ яркости
-    description: Делит видео на отрезки, измеряет яркость на нескольких устройствах и собирает общий отчёт.
+    description: Определяет яркость видео по отрезкам на нескольких устройствах и формирует общий отчёт.
     category: Медиа
     icon: share
     template: templates/brightness.yaml
     menu: {title: Анализ яркости, files: [mp4, mkv, mov, webm, avi], param: source}
   - id: bitrate
     name: Анализ битрейта
-    description: Измеряет битрейт видео по времени с помощью FFprobe.
+    description: Определяет изменение битрейта видео во времени средствами FFprobe.
     category: Медиа
     icon: chart
     template: templates/bitrate.yaml
   - id: squares
     name: Квадраты чисел
-    description: Возводит числа в квадрат модулем WebAssembly, без доступа к устройству.
+    description: Вычисляет квадраты целых чисел модулем WebAssembly без доступа к устройству.
     category: Данные
     icon: wasm
     template: templates/squares.yaml

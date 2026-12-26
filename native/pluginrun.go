@@ -500,13 +500,13 @@ func (q *queue) orderTool(action string, p *Plugin, r pluginRequest, by string, 
 	x, ok := m.Dependencies[i].installFor(n)
 	switch {
 	case !ok:
-		return nil, bad("Для платформы " + n.platform() + " плагин не предлагает установку. Установите программу на устройство самостоятельно")
+		return nil, bad("Для платформы " + n.platform() + " файл отсутствует. Программа устанавливается вручную")
 	case r.Hash != x.SHA256:
 		return nil, bad("Подтвердите адрес и контрольную сумму файла")
 	case !n.Code:
 		return nil, bad("Собственный код запрещён на этом устройстве")
 	case !q.Agents[n.Name].Trusted:
-		return nil, bad("Отметьте устройство доверенным: программа будет выполняться без изоляции")
+		return nil, bad("Программа выполняется без изоляции, поэтому устройство должно быть отмечено доверенным")
 	case n.Level < sandboxLevel:
 		return nil, bad("Обновите агент на устройстве")
 	}

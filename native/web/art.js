@@ -1,6 +1,7 @@
 'use strict';
 // Line icons on a 24px grid. One stroke weight everywhere.
 const paths = {
+  plugin: 'M4 4h7v7H4zM4 14h7v7H4zM14 14h7v7h-7zM17.5 3v8M13.5 7h8',
   overview: 'M3 13h6V3H3zM15 21h6V11h-6zM3 21h6v-4H3zM15 7h6V3h-6z',
   devices: 'M3 5h18v11H3zM8 20h8M12 16v4',
   tasks: 'M8 6h13M8 12h13M8 18h13M3.5 6h.01M3.5 12h.01M3.5 18h.01',

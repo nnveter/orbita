@@ -91,7 +91,7 @@ func (q *queue) dropUISessions(now time.Time) {
 	q.pages.list = slices.DeleteFunc(q.pages.list, func(s *uiSession) bool { return now.Sub(s.used) > uiKeep })
 }
 
-var errPageOver = badAt("Session", "Страница плагина устарела: плагин обновлён, выключен или Main перезапущен. Откройте её заново")
+var errPageOver = badAt("Session", "Страница плагина устарела: плагин изменён или Main перезапущен")
 
 // uiAction serves plugin-ui-*. Called without the lock.
 func (q *queue) uiAction(action, id string, r pluginRequest, user string, now time.Time) (any, error) {

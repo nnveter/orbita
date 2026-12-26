@@ -746,7 +746,7 @@ func (p *pluginPackage) check() error {
 		}
 	}
 	if !slices.ContainsFunc([]string{"LICENSE", "LICENSE.md", "LICENSE.txt", "COPYING"}, func(n string) bool { return p.byName[n] != nil }) {
-		p.warn = append(p.warn, "В пакете нет файла LICENSE.")
+		p.warn = append(p.warn, "Файл LICENSE в пакете отсутствует.")
 	}
 	return nil
 }

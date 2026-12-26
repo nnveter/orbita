@@ -3,21 +3,21 @@
    Main only through frameHost below, which knows every call it may make. */
 
 const plugAccess = {
-  'tasks.submit': ['Запуск своих инструментов', 'Страница запускает инструменты этого плагина от вашего имени.'],
-  'tasks.read': ['Состояние своих запусков', 'Ход, журнал и результаты запусков этого плагина.'],
-  'tasks.cancel': ['Отмена своих запусков', ''],
-  'files.read.selected': ['Чтение выбранных файлов', 'Только файлы и папки, которые вы укажете сами.'],
-  'files.write.outputs': ['Сохранение результатов', 'Новые файлы в хранилище.'],
-  'files.manage': ['Изменение выбранных файлов', 'Копирование, перемещение и удаление выбранных файлов.', true],
-  'files.mount': ['Подключение выбранных папок', 'Папки хранилища открываются внутри запуска.'],
-  'settings.store': ['Хранение своих настроек', 'До 256 КиБ для каждого пользователя.'],
-  'code.native': ['Программы без изоляции', 'Код выполняется с правами агента: ему доступны сеть и файлы устройства. Только на доверенных устройствах.', true],
-  'environment.install': ['Подготовка окружения', 'Загрузка пакетов и команды подготовки на устройстве.', true],
-  gpu: ['Видеокарта', ''],
-  network: ['Доступ к сети', 'Контейнеры плагина получают сеть, уведомления уходят на внешние адреса.', true],
-  'secrets.selected': ['Выбранные секреты', 'Значения секретов, которые вы укажете, получает программа плагина.', true],
+  'code.native': ['Выполнение программ без изоляции', 'Код выполняется с правами агента и имеет доступ к сети и файлам доверенного устройства.', true],
+  'environment.install': ['Подготовка окружения', 'Загрузка пакетов и выполнение команд подготовки на устройстве.', true],
+  network: ['Доступ к сети', 'Сетевые соединения контейнеров и отправка уведомлений на внешние адреса.', true],
+  'secrets.selected': ['Использование секретов', 'Передача выбранных пользователем секретов программе плагина.', true],
+  'files.manage': ['Изменение файлов', 'Копирование, перемещение и удаление выбранных файлов.', true],
+  'files.mount': ['Подключение папок', 'Доступ к выбранным папкам хранилища во время выполнения.'],
+  'files.read.selected': ['Чтение файлов', 'Доступ только к файлам и папкам, выбранным пользователем.'],
+  'files.write.outputs': ['Сохранение результатов', 'Создание новых файлов в хранилище.'],
+  'tasks.submit': ['Запуск инструментов', 'Запуск инструментов этого плагина от имени пользователя.'],
+  'tasks.read': ['Просмотр запусков', 'Состояние, журнал и результаты запусков этого плагина.'],
+  'tasks.cancel': ['Отмена запусков', 'Остановка запусков этого плагина.'],
+  'settings.store': ['Хранение данных', 'Сохранение параметров страницы, до 256 КиБ на пользователя.'],
+  gpu: ['Использование видеокарты', 'Выполнение вычислений на видеокарте устройства.'],
 };
-const plugKinds = { native: 'без изоляции', container: 'контейнер', wasm: 'WebAssembly', profile: 'программа устройства', builtin: 'средства Орбиты' };
+const plugKinds = { native: 'без изоляции', container: 'в контейнере', wasm: 'WebAssembly', profile: 'программа устройства', builtin: 'встроенные средства' };
 const plugEvents = { install: 'Установка', update: 'Обновление', reinstall: 'Переустановка', enable: 'Включение', disable: 'Выключение', rollback: 'Возврат к версии', access: 'Доступ', settings: 'Настройки', remove: 'Удаление', purge: 'Удаление данных' };
 Object.assign(audits, {
   'work-plugin-install': 'Установка плагина',
@@ -101,13 +101,13 @@ async function pluginList(box) {
     put($('plugGrid'), shown.map((p) => {
       const [tone, text] = plugState(p);
       return `<a class="tplCard plugCard" href="#plugins/${esc(p.ID)}">${pluginMark(p)}<b>${esc(p.Name)}</b><small>${esc(p.Description || '')}</small><span class="tags"><i>${esc(p.Version || '')}</i><i class="${tone === 'done' ? 'ok' : ''}">${text}</i>${p.Available && !p.Available.Problem && !p.Available.Manual ? `<i class="new">Доступна ${esc(p.Available.Version || 'новая версия')}</i>` : ''}<i>${count(p.Tools.length, 'инструмент', 'инструмента', 'инструментов')}</i></span></a>`;
-    }).join('') || `<div class="quiet plugEmpty"><p>${list.length ? 'Ничего не найдено.' : 'Плагины добавляют инструменты и страницы: обработку медиа, модели, отчёты.'}</p>${!list.length && manage ? '<button class="primary" data-plug-add>Установить плагин</button>' : ''}</div>`, true);
+    }).join('') || `<div class="quiet plugEmpty"><p>${list.length ? 'Ничего не найдено.' : 'Установленные плагины отсутствуют.'}</p></div>`, true);
   };
   paint();
   $('plugQ').oninput = (e) => ((plugQuery = e.target.value), paint());
   if (manage) $('plugAdd').onclick = () => installDialog();
 }
-const pluginMark = (p) => `<span class="ic">${p.Icon ? `<img src="${esc(p.Icon)}" alt="">` : icon('share', 20)}</span>`;
+const pluginMark = (p) => `<span class="ic">${p.Icon ? `<img src="${esc(p.Icon)}" alt="">` : icon('plugin', 20)}</span>`;
 
 /* Installing */
 async function installDialog(repo = '', source = null) {
@@ -116,33 +116,34 @@ async function installDialog(repo = '', source = null) {
   conns = await work('github-connections').catch(() => []);
   if (!$('modal').open) return;
   show($('modal'), 'Установить плагин', `<form class="grid" id="plugForm">
-<div class="chips" role="tablist"><button type="button" role="tab" aria-selected="true" data-psrc="github">GitHub</button><button type="button" role="tab" aria-selected="false" data-psrc="zip">ZIP-архив</button></div>
-<div class="grid" id="psGit"><label>Подключение<select id="psConn"><option value="">Публичный репозиторий</option>${conns.map((c) => opt(c.ID, `${c.Name}${c.Account ? ' (' + c.Account + ')' : ''}`, source?.Connection || '')).join('')}</select></label>
-<label>Репозиторий<input id="psRepo" value="${esc(repo)}" placeholder="owner/repo или https://github.com/…" autocomplete="off" spellcheck="false" list="psRepos"></label><datalist id="psRepos"></datalist><small class="hint" id="psNote"></small>
-<details class="more"><summary>Версия и папка</summary><div class="grid"><label>Релиз, тег, ветка или commit<input id="psRef" value="${esc(source?.Ref || '')}" placeholder="Последний релиз" autocomplete="off" spellcheck="false" list="psRefs"></label><datalist id="psRefs"></datalist><button type="button" class="ghost fit" id="psLoad">Показать версии</button><label>Папка плагина в репозитории<input id="psPath" value="${esc(source?.Path || '')}" autocomplete="off" spellcheck="false"></label></div></details>
-<p class="hint">Для приватного репозитория <a href="#plugins/github">подключите GitHub</a>.</p></div>
-<div class="grid" id="psZip" hidden><label class="button filePick">${icon('upload', 16)}<span id="psName">Выбрать архив</span><input type="file" id="psFile" accept=".zip" hidden></label><p class="hint">Архив с файлом plugin.yaml, до 64 МиБ.</p></div>
-<div class="actions"><button class="primary" id="psGo">Проверить</button></div></form>`);
+<div class="chips" role="group" aria-label="Источник"><button type="button" aria-pressed="true" data-psrc="github">Репозиторий GitHub</button><button type="button" aria-pressed="false" data-psrc="zip">ZIP-архив</button></div>
+<div class="grid" id="psGit"><label ${conns.length ? '' : 'hidden'}>Подключение<select id="psConn"><option value="">Публичный репозиторий</option>${conns.map((c) => opt(c.ID, `${c.Name}${c.Account ? ' (' + c.Account + ')' : ''}`, source?.Connection || '')).join('')}</select></label>
+<label>Репозиторий<input id="psRepo" value="${esc(repo)}" placeholder="owner/repo или https://github.com/…" autocomplete="off" spellcheck="false" list="psRepos"></label><datalist id="psRepos"></datalist><small class="hint" id="psNote" hidden></small>
+<details class="more"><summary>Версия и расположение</summary><div class="grid"><label>Релиз, тег, ветка или коммит<input id="psRef" value="${esc(source?.Ref || '')}" placeholder="Последний релиз" autocomplete="off" spellcheck="false" list="psRefs"></label><datalist id="psRefs"></datalist><button type="button" class="ghost fit" id="psLoad">Загрузить список версий</button><label>Папка плагина в репозитории<input id="psPath" value="${esc(source?.Path || '')}" placeholder="Корень репозитория" autocomplete="off" spellcheck="false"></label></div></details>
+${conns.length ? '' : '<p class="hint">Для приватных репозиториев требуется <a href="#plugins/github">подключение GitHub</a>.</p>'}</div>
+<div class="grid" id="psZip" hidden><label class="button filePick">${icon('upload', 16)}<span id="psName">Выбрать архив</span><input type="file" id="psFile" accept=".zip" hidden></label><p class="hint">Архив должен содержать файл <code>plugin.yaml</code>. Размер — до 64 МиБ.</p></div>
+<div class="actions"><button class="primary" id="psGo">Далее</button></div></form>`);
   const form = $('plugForm');
   let kind = 'github';
   form.querySelector('.chips').onclick = (e) => {
     const b = e.target.closest('[data-psrc]');
     if (!b) return;
     kind = b.dataset.psrc;
-    for (const x of form.querySelectorAll('[data-psrc]')) x.setAttribute('aria-selected', x === b);
+    for (const x of form.querySelectorAll('[data-psrc]')) x.setAttribute('aria-pressed', x === b);
     $('psGit').hidden = kind !== 'github';
     $('psZip').hidden = kind !== 'zip';
   };
+  const note = (text) => (($('psNote').hidden = !text), ($('psNote').textContent = text));
   const repos = async () => {
-    $('psNote').textContent = '';
+    note('');
     put($('psRepos'), '', true);
     if (!$('psConn').value) return;
     try {
       const list = await work('github-repos', { ID: $('psConn').value });
       put($('psRepos'), list.map((r) => `<option value="${esc(r.full_name)}">${esc(r.description || '')}</option>`).join(''), true);
-      $('psNote').textContent = list.length ? `Доступно репозиториев: ${list.length}. Начните вводить название.` : 'Репозитории не выбраны. Откройте подключение и выберите их в GitHub.';
+      note(list.length ? `Доступно репозиториев: ${list.length}.` : 'Доступные репозитории отсутствуют. Их перечень задаётся в GitHub.');
     } catch (e) {
-      $('psNote').textContent = e.message;
+      note(e.message);
     }
   };
   $('psConn').onchange = repos;
@@ -164,7 +165,7 @@ async function installDialog(repo = '', source = null) {
     e.preventDefault();
     $('modal').querySelector('.error').textContent = '';
     $('psGo').disabled = true;
-    $('psGo').textContent = 'Загрузка и проверка…';
+    $('psGo').textContent = 'Проверка пакета…';
     let gone = false;
     const left = () => (gone = true);
     $('modal').addEventListener('close', left, { once: true });
@@ -182,33 +183,44 @@ async function installDialog(repo = '', source = null) {
       if (gone) return;
       $('modal').removeEventListener('close', left);
       fail(err);
-      if ($('psGo')) ($('psGo').disabled = false), ($('psGo').textContent = 'Проверить');
+      if ($('psGo')) ($('psGo').disabled = false), ($('psGo').textContent = 'Далее');
     }
   };
 }
+// permGrid lists permissions: new ones first, then those that deserve care.
+const permGrid = (list, fresh = new Set()) => {
+  const order = Object.keys(plugAccess);
+  return `<ul class="permGrid">${[...list].sort((a, b) => fresh.has(b) - fresh.has(a) || order.indexOf(a) - order.indexOf(b)).map((p) => permRow(p, fresh.has(p))).join('')}</ul>`;
+};
 const permRow = (p, isNew) => `<li class="${plugAccess[p]?.[2] ? 'risky' : ''}"><b>${esc(plugAccess[p]?.[0] || p)}${isNew ? ' <i class="new">новое</i>' : ''}</b>${plugAccess[p]?.[1] ? `<small>${esc(plugAccess[p][1])}</small>` : ''}</li>`;
-const needRows = (needs) => needs.map((n) => `<li><b>${esc(n.Title || n.Tool)}</b><small>${esc(n.Want)}${n.License ? ', ' + esc(n.License) : ''}${n.Homepage ? `, <a href="${esc(n.Homepage)}" target="_blank" rel="noreferrer">сайт</a>` : ''}</small></li>`).join('');
+// The name of a program, and its requirement when that says more.
+const needName = (n) => n.Title || { python: 'Python', node: 'Node.js', docker: 'Docker', git: 'Git', cuda: 'CUDA', blender: 'Blender' }[n.Tool] || n.Tool;
+const needWant = (n) => {
+  const m = /^[^<>=,|]+(>=|==)([\d.]+)$/.exec(n.Want);
+  if (m) return m[1] === '>=' ? `версия ${m[2]} и новее` : `версия ${m[2]}`;
+  return n.Want === n.Tool ? '' : n.Want;
+};
 const dropPreview = (Token) => work('plugin-cancel', { Plugin: { Token } }).catch(() => {});
 // consentDialog shows exactly what is about to be installed.
 function consentDialog(p) {
   const m = p.Manifest,
     ch = p.Change,
     fresh = new Set(ch?.Permissions || []);
-  const title = { new: 'Установка', update: 'Обновление', older: 'Возврат к более ранней версии', same: 'Переустановка' }[p.State];
+  const title = { new: 'Установка', update: 'Обновление', older: 'Установка более ранней версии', same: 'Переустановка' }[p.State];
   const files = ch ? [['Добавлены', ch.Added], ['Изменены', ch.Changed], ['Удалены', ch.Removed]].filter(([, l]) => l?.length) : [];
   modal(`${title}: ${m.name}`, `<div class="plugConsent"><header>${pluginMark({ Icon: p.Icon })}<div><b>${esc(m.name)} ${esc(m.version)}</b><small>${esc(m.author)}, ${esc(m.license)}<br>${plugSource(p.Source)} ${plugRef(p.Source)}</small></div></header>
-<p>${esc(m.description || '')}</p>
-${p.Problem ? `<p class="fit bad">Установка невозможна: ${esc(p.Problem)}</p>` : ''}
-${p.OtherSource ? `<label class="fit wait check"><input type="checkbox" id="pcOther">Установленный плагин получен из другого источника: ${esc(p.OtherSource)}. Доверяю новому источнику</label>` : ''}
-${(p.Warnings || []).map((w) => `<p class="fit wait slim">${esc(w)}</p>`).join('')}
-<h3>Разрешения</h3>${m.permissions?.length ? `<ul class="permList">${[...m.permissions].sort((a, b) => fresh.has(b) - fresh.has(a)).map((x) => permRow(x, fresh.has(x))).join('')}</ul>` : '<p class="hint">Плагин не запрашивает разрешений.</p>'}
-<h3>Инструменты</h3><ul class="permList">${(p.Tools || []).map((t) => `<li><b>${esc(t.Name)}</b><small>${[plugKinds[t.Isolation], t.Kind === 'chain' ? 'цепочка' : '', ...(t.Resources || [])].filter(Boolean).map(esc).join(', ')}</small></li>`).join('')}${(m.ui || []).map((u) => `<li><b>${esc(u.name)}</b><small>страница</small></li>`).join('')}</ul>
-${p.Needs?.length ? `<h3>Требуется на устройствах</h3><ul class="permList">${needRows(p.Needs)}</ul>` : ''}
-${p.Images?.length || p.Packages?.length || p.Setup?.length ? `<details class="more"><summary>Что загружается на устройства</summary><ul class="codeList">${[...(p.Images || []).map((x) => 'Образ ' + x), ...(p.Packages || []).map((x) => 'Пакет Python ' + x), ...(p.Setup || []).map((x) => 'Команда: ' + x)].map((x) => `<li><code>${esc(x)}</code></li>`).join('')}</ul></details>` : ''}
-${ch ? `<details class="more" ${p.State === 'same' ? '' : 'open'}><summary>Изменения с версии ${esc(ch.From)}</summary>${files.map(([t, l]) => `<p><b>${t}: ${l.length}</b></p><p class="hint">${l.map(esc).join(', ')}</p>`).join('') || '<p class="hint">Содержимое не изменилось.</p>'}${ch.Tools?.length ? `<p class="fit wait slim">Больше нет инструментов: ${ch.Tools.map(esc).join(', ')}</p>` : ''}${ch.Manifest?.length ? `<pre class="diff">${ch.Manifest.map((l) => `<span class="${l[0] === '+' ? 'add' : 'del'}">${esc(l)}</span>`).join('\n')}</pre>` : ''}</details>` : ''}
-${p.Readme ? `<details class="more"><summary>README</summary><pre class="readme">${esc(p.Readme)}</pre></details>` : ''}
+<p class="muted">${esc(m.description || '')}</p>
+${p.Problem ? `<p class="fit bad">Установка невозможна: ${esc(p.Problem)}.</p>` : ''}
+${p.OtherSource ? `<label class="fit wait check"><input type="checkbox" id="pcOther">Подтверждаю смену источника. Установленный плагин получен из другого источника: ${esc(p.OtherSource)}</label>` : ''}
+${(p.Warnings || []).map((w) => `<p class="fit wait">${esc(w)}</p>`).join('')}
+${ch ? `<section><h3>Изменения относительно версии ${esc(ch.From)}</h3>${ch.Tools?.length ? `<p class="fit wait">Удалены инструменты: ${ch.Tools.map(esc).join(', ')}.</p>` : ''}${files.length ? `<dl class="facts plugFiles">${files.map(([t, l]) => `<dt>${t}: ${l.length}</dt><dd>${l.map(esc).join(', ')}</dd>`).join('')}</dl>` : '<p class="hint">Содержимое пакета не изменилось.</p>'}${ch.Manifest?.length ? `<details class="more"><summary>Изменения в plugin.yaml</summary><pre class="diff">${ch.Manifest.map((l) => `<span class="${l[0] === '+' ? 'add' : 'del'}">${esc(l)}</span>`).join('\n')}</pre></details>` : ''}</section>` : ''}
+<section><h3>Разрешения</h3>${m.permissions?.length ? permGrid(m.permissions, fresh) : '<p class="hint">Дополнительные разрешения не требуются.</p>'}</section>
+<section><h3>Состав</h3><ul class="plugParts">${(p.Tools || []).map((t) => `<li><span>${esc(t.Name)}</span><small>${[t.Kind === 'chain' ? 'цепочка' : 'инструмент', plugKinds[t.Isolation]].map(esc).join(', ')}</small></li>`).join('')}${(m.ui || []).map((u) => `<li><span>${esc(u.name)}</span><small>страница</small></li>`).join('')}</ul></section>
+${p.Needs?.length ? `<section><h3>Требования к устройствам</h3><ul class="plugParts">${p.Needs.map((n) => `<li><span>${esc(needName(n))}</span><small>${[needWant(n), n.License].filter(Boolean).map(esc).join(', ')}</small></li>`).join('')}</ul></section>` : ''}
+${p.Images?.length || p.Packages?.length || p.Setup?.length ? `<details class="more"><summary>Компоненты, загружаемые на устройства</summary><ul class="codeList">${[...(p.Images || []).map((x) => 'Образ ' + x), ...(p.Packages || []).map((x) => 'Пакет Python ' + x), ...(p.Setup || []).map((x) => 'Команда ' + x)].map((x) => `<li><code>${esc(x)}</code></li>`).join('')}</ul></details>` : ''}
+${p.Readme ? `<details class="more"><summary>Описание</summary><pre class="readme">${esc(p.Readme)}</pre></details>` : ''}
 <p class="hint">Файлов: ${p.Files}, ${size(p.Size)}. SHA-256 <code>${p.Hash.slice(0, 16)}…</code></p>
-<div class="actions"><button type="button" class="ghost" id="pcNo">Отмена</button><button type="button" class="primary" id="pcYes" ${p.Problem ? 'disabled' : ''}>${{ new: 'Установить и разрешить', update: 'Обновить и разрешить', older: 'Установить эту версию', same: 'Переустановить' }[p.State]}</button></div></div>`);
+<div class="actions"><button type="button" class="ghost" id="pcNo">Отмена</button><button type="button" class="primary" id="pcYes" ${p.Problem ? 'disabled' : ''}>${{ new: 'Установить', update: 'Обновить', older: 'Установить', same: 'Переустановить' }[p.State]}</button></div></div>`);
   // However the window goes, Main lets go of the package, unless it is being
   // installed; if that fails after the window is gone, then too.
   let busy = false,
@@ -260,22 +272,36 @@ async function pluginCard(box, id) {
   put(box, `<div class="plugTop"><p class="ntBack"><a href="#plugins">${icon('undo', 16)}Плагины</a></p><header>${pluginMark(p)}<div><h1>${esc(p.Name)}</h1><p class="muted">${esc(p.Version || '')} <span class="state ${tone}">${text}</span></p></div></header>
 <p class="lead">${esc(p.Description || '')}</p>
 ${p.Problem ? `<p class="fit bad">${esc(p.Problem)}</p>` : ''}${p.Setup && !p.Removed ? `<p class="fit wait">${esc(p.Setup)}</p>` : ''}
-${a ? `<div class="fit ${a.Problem ? 'wait' : 'ok'} plugNew"><span>Доступна ${esc(a.Version ? 'версия ' + a.Version : 'новая версия ветки ' + a.Ref)}${a.Problem ? ': ' + esc(a.Problem) : ''}${a.Manual ? '. Проверьте перед установкой: ' + esc(a.Manual) : ''}${a.Permissions?.length ? `. Запрашивает дополнительно: ${a.Permissions.map((x) => esc(plugAccess[x]?.[0] || x)).join(', ')}` : ''}${a.URL ? ` <a href="${esc(a.URL)}" target="_blank" rel="noreferrer">Описание</a>` : ''}</span>${manage && !a.Problem ? `<button type="button" class="primary" data-plug="update">Обновить</button>` : ''}</div>` : ''}
-<div class="row">${on ? (p.Pages || []).filter((x) => x.placement !== 'dialog').map((x) => `<a class="button primary" href="#plugins/${esc(p.ID)}/ui/${esc(x.id)}">${plugIcon(x.icon, 'chart')}${esc(x.name)}</a>`).join('') : ''}
-${manage ? btn(p.Disabled ? 'enable' : 'disable', p.Disabled ? 'Включить' : 'Выключить', p.Disabled ? 'play' : 'pause') : ''}${p.Settings?.length && !p.Removed ? btn('settings', 'Настроить', 'settings') : ''}
-${btn('readme', 'Документация', 'journal')}${p.Docs || p.Homepage ? `<a class="button" href="${esc(p.Docs || p.Homepage)}" target="_blank" rel="noreferrer">${icon('external', 16)}Сайт</a>` : ''}
-${manage ? `<button type="button" id="plugMore">${icon('more', 16)}Ещё</button>` : ''}${p.Removed && plugHas(p, 'manage') ? btn('purge', 'Удалить данные', 'trash') : ''}</div></div>
-${block('Инструменты', p.Tools.length ? `<ul class="plugTools">${p.Tools.map((t) => `<li>${plugIcon(t.Icon, t.Kind === 'chain' ? 'share' : 'tasks')}<div><b>${esc(t.Name)}</b><small>${esc(t.Description || '')}</small><small class="muted">${[t.Category, plugKinds[t.Isolation], t.Kind === 'chain' ? 'цепочка' : '', ...(t.Resources || []), t.Hidden ? 'внутренний' : ''].filter(Boolean).map(esc).join(' · ')}</small></div>${on && t.May && !t.Hidden ? `<a class="button" href="#new/templates/${esc(t.ID)}">Открыть</a>` : ''}</li>`).join('')}</ul>` : '<p class="hint">Доступных инструментов нет.</p>')}
-${p.Permissions?.length ? block('Разрешения', `<ul class="permList">${p.Permissions.map((x) => permRow(x)).join('')}</ul>${(p.Warnings || []).map((w) => `<p class="hint">${esc(w)}</p>`).join('')}`) : ''}
-${p.Needs?.length ? block('Программы на устройствах', plugNeeds(p, manage)) : ''}
-${manage && p.Uses?.length ? block('Где используется', `<ul class="permList">${p.Uses.map((u) => `<li><b>${esc(u.Name || u.ID.slice(0, 8))}</b><small>${{ rule: 'правило событий', schedule: 'расписание', template: 'шаблон', chain: 'активная цепочка', task: 'активная задача' }[u.Kind]}</small></li>`).join('')}</ul>`) : ''}
-${manage && p.Source.Kind === 'github' ? block('Обновления', `<div class="setRows">${setRow('Проверять наличие новых версий', p.CheckError ? 'Последняя проверка не удалась: ' + esc(p.CheckError) : p.Checked ? 'Проверено ' + ago(p.Checked) : 'Каждые 6 часов', toggle('puCheck', p.AutoCheck, 'Проверять наличие новых версий'))}${setRow('Устанавливать автоматически', 'Новый код начнёт работать без просмотра. Версии с дополнительными разрешениями всегда ждут подтверждения.', toggle('puAuto', p.AutoUpdate, 'Устанавливать автоматически'))}${setRow('Предварительные версии', 'Предлагать версии вида 2.0.0-rc.1.', toggle('puPre', p.Previews, 'Предварительные версии'))}</div>`) : ''}
-${p.Versions?.length ? block('Версии', `<div class="tableWrap"><table class="files"><thead><tr><th>Версия</th><th>Источник</th><th>Установлена</th><th></th></tr></thead><tbody>${p.Versions.map((v) => `<tr><td><b>${esc(v.Version)}</b>${v.Current ? ' <span class="okText">текущая</span>' : ''}<small class="muted" title="${v.Hash}">SHA-256 ${v.Hash.slice(0, 12)}, ${size(v.Size)}</small></td><td>${plugSource(v.Source)} ${plugRef(v.Source)}</td><td>${stamp(v.Installed)}<small class="muted">${esc(v.InstalledBy)}</small></td><td>${!v.Current && manage ? `<button class="ghost" data-plugback="${v.N}" data-v="${esc(v.Version)}">Вернуться</button>` : ''}</td></tr>`).join('')}</tbody></table></div>`) : ''}
-${p.Log?.length ? `<details class="block more"><summary>Журнал операций</summary><ul class="permList">${p.Log.slice(0, 50).map((e) => `<li><b>${plugEvents[e.What] || esc(e.What)}</b><small>${stamp(e.At)}, ${esc(e.By)}${e.Detail ? '. ' + esc(e.Detail) : ''}${e.Error ? `. <span class="badText">${esc(e.Error)}</span>` : ''}</small></li>`).join('')}</ul></details>` : ''}`, true);
+${a ? `<div class="fit ${a.Problem ? 'wait' : 'ok'} plugNew"><span>${esc(a.Version ? 'Доступна версия ' + a.Version : 'Доступны изменения в ветке ' + a.Ref)}${a.Problem ? ': ' + esc(a.Problem) : ''}.${a.Manual ? ' Требуется проверка: ' + esc(a.Manual) + '.' : ''}${a.Permissions?.length ? ` Дополнительные разрешения: ${a.Permissions.map((x) => esc(plugAccess[x]?.[0] || x)).join(', ')}.` : ''}${a.URL ? ` <a href="${esc(a.URL)}" target="_blank" rel="noreferrer">Описание выпуска</a>` : ''}</span>${manage && !a.Problem ? `<button type="button" class="primary" data-plug="update">Обновить</button>` : ''}</div>` : ''}
+<div class="row">${on ? (p.Pages || []).filter((x) => x.placement !== 'dialog').map((x) => `<a class="button primary" href="#plugins/${esc(p.ID)}/ui/${esc(x.id)}">${plugIcon(x.icon, 'chart')}${esc(x.name)}</a>`).join('') : ''}${manage && p.Disabled ? btn('enable', 'Включить', 'play', 'class="primary"') : ''}
+${p.Settings?.length && !p.Removed ? btn('settings', 'Настройки', 'settings') : ''}${btn('readme', 'Описание', 'journal')}
+${manage ? `<button type="button" id="plugMore">${icon('more', 16)}Действия</button>` : ''}${p.Removed && plugHas(p, 'manage') ? btn('purge', 'Удалить данные', 'trash') : ''}</div></div>
+${block('Инструменты', p.Tools.length ? `<ul class="plugTools">${p.Tools.map((t) => `<li><span class="ic">${plugIcon(t.Icon, t.Kind === 'chain' ? 'share' : 'tasks')}</span><div><b>${esc(t.Name)}</b><small>${esc(t.Description || '')}</small><small class="muted">${[t.Kind === 'chain' ? 'цепочка' : '', plugKinds[t.Isolation], t.Hidden ? 'служебный' : ''].filter(Boolean).map(esc).join(', ')}</small></div>${on && t.May && !t.Hidden ? `<a class="button" href="#new/templates/${esc(t.ID)}">Открыть</a>` : ''}</li>`).join('')}</ul>` : '<p class="hint">Доступные инструменты отсутствуют.</p>')}
+${p.Permissions?.length ? block('Разрешения', permGrid(p.Permissions)) : ''}
+${p.Needs?.length ? block('Требования к устройствам', plugNeeds(p, manage)) : ''}
+${manage && p.Uses?.length ? block('Использование', `<ul class="plugParts">${p.Uses.map((u) => `<li><span>${esc(u.Name || u.ID.slice(0, 8))}</span><small>${{ rule: 'правило событий', schedule: 'расписание', template: 'шаблон', chain: 'активная цепочка', task: 'активная задача' }[u.Kind]}</small></li>`).join('')}</ul>`) : ''}
+${manage && p.Source.Kind === 'github' ? block('Обновления', `<div class="setRows">${setRow('Проверка новых версий', p.CheckError ? 'Последняя проверка завершилась ошибкой: ' + esc(p.CheckError) : p.Checked ? 'Выполнена ' + ago(p.Checked) + '.' : 'Выполняется каждые 6 часов.', toggle('puCheck', p.AutoCheck, 'Проверка новых версий'))}${setRow('Автоматическая установка', 'Кроме версий с дополнительными разрешениями.', toggle('puAuto', p.AutoUpdate, 'Автоматическая установка'))}${setRow('Предварительные версии', 'Версии вида 2.0.0-rc.1.', toggle('puPre', p.Previews, 'Предварительные версии'))}</div>`) : ''}
+${p.Versions?.length ? block('Версии', `<div class="tableWrap"><table class="files plugVersions"><thead><tr><th>Версия</th><th>Источник</th><th>Дата установки</th><th></th></tr></thead><tbody>${p.Versions.map((v) => `<tr><td><span><b>${esc(v.Version)}</b>${v.Current ? '<i>текущая</i>' : ''}</span><small class="muted" title="${v.Hash}">SHA-256 ${v.Hash.slice(0, 12)}, ${size(v.Size)}</small></td><td>${plugSource(v.Source)}<small class="muted">${plugRef(v.Source)}</small></td><td>${stamp(v.Installed)}<small class="muted">${esc(v.InstalledBy)}</small></td><td>${!v.Current && manage ? `<button class="ghost" data-plugback="${v.N}" data-v="${esc(v.Version)}">Восстановить</button>` : ''}</td></tr>`).join('')}</tbody></table></div>`) : ''}
+${p.Log?.length ? `<details class="block more"><summary>Журнал операций</summary><ul class="plugParts log">${p.Log.slice(0, 50).map((e) => `<li><span>${plugEvents[e.What] || esc(e.What)}</span><small>${stamp(e.At)}, ${esc(e.By)}${e.Detail ? '. ' + esc(e.Detail) : ''}${e.Error ? `. <span class="badText">${esc(e.Error)}</span>` : ''}</small></li>`).join('')}</ul></details>` : ''}`, true);
   box.onclick = (e) => {
     const b = e.target.closest('[data-plug],[data-plugback],[data-plugtool]');
     if (e.target.closest('#plugMore'))
-      return popMenu([['check', 'Проверить обновления', 'repeat'], ['other', 'Установить другую версию', 'download'], ['access', 'Доступ пользователей', 'users'], null, ['verify', 'Проверить пакет', 'shield'], ['reinstall', 'Переустановить', 'undo'], null, ['delete', 'Удалить', 'trash']].filter((x) => p.Source.Kind === 'github' || x?.[0] !== 'check'), $('plugMore'), (k) => plugAct(p, k));
+      return popMenu(
+        [
+          ['access', 'Доступ пользователей', 'users'],
+          (p.Docs || p.Homepage) && ['site', 'Сайт разработчика', 'external'],
+          null,
+          p.Source.Kind === 'github' && ['check', 'Проверить обновления', 'repeat'],
+          ['other', 'Установить другую версию', 'download'],
+          ['verify', 'Проверить целостность', 'shield'],
+          ['reinstall', 'Переустановить', 'undo'],
+          null,
+          !p.Disabled && ['disable', 'Выключить', 'pause'],
+          ['delete', 'Удалить', 'trash'],
+        ].filter((x) => x === null || x),
+        $('plugMore'),
+        (k) => plugAct(p, k),
+      );
     if (!b) return;
     b.disabled = true;
     (b.dataset.plugback ? plugBack(p, +b.dataset.plugback, b.dataset.v) : b.dataset.plugtool ? plugTool(p, b.dataset) : plugAct(p, b.dataset.plug)).catch(fail).finally(() => (b.disabled = false));
@@ -284,7 +310,7 @@ ${p.Log?.length ? `<details class="block more"><summary>Журнал опера�
     if ($(el))
       $(el).onchange = async (e) => {
         try {
-          if (k === 'AutoUpdate' && e.target.checked && !(await ask('Устанавливать новые версии автоматически?', 'Код новых версий начнёт выполняться без вашего просмотра. Включайте это только для источников, которым полностью доверяете.', 'Включить'))) return void (e.target.checked = false);
+          if (k === 'AutoUpdate' && e.target.checked && !(await ask('Включить автоматическую установку?', 'Код новых версий будет выполняться без предварительной проверки. Рекомендуется только для источников с высоким уровнем доверия.', 'Включить'))) return void (e.target.checked = false);
           await work('plugin-settings', { ID: p.ID, Plugin: { [k]: e.target.checked } });
           plugAgain();
         } catch (err) {
@@ -295,10 +321,16 @@ ${p.Log?.length ? `<details class="block more"><summary>Журнал опера�
 }
 const plugAgain = () => ((templates = null), renderPlugins(true));
 function plugNeeds(p, manage) {
-  return `<ul class="plugTools">${p.Needs.map((n) => {
+  return `<ul class="plugTools needs">${p.Needs.map((n) => {
     const have = Object.entries(n.Have || {}),
-      lack = Object.entries(n.Lack || {});
-    return `<li>${icon(manage && !have.length ? 'help' : 'check', 18)}<div><b>${esc(n.Title || n.Tool)}</b><small>${esc(n.Want)}${n.Platforms?.length ? ', ' + n.Platforms.map(esc).join(', ') : ''}${n.License ? ', ' + esc(n.License) : ''}${n.Homepage ? `, <a href="${esc(n.Homepage)}" target="_blank" rel="noreferrer">сайт</a>` : ''}</small>${manage ? `<ul class="planDevs">${have.map(([d, v]) => `<li><i class="dot idle"></i><span>${esc(d)}</span><small>${esc(v)}${n.Orders?.[d] !== undefined ? ` <button class="link" data-plugtool="remove" data-tool="${esc(n.Tool)}" data-device="${esc(d)}">Убрать</button>` : ''}</small></li>`).join('')}${lack.map(([d, why]) => `<li class="off"><i class="dot paused"></i><span>${esc(d)}</span><small>${esc(n.Orders?.[d] || why)}${n.Install && n.Orders?.[d] === undefined ? ` <button class="link" data-plugtool="install" data-tool="${esc(n.Tool)}" data-device="${esc(d)}">Подготовить</button>` : ''}</small></li>`).join('')}</ul>` : ''}</div></li>`;
+      lack = Object.entries(n.Lack || {}),
+      all = have.length + lack.length;
+    const about = [needWant(n), n.Platforms?.join(', '), n.License].filter(Boolean).map(esc);
+    if (n.Homepage) about.push(`<a href="${esc(n.Homepage)}" target="_blank" rel="noreferrer">сайт</a>`);
+    // Devices are listed when there is something to do about them.
+    const act = (what, d, t) => ` <button class="link" data-plugtool="${what}" data-tool="${esc(n.Tool)}" data-device="${esc(d)}">${t}</button>`;
+    const rows = manage && all ? `<details ${lack.length ? 'open' : ''}><summary>${have.length === all ? 'Доступно на всех устройствах' : have.length ? `Доступно на ${have.length} из ${all} устройств` : 'Недоступно ни на одном устройстве'}</summary><ul class="planDevs">${have.map(([d, v]) => `<li><i class="dot idle"></i><span>${esc(d)}</span><small>${esc(v)}${n.Orders?.[d] !== undefined ? act('remove', d, 'Удалить') : ''}</small></li>`).join('')}${lack.map(([d, why]) => `<li class="off"><i class="dot paused"></i><span>${esc(d)}</span><small>${esc(n.Orders?.[d] || why)}${n.Install && n.Orders?.[d] === undefined ? act('install', d, 'Установить') : ''}</small></li>`).join('')}</ul></details>` : '';
+    return `<li><span class="ic ${manage && all && !have.length ? 'bad' : ''}">${icon(manage && all && !have.length ? 'close' : 'check', 18)}</span><div><b>${esc(needName(n))}</b>${about.length ? `<small class="muted">${about.join(', ')}</small>` : ''}${rows}</div></li>`;
   }).join('')}</ul>`;
 }
 async function plugTool(p, d) {
@@ -309,14 +341,14 @@ async function plugTool(p, d) {
   }
   const dev = data.Nodes.find((x) => x.Name === d.device),
     x = n.Install[`${dev?.OS}-${dev?.Arch || 'amd64'}`];
-  if (!x) throw Error(`Для этого устройства плагин не предлагает установку. Установите ${n.Title || n.Tool} самостоятельно`);
-  if (!(await ask(`Подготовить ${n.Title || n.Tool} на устройстве ${d.device}?`, `Агент загрузит ${x.url}, проверит SHA-256 ${x.sha256} и будет запускать программу без изоляции. Лицензия: ${n.License || 'не указана'}.`, 'Загрузить'))) return;
+  if (!x) throw Error(`Файл для платформы этого устройства отсутствует. Программа ${needName(n)} устанавливается вручную`);
+  if (!(await ask(`Установить ${needName(n)} на устройство ${d.device}?`, `Источник: ${x.url}. SHA-256: ${x.sha256}. Лицензия: ${n.License || 'не указана'}. Программа выполняется без изоляции.`, 'Установить'))) return;
   await work('plugin-tool-install', { ID: p.ID, Plugin: { Tool: d.tool, Device: d.device, Hash: x.sha256 } });
-  toast('Устройство начнёт загрузку в течение нескольких секунд');
+  toast('Загрузка поставлена в очередь');
   plugAgain();
 }
 async function plugBack(p, n, v) {
-  if (!(await ask(`Вернуться к версии ${v}?`, 'Новые запуски будут использовать эту версию. Уже принятые задачи продолжатся со своей. Автоматическая установка обновлений выключится.', 'Вернуться'))) return;
+  if (!(await ask(`Восстановить версию ${v}?`, 'Версия применяется к новым запускам; принятые задачи завершаются с прежней. Автоматическая установка обновлений отключается.', 'Восстановить'))) return;
   await work('plugin-rollback', { ID: p.ID, Version: n });
   toast(`Текущая версия: ${v}`);
   plugAgain();
@@ -324,34 +356,35 @@ async function plugBack(p, n, v) {
 const usesText = (u) => {
   const n = (k) => u.Uses.filter((x) => x.Kind === k).length;
   const list = [[n('rule'), 'правило', 'правила', 'правил'], [n('schedule'), 'расписание', 'расписания', 'расписаний'], [n('template'), 'шаблон', 'шаблона', 'шаблонов']].filter(([c]) => c).map((x) => count(...x));
-  return (list.length ? `Инструменты используют: ${list.join(', ')}; их запуски начнут завершаться ошибкой. ` : '') + (u.Active ? `Активных запусков: ${u.Active}, они продолжатся. ` : '');
+  return (list.length ? `Связанные объекты: ${list.join(', ')}. Их запуски будут завершаться ошибкой. ` : '') + (u.Active ? `Активные запуски (${u.Active}) будут завершены. ` : '');
 };
 async function plugAct(p, what) {
   const ID = p.ID;
+  if (what === 'site') return void window.open(p.Docs || p.Homepage, '_blank', 'noopener,noreferrer');
   if (what === 'enable') {
     await work('plugin-enable', { ID });
     toast('Плагин включён');
   } else if (what === 'disable') {
     const u = await work('plugin-uses', { ID });
-    if (!(await ask('Выключить плагин?', usesText(u) + 'Инструменты и страницы станут недоступны. Настройки, история и результаты сохранятся.', 'Выключить'))) return;
+    if (!(await ask('Выключить плагин?', usesText(u) + 'Инструменты и страницы станут недоступны. Настройки, история и результаты сохраняются.', 'Выключить'))) return;
     await work('plugin-disable', { ID });
     toast('Плагин выключен');
   } else if (what === 'check') {
     const r = await work('plugin-check', { ID });
-    toast(r.Available ? 'Найдена новая версия' : 'Установлена последняя версия');
+    toast(r.Available ? 'Обнаружена новая версия' : 'Установлена актуальная версия');
   } else if (what === 'update') {
-    toast('Загрузка новой версии');
+    toast('Проверка новой версии');
     return consentDialog(await work('plugin-preview', { Plugin: { Source: { ...p.Source, RefKind: p.Available.RefKind, Ref: p.Available.Ref } } }, 600000));
   } else if (what === 'other') return installDialog(p.Source.Repo || '', { ...p.Source, Ref: '' });
   else if (what === 'verify') {
     const r = await work('plugin-verify', { ID }, 600000);
-    return r.OK ? toast('Пакет исправен') : ask('Пакет повреждён или недоступен', r.Error + '. Переустановка вернёт то же содержимое.', 'Переустановить').then((y) => y && plugAct(p, 'reinstall'));
+    return r.OK ? toast('Целостность пакета подтверждена') : ask('Пакет повреждён или недоступен', r.Error + '. Переустановка восстанавливает то же содержимое.', 'Переустановить').then((y) => y && plugAct(p, 'reinstall'));
   } else if (what === 'reinstall') {
     await work('plugin-reinstall', { ID }, 600000);
     toast('Пакет восстановлен');
   } else if (what === 'readme') {
     const { Text } = await work('plugin-file', { ID, Plugin: { File: 'README.md' } }).catch(() => ({ Text: '' }));
-    return modal('Документация: ' + p.Name, Text ? `<pre class="readme">${esc(Text)}</pre>` : '<p class="quiet">В пакете нет README.</p>');
+    return modal('Описание: ' + p.Name, Text ? `<pre class="readme">${esc(Text)}</pre>` : '<p class="quiet">Описание отсутствует.</p>');
   } else if (what === 'settings') {
     return formModal('Настройки: ' + p.Name, `<form class="grid" id="plugSet"><div class="grid paramGrid">${paramForm(p.Settings, p.Values || {})}</div><div class="actions"><button class="primary">Сохранить</button></div></form>`, async () => {
       try {
@@ -361,13 +394,13 @@ async function plugAct(p, what) {
         return;
       }
       closeLayer($('modal'));
-      toast('Настройки сохранены. Они действуют для новых запусков');
+      toast('Настройки сохранены и применяются к новым запускам');
       plugAgain();
     });
   } else if (what === 'access') return plugAccessDialog(p);
   else if (what === 'delete') {
     const u = await work('plugin-uses', { ID });
-    const d = over('Удалить плагин?', `<form class="grid"><p>${esc(usesText(u))}Задачи, результаты и файлы сохранятся.</p><label class="check"><input type="checkbox" name="all">Удалить также настройки и данные плагина</label><div class="actions"><button type="button" class="ghost" data-no>Отмена</button><button class="danger">Удалить</button></div></form>`);
+    const d = over('Удалить плагин?', `<form class="grid"><p>${esc(usesText(u))}Задачи, результаты и файлы сохраняются.</p><label class="check"><input type="checkbox" name="all">Удалить настройки и данные плагина</label><div class="actions"><button type="button" class="ghost" data-no>Отмена</button><button class="danger">Удалить</button></div></form>`);
     d.querySelector('[data-no]').onclick = () => d.close();
     d.querySelector('form').onsubmit = async (e) => {
       e.preventDefault();
@@ -384,30 +417,53 @@ async function plugAct(p, what) {
     };
     return;
   } else if (what === 'purge') {
-    if (!(await ask('Удалить данные плагина?', 'Настройки и сохранённые значения страниц будут удалены. Результаты задач и файлы останутся.', 'Удалить'))) return;
+    if (!(await ask('Удалить данные плагина?', 'Удаляются настройки и данные страниц. Результаты задач и файлы сохраняются.', 'Удалить'))) return;
     const r = await work('plugin-purge', { ID });
-    toast(r?.Waits ? 'Данные удалены. Запись исчезнет после завершения активных запусков' : 'Данные удалены');
+    toast(r?.Waits ? 'Данные удалены. Запись о плагине удаляется после завершения активных запусков' : 'Данные удалены');
     plugKey = '';
     return go('plugins');
   }
   plugAgain();
 }
+// One person at a time: a table of people by tools fits no window.
 function plugAccessDialog(p) {
   const users = [{ ID: '*', Name: 'Все пользователи' }, ...(data.Hosting?.Tenants || [])];
-  const cols = [['view', 'Просмотр'], ['run', 'Все инструменты'], ...p.Tools.filter((t) => !t.Hidden).map((t) => ['run:' + t.Tool, t.Name]), ['configure', 'Настройка']];
-  const hidden = Object.keys(p.Access || {}).filter((id) => !users.some((u) => u.ID === id)).length;
-  formModal('Доступ: ' + p.Name, `<form class="grid"><div class="tableWrap"><table class="files access"><thead><tr><th>Пользователь</th>${cols.map(([, n]) => `<th>${esc(n)}</th>`).join('')}</tr></thead><tbody>${users.map((u) => `<tr><td>${esc(u.Name)}</td>${cols.map(([k, n]) => `<td><input type="checkbox" data-who="${esc(u.ID)}" value="${esc(k)}" aria-label="${esc(u.Name)}: ${esc(n)}" ${p.Access?.[u.ID]?.includes(k) ? 'checked' : ''}></td>`).join('')}</tr>`).join('')}</tbody></table></div>${hidden ? `<p class="fit wait slim">Есть назначения, которых нет в таблице: ${count(hidden, 'пользователь', 'пользователя', 'пользователей')}. Они сохранятся без изменений.</p>` : ''}<p class="hint">Право запуска не требует права на собственный код: версия подтверждена при установке. Задачи пользователей выполняются только на открытых для них устройствах.</p><div class="actions"><button class="primary">Сохранить</button></div></form>`, async () => {
-    // Only what was changed here: the table may show less than there is, and
+  const tools = p.Tools.filter((t) => !t.Hidden).map((t) => ['run:' + t.Tool, t.Name]);
+  const own = (id) => new Set(p.Access?.[id] || []);
+  const now = Object.fromEntries(users.map((u) => [u.ID, own(u.ID)])); // as it will be
+  const hidden = Object.keys(p.Access || {}).filter((id) => !now[id]).length;
+  const box = (who, k, t, on, off) => `<label class="check"><input type="checkbox" data-who="${esc(who)}" value="${esc(k)}" ${on ? 'checked' : ''} ${off ? 'disabled' : ''}>${esc(t)}</label>`;
+  formModal('Доступ: ' + p.Name, `<form class="grid"><label ${users.length > 1 ? '' : 'hidden'}>Пользователь<select id="paWho"></select></label><div id="paBox" class="grid"></div>${hidden ? `<p class="hint">Не отображаются назначения других пользователей: ${hidden}. Они сохраняются без изменений.</p>` : ''}<div class="actions"><button class="primary">Сохранить</button></div></form>`, async () => {
+    // Only what was changed here: the form may show less than there is, and
     // somebody else may be changing the rest.
     const Changed = {};
-    for (const x of $('modalBody').querySelectorAll('[data-who]')) if (x.checked !== x.defaultChecked) (Changed[x.dataset.who] ||= {})[x.value] = x.checked;
+    for (const [who, rights] of Object.entries(now)) {
+      const was = own(who);
+      for (const k of new Set([...was, ...rights])) if (was.has(k) !== rights.has(k)) (Changed[who] ||= {})[k] = rights.has(k);
+    }
     await work('plugin-access', { ID: p.ID, Plugin: { Changed } });
     closeLayer($('modal'));
-    toast('Доступ сохранён');
+    toast('Права доступа сохранены');
     plugAgain();
   });
+  const paint = (who) => {
+    const r = now[who],
+      all = r.has('run'),
+      // What everybody has needs no mark of its own.
+      common = who === '*' ? new Set() : now['*'];
+    put($('paWho'), users.map((u) => opt(u.ID, u.Name + (now[u.ID].size ? ' — доступ предоставлен' : ''), who)).join(''), true);
+    const row = (k, t) => box(who, k, t + (common.has(k) ? ' (предоставлено всем)' : ''), r.has(k) || common.has(k), common.has(k));
+    put($('paBox'), `${users.length > 1 ? '' : '<p class="lbl2">Все пользователи</p>'}<fieldset class="plain"><legend>Запуск</legend>${row('run', 'Все инструменты')}${tools.map(([k, t]) => (all || common.has('run') ? box(who, k, t, true, true) : row(k, t))).join('')}</fieldset><fieldset class="plain"><legend>Управление</legend>${row('view', 'Просмотр карточки')}${row('configure', 'Изменение настроек')}</fieldset>`, true);
+  };
+  $('paWho').onchange = (e) => paint(e.target.value);
+  $('paBox').onchange = (e) => {
+    const x = e.target.closest('[data-who]');
+    now[x.dataset.who][x.checked ? 'add' : 'delete'](x.value);
+    paint(x.dataset.who);
+  };
+  const first = users.find((u) => now[u.ID].size) || users[0];
+  paint(first.ID);
 }
-document.addEventListener('click', (e) => e.target.closest('[data-plug-add]') && installDialog());
 
 /* Access to GitHub */
 async function gitPage(box, sub, state, code) {
@@ -420,14 +476,14 @@ async function gitPage(box, sub, state, code) {
     put(box, loading, true);
     try {
       const r = await work('github-finish', { GitHub: { State: state, Code: code } });
-      if (r.Install) note = `<div class="fit ok plugNew"><span>Приложение создано. Выберите репозитории, которые будет видеть Орбита.</span><a class="button primary" href="${esc(r.Install)}">Выбрать репозитории</a></div>`;
+      if (r.Install) note = `<div class="fit ok plugNew"><span>Приложение создано. Необходимо выбрать доступные ему репозитории.</span><a class="button primary" href="${esc(r.Install)}">Выбрать репозитории</a></div>`;
       else toast(r.Login ? 'Вход выполнен: ' + r.Login : 'GitHub подключён');
     } catch (e) {
       note = `<p class="fit bad">${esc(e.message)}</p>`;
     }
   } else if (sub === 'refused') {
     at('#plugins/github');
-    note = '<p class="fit wait">GitHub не подтвердил подключение. Повторите его.</p>';
+    note = '<p class="fit wait">Подключение не подтверждено на стороне GitHub.</p>';
   }
   let list = await work('github-connections').catch((e) => ((note += `<p class="fit bad">${esc(e.message)}</p>`), []));
   if (sub === 'installed') {
@@ -439,14 +495,15 @@ async function gitPage(box, sub, state, code) {
   if (!location.hash.startsWith('#plugins/github')) return;
   const users = data.Hosting?.Tenants || [],
     owner = role !== 'tenant';
-  put(box, `<p class="ntBack"><a href="#plugins">${icon('undo', 16)}Плагины</a><b>Подключения GitHub</b></p>${note}
-<p class="lead">Нужны только для приватных репозиториев. Ключи хранятся на Main в зашифрованном виде и не передаются устройствам и страницам плагинов.</p>
-${owner ? `<div class="row"><button class="primary" data-git="app">${icon('git', 16)}Подключить GitHub</button><button data-git="own">Указать своё приложение</button><button class="ghost" data-git="token">Использовать токен</button></div>` : ''}
+  put(box, `<div class="plugTop"><p class="ntBack"><a href="#plugins">${icon('undo', 16)}Плагины</a></p><h1>Подключения GitHub</h1>${note}
+<p class="lead">Предназначены для установки плагинов из приватных репозиториев. Ключи хранятся на Main в зашифрованном виде.</p>
+${owner ? `<div class="row"><button class="primary" data-git="app">${icon('git', 16)}Подключить GitHub</button><button id="gitMore">${icon('more', 16)}Другие способы</button></div>` : ''}</div>
 <div class="plugConns">${list.map((c) => `<article class="autoCard"><div><b>${esc(c.Name)}</b><small>${c.Kind === 'app' ? 'GitHub App' : 'Токен'}${c.Account ? ', ' + esc(c.Account) : ''}${c.Checked ? '. Проверено ' + ago(c.Checked) : ''}</small>${c.Error ? `<small class="badText">${esc(c.Error)}</small>` : ''}
-${c.Manage && c.Kind === 'app' ? (c.Installs?.length ? c.Installs.map((i) => `<small>${esc(i.Account)}: ${i.Selection === 'all' ? 'все репозитории' : 'выбранные репозитории'}${i.Suspended ? ', <span class="badText">приостановлено</span>' : ''} ${i.URL ? `<a href="${esc(i.URL)}" target="_blank" rel="noreferrer">Изменить в GitHub</a>` : ''}</small>`).join('') : '<small class="warnText">Репозитории ещё не выбраны.</small>') : ''}
-${c.Manage && c.Users?.length ? `<small>Доступ: ${c.Users.map((u) => esc(ownerName(u))).join(', ')}</small>` : ''}${c.Login ? `<small>Вы вошли как ${esc(c.Login)}</small>` : ''}</div>
-<div class="ops">${c.Install ? `<a class="button" href="${esc(c.Install)}">Выбрать репозитории</a>` : ''}<button class="ghost" data-git="repos" data-id="${c.ID}">Репозитории</button>${c.Manage ? `<button class="ghost" data-git="refresh" data-id="${c.ID}">Обновить</button>${users.length ? `<button class="ghost" data-git="users" data-id="${c.ID}">Доступ</button>` : ''}<button class="ghost danger" data-git="remove" data-id="${c.ID}">Удалить</button>` : c.CanLogin ? `<button data-git="${c.Login ? 'logout' : 'login'}" data-id="${c.ID}">${c.Login ? 'Выйти' : 'Войти в GitHub'}</button>` : ''}</div></article>`).join('') || '<p class="quiet">Подключений нет.</p>'}</div>`, true);
+${c.Manage && c.Kind === 'app' ? (c.Installs?.length ? c.Installs.map((i) => `<small>${esc(i.Account)}: ${i.Selection === 'all' ? 'все репозитории' : 'выбранные репозитории'}${i.Suspended ? ', <span class="badText">приостановлено</span>' : ''} ${i.URL ? `<a href="${esc(i.URL)}" target="_blank" rel="noreferrer">Изменить в GitHub</a>` : ''}</small>`).join('') : '<small class="warnText">Репозитории не выбраны.</small>') : ''}
+${c.Manage && c.Users?.length ? `<small>Доступ: ${c.Users.map((u) => esc(ownerName(u))).join(', ')}</small>` : ''}${c.Login ? `<small>Учётная запись: ${esc(c.Login)}</small>` : ''}</div>
+<div class="ops">${c.Install ? `<a class="button" href="${esc(c.Install)}">Выбрать репозитории</a>` : ''}<button class="ghost" data-git="repos" data-id="${c.ID}">Репозитории</button>${c.Manage ? `<button class="ghost" data-git="refresh" data-id="${c.ID}">Обновить</button>${users.length ? `<button class="ghost" data-git="users" data-id="${c.ID}">Доступ</button>` : ''}<button class="ghost danger" data-git="remove" data-id="${c.ID}">Удалить</button>` : c.CanLogin ? `<button data-git="${c.Login ? 'logout' : 'login'}" data-id="${c.ID}">${c.Login ? 'Выйти' : 'Войти в GitHub'}</button>` : ''}</div></article>`).join('') || '<p class="hint">Подключения отсутствуют.</p>'}</div>`, true);
   box.onclick = async (e) => {
+    if (e.target.closest('#gitMore')) return popMenu([['own', 'Существующее приложение GitHub', 'git'], ['token', 'Токен доступа', 'key']], $('gitMore'), (k) => gitAct(k, null, users));
     const b = e.target.closest('[data-git]');
     if (!b) return;
     b.disabled = true;
@@ -463,18 +520,18 @@ async function gitAct(what, c, users) {
   const again = () => renderPlugins(true),
     Origin = data.Settings?.PublicURL || location.origin;
   if (what === 'app')
-    return formModal('Подключить GitHub', `<form class="grid"><p>GitHub создаст приложение для этого кластера с правом только читать содержимое. Затем вы выберете репозитории.</p><label>Организация<input id="gaOrg" placeholder="Личный аккаунт" autocomplete="off" spellcheck="false"></label><label>Название приложения<input id="gaName" maxlength="34" placeholder="Подберётся автоматически" autocomplete="off"></label><p class="hint">Вы вернётесь по адресу ${esc(Origin)}. Он должен открываться в этом браузере${Origin !== location.origin ? '; сейчас панель открыта по другому адресу, поэтому после возврата потребуется войти и начать заново. Откройте панель по этому адресу' : ''}.</p><div class="actions"><button class="primary">Продолжить</button></div></form>`, async () => {
+    return formModal('Подключить GitHub', `<form class="grid"><p class="hint">Для кластера создаётся приложение GitHub с правом чтения содержимого. Доступные репозитории выбираются на следующем шаге. Требуется предварительный вход в GitHub в этом браузере.</p><label>Организация<input id="gaOrg" placeholder="Личный аккаунт" autocomplete="off" spellcheck="false"></label><label>Название приложения<input id="gaName" maxlength="34" placeholder="Назначается автоматически" autocomplete="off"></label>${Origin !== location.origin ? `<p class="fit wait">Возврат выполняется по публичному адресу ${esc(Origin)}. Для завершения подключения панель должна быть открыта по этому адресу.</p>` : ''}<div class="actions"><button class="primary">Продолжить</button></div></form>`, async () => {
       const r = await work('github-app-start', { GitHub: { Origin, Org: $('gaOrg').value.trim(), Name: $('gaName').value.trim() } });
       location.assign(r.URL);
     });
   if (what === 'own')
-    return formModal('Своё приложение GitHub', `<form class="grid"><p class="hint">Создайте GitHub App с правом Contents: read, установите его на репозитории и создайте закрытый ключ. Адрес возврата для входа пользователей: <code>${esc(Origin)}/github/callback</code></p><label>App ID<input id="goID" type="number" min="1" required></label><label>Закрытый ключ (.pem)<textarea id="goKey" rows="5" required autocomplete="off" spellcheck="false"></textarea></label><label>Client secret<input id="goSecret" type="password" autocomplete="off" placeholder="Только для входа других пользователей"></label><div class="actions"><button class="primary">Подключить</button></div></form>`, async () => {
+    return formModal('Существующее приложение GitHub', `<form class="grid"><p class="hint">Требуется GitHub App с правом Contents: read, установленное для выбранных репозиториев. Адрес возврата (Callback URL): <code>${esc(Origin)}/github/callback</code></p><label>App ID<input id="goID" type="number" min="1" required></label><label>Закрытый ключ (.pem)<textarea id="goKey" rows="5" required autocomplete="off" spellcheck="false"></textarea></label><label>Client secret<input id="goSecret" type="password" autocomplete="off" placeholder="Необходим для входа других пользователей"></label><div class="actions"><button class="primary">Подключить</button></div></form>`, async () => {
       await work('github-app-add', { GitHub: { AppID: +$('goID').value, Key: $('goKey').value, Secret: $('goSecret').value } });
       closeLayer($('modal'));
       again();
     });
   if (what === 'token')
-    return formModal('Доступ по токену', `<form class="grid"><p class="hint">Запасной способ. Создайте fine-grained токен: только нужные репозитории, право Contents: read.</p><label>Название<input id="gtName" maxlength="60"></label><label>Токен<input id="gtToken" type="password" required autocomplete="off" placeholder="github_pat_…"></label><div class="actions"><button class="primary">Подключить</button></div></form>`, async () => {
+    return formModal('Токен доступа', `<form class="grid"><p class="hint">Требуется fine-grained токен с правом Contents: read для выбранных репозиториев.</p><label>Название<input id="gtName" maxlength="60"></label><label>Токен<input id="gtToken" type="password" required autocomplete="off" placeholder="github_pat_…"></label><div class="actions"><button class="primary">Подключить</button></div></form>`, async () => {
       await work('github-token-add', { GitHub: { Name: $('gtName').value, Token: $('gtToken').value } });
       closeLayer($('modal'));
       again();
@@ -483,7 +540,7 @@ async function gitAct(what, c, users) {
     modal('Репозитории: ' + c.Name, loading);
     const list = await work('github-repos', { ID: c.ID });
     show($('modal'), 'Репозитории: ' + c.Name, `<div class="picker"><input type="search" id="grQ" placeholder="Найти" aria-label="Найти"><div class="pickList" id="grList"></div></div>`);
-    const paint = () => put($('grList'), list.filter((r) => r.full_name.toLowerCase().includes($('grQ').value.toLowerCase())).slice(0, 200).map((r) => `<button type="button" class="pickRow" data-repo="${esc(r.full_name)}">${icon('git', 16)}<span>${esc(r.full_name)}</span><small>${r.private ? 'приватный' : ''}</small></button>`).join('') || '<p class="quiet">Репозиториев нет.</p>', true);
+    const paint = () => put($('grList'), list.filter((r) => r.full_name.toLowerCase().includes($('grQ').value.toLowerCase())).slice(0, 200).map((r) => `<button type="button" class="pickRow" data-repo="${esc(r.full_name)}">${icon('git', 16)}<span>${esc(r.full_name)}</span><small>${r.private ? 'приватный' : ''}</small></button>`).join('') || '<p class="quiet">Репозитории отсутствуют.</p>', true);
     paint();
     $('grQ').oninput = paint;
     $('grList').onclick = (e) => {
@@ -494,13 +551,13 @@ async function gitAct(what, c, users) {
   }
   if (what === 'refresh') await work('github-refresh', { ID: c.ID });
   if (what === 'users')
-    return formModal('Доступ: ' + c.Name, `<form class="grid"><p class="hint">Пользователь с правом управления плагинами увидит через подключение только те репозитории, которые GitHub открывает ему самому.</p>${users.map((u) => `<label class="check"><input type="checkbox" name="gu" value="${esc(u.ID)}" ${c.Users?.includes(u.ID) ? 'checked' : ''}>${esc(u.Name)}</label>`).join('')}<div class="actions"><button class="primary">Сохранить</button></div></form>`, async () => {
+    return formModal('Доступ: ' + c.Name, `<form class="grid"><p class="hint">Пользователям с правом управления плагинами доступны только репозитории, открытые их учётным записям GitHub.</p>${users.map((u) => `<label class="check"><input type="checkbox" name="gu" value="${esc(u.ID)}" ${c.Users?.includes(u.ID) ? 'checked' : ''}>${esc(u.Name)}</label>`).join('')}<div class="actions"><button class="primary">Сохранить</button></div></form>`, async () => {
       await work('github-users', { ID: c.ID, GitHub: { Users: [...document.querySelectorAll('[name=gu]:checked')].map((x) => x.value) } });
       closeLayer($('modal'));
       again();
     });
   if (what === 'remove') {
-    if (!(await ask('Удалить подключение?', 'Орбита забудет ключи. Установленные плагины продолжат работать, но не будут обновляться из приватных репозиториев. Приложение на GitHub останется: удалите его там, если оно больше не нужно.', 'Удалить'))) return;
+    if (!(await ask('Удалить подключение?', 'Ключи удаляются с Main. Установленные плагины сохраняются, но обновление из приватных репозиториев становится недоступно. Приложение на стороне GitHub удаляется отдельно.', 'Удалить'))) return;
     await work('github-remove', { ID: c.ID });
   }
   if (what === 'login') return location.assign((await work('github-user-start', { ID: c.ID, GitHub: { Origin } })).URL);
@@ -513,7 +570,7 @@ async function pagePage(box, id, page) {
   box._card = '';
   const p = (data.Plugins || []).find((x) => x.ID === id),
     x = p?.Pages?.find((y) => y.ID === page);
-  if (!x) return put(box, '<p class="quiet">Страница недоступна: плагин выключен, удалён или у вас нет права на него. <a href="#plugins">Все плагины</a></p>', true);
+  if (!x) return put(box, '<p class="quiet">Страница недоступна: плагин выключен, удалён или отсутствуют права доступа. <a href="#plugins">Все плагины</a></p>', true);
   document.title = x.Name + ' · Орбита';
   put(box, `<header class="plugHead"><h1>${esc(x.Name)}</h1><a class="muted" href="#plugins/${esc(id)}">${esc(p.Name)}</a></header><div class="plugFrame" id="plugFrame" data-own></div>`, true);
   const files = pageFiles?.page === id + '/' + page ? pageFiles.files : [];
@@ -584,7 +641,7 @@ function frameHost(box, { plugin, page, files = [], context = null, finish }) {
   const over1 = (text) => {
     host.close();
     box.replaceChildren();
-    put(box, `<div class="quiet"><p>${esc(text)}</p><button class="primary">Открыть заново</button></div>`, true);
+    put(box, `<div class="quiet"><p>${esc(text)}</p><button class="primary">Открыть повторно</button></div>`, true);
     box.querySelector('button').onclick = () => {
       box.replaceChildren();
       box._html = undefined;
@@ -740,11 +797,11 @@ const clipText = (v, n) => (typeof v === 'string' ? v : '').slice(0, n);
 // pickForPage: the person chooses, and only then the page learns about a file.
 function pickForPage(title, who, folder, types) {
   return new Promise((ok) => {
-    const d = over(title || (folder ? 'Папка хранилища' : 'Файл хранилища'), `<div class="picker"><p class="hint">Доступ к выбранному получит плагин «${esc(who)}».</p><input type="search" placeholder="Найти" aria-label="Найти"><div class="pickList"></div></div>`);
+    const d = over(title || (folder ? 'Папка хранилища' : 'Файл хранилища'), `<div class="picker"><p class="hint">Доступ предоставляется плагину «${esc(who)}».</p><input type="search" placeholder="Найти" aria-label="Найти"><div class="pickList"></div></div>`);
     const box = d.querySelector('.pickList');
     let chosen = '';
     const fits = (x) => !types?.length || folder || types.includes(x.Name.split('.').pop().toLowerCase());
-    itemSearch(d.querySelector('input'), box, folder, (x) => (fits(x) ? pickItemRow(x) : ''), 'Подходящих файлов нет.');
+    itemSearch(d.querySelector('input'), box, folder, (x) => (fits(x) ? pickItemRow(x) : ''), 'Подходящие файлы отсутствуют.');
     box.onclick = (e) => {
       const b = e.target.closest('[data-ps]');
       if (b) (chosen = b.dataset.ps), d.close();

@@ -145,8 +145,7 @@ ${section(
 ${section(
   'integrations',
   'Интеграции',
-  setRow('GitHub', 'Доступ к приватным репозиториям для установки плагинов: GitHub App этого кластера с правом только на чтение. Хостинг использует собственные подключения проектов.', `<a class="button" href="#plugins/github">${icon('git', 16)}Подключить GitHub</a>`) +
-    setRow('Плагины', '', `<a class="button" href="#plugins">${icon('share', 16)}Открыть плагины</a>`),
+  setRow('GitHub', 'Установка плагинов из приватных репозиториев.', `<a class="button" href="#plugins/github">${icon('git', 16)}Подключения</a>`),
 )}
 ${section(
   'security',

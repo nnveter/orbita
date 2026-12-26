@@ -37,7 +37,7 @@ async function analyze() {
     range = null;
     $('shot').hidden = true;
     $('result').hidden = false;
-    say(`Проанализировано: ${data.name}`);
+    say('Анализ завершён');
     draw();
   } catch (e) {
     say(e.message, true);
@@ -156,7 +156,7 @@ $('frame').onclick = async () => {
   $('frame').disabled = true;
   try {
     const r = await tools.run('frame', { source: file.id, at: +chosen().from.toFixed(2) });
-    say('Извлекается кадр');
+    say('Извлечение кадра');
     const done = await runs.wait(r.id);
     const image = done.files[0];
     $('shot').hidden = false;

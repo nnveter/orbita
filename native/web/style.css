@@ -9095,6 +9095,10 @@ table.jobs.full tbody tr {
 }
 
 /* Plugins */
+/* Of the section and its page only the page is marked. */
+nav:has(#navPages [aria-current]) #navPluginsLink:not(:hover) {
+  background: none;
+}
 #navPages {
   display: contents;
   & a.sub {
@@ -9115,7 +9119,7 @@ table.jobs.full tbody tr {
   background: none;
 }
 .tags i.new,
-.permList i.new {
+.permGrid i.new {
   color: var(--accent);
   font-style: normal;
 }
@@ -9157,54 +9161,168 @@ table.jobs.full tbody tr {
   justify-content: space-between;
 }
 .plugTools,
-.permList,
+.permGrid,
+.plugParts,
 .codeList {
   display: grid;
-  gap: 0;
   margin: 0;
   padding: 0;
   list-style: none;
 }
-.permList li,
 .plugTools > li {
+  display: grid;
+  grid-template-columns: 38px minmax(0, 1fr) auto;
+  gap: 14px;
+  align-items: center;
+  padding: 14px 0;
+  border-top: 1px solid var(--line);
+  &:first-child {
+    padding-top: 4px;
+    border-top: 0;
+  }
+  & > .ic {
+    display: grid;
+    align-self: start;
+    place-items: center;
+    width: 38px;
+    height: 38px;
+    border-radius: 10px;
+    background: var(--accent-soft);
+    color: var(--accent);
+  }
+  & > div {
+    display: grid;
+    gap: 2px;
+  }
+  & small {
+    color: var(--ink);
+    font-weight: 500;
+    &.muted {
+      color: var(--muted);
+    }
+  }
+}
+.plugTools.needs > li {
+  grid-template-columns: 22px minmax(0, 1fr);
+  align-items: start;
   padding: 10px 0;
+  & > .ic {
+    width: 22px;
+    height: 22px;
+    background: none;
+    color: var(--ok);
+    &.bad {
+      color: var(--bad);
+    }
+  }
+  & summary {
+    color: var(--muted);
+    font-size: 13px;
+    cursor: pointer;
+  }
+  & .planDevs {
+    max-width: 640px;
+    margin-top: 6px;
+  }
+}
+.permGrid {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr));
+  gap: 14px 28px;
+  & li {
+    display: grid;
+    gap: 2px;
+    align-content: start;
+  }
+  & small {
+    color: var(--muted);
+  }
+  & .risky b {
+    color: var(--warn);
+  }
+}
+.plugParts li {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 16px;
+  justify-content: space-between;
+  padding: 7px 0;
   border-top: 1px solid var(--line);
   &:first-child {
     border-top: 0;
   }
-}
-.permList li {
-  display: grid;
-  gap: 2px;
   & small {
     color: var(--muted);
   }
-  &.risky b {
-    color: var(--warn);
-  }
 }
-.plugTools > li {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
-  gap: 12px;
-  align-items: start;
+.plugVersions {
+  & td:last-child {
+    text-align: right;
+  }
+  & td > span {
+    display: flex;
+    gap: 8px;
+    align-items: baseline;
+  }
+  & i {
+    color: var(--ok);
+    font-size: 12px;
+    font-style: normal;
+  }
   & small {
     display: block;
-  }
-  & .planDevs {
-    margin-top: 6px;
   }
 }
 .codeList code {
   overflow-wrap: anywhere;
 }
 .plugConsent {
-  & h3 {
-    margin: 6px 0 -8px;
+  & .fit {
+    margin: 0;
   }
-  & code {
+  & section {
+    display: grid;
+    gap: 10px;
+    padding-top: 4px;
+  }
+  & h3 {
+    margin: 0;
+    color: var(--ink);
+    font-size: 14px;
+  }
+  & code,
+  & dd {
     overflow-wrap: anywhere;
   }
+  & .permGrid {
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 230px), 1fr));
+    gap: 12px 20px;
+  }
+  /* The decision stays in sight however long the list is. */
+  & .actions {
+    position: sticky;
+    bottom: -24px;
+    z-index: 1;
+    margin: 0 -24px -24px;
+    padding: 14px 24px;
+    border-top: 1px solid var(--line);
+    background: var(--surface);
+  }
+}
+#modal:has(.plugConsent) {
+  width: min(680px, calc(100vw - 24px));
+}
+@media (width < 520px) {
+  .plugConsent .actions {
+    margin-inline: -18px;
+    padding-inline: 18px;
+  }
+}
+.plugTop .fit {
+  margin: 0;
+}
+.fit.bad {
+  background: color-mix(in srgb, var(--bad) 10%, transparent);
+  color: var(--bad);
 }
 pre.readme {
   max-height: 60vh;
@@ -9226,9 +9344,6 @@ pre.readme {
   gap: 12px;
   grid-template-columns: repeat(auto-fill, minmax(min(100%, 340px), 1fr));
   margin-top: 18px;
-}
-#pluginsBody > .row {
-  margin-top: 14px;
 }
 .plugHead {
   display: flex;
@@ -9259,7 +9374,7 @@ pre.readme {
     height: calc(100dvh - 190px);
   }
   .plugTools > li {
-    grid-template-columns: auto minmax(0, 1fr);
+    grid-template-columns: 38px minmax(0, 1fr);
     & > a.button {
       grid-column: 2;
       justify-self: start;
