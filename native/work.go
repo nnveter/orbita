@@ -49,6 +49,10 @@ type workRequest struct {
 	Token    string           `json:",omitempty"`
 	Other    int              `json:",omitempty"`
 	Format   string           `json:",omitempty"`
+	Plugin   *pluginRequest   `json:",omitempty"`
+	GitHub   *gitRequest      `json:",omitempty"`
+	// session of the panel the request came with, never read from it.
+	session string
 	workMore
 }
 
@@ -211,6 +215,9 @@ func (q *queue) readManifest(l *launch) error {
 // checkLaunch applies rights, quotas and the rules of tasks. Called with q
 // locked.
 func (q *queue) checkLaunch(r *request, who *Tenant, now time.Time) error {
+	if err := q.checkPlugin(r); err != nil { // names the programs of parts
+		return err
+	}
 	if r.parts != nil { // it may choose larger parts, so before the limits
 		if err := q.checkParts(r, who); err != nil {
 			return err
@@ -322,7 +329,11 @@ func (q *queue) planLaunch(l *launch) taskPlan {
 		text, _ := json.Marshal(stageText(s))
 		switch {
 		case s.kind() == "template":
-			if _, _, err := q.templateForRun(s.Template, s.Version, l.owner); err != nil {
+			as := l.owner
+			if l.approved {
+				as = l.author // like ChainRun.runsAs
+			}
+			if _, _, err := q.templateForRun(s.Template, l.stageVersion(s), as); err != nil {
 				sp.State, sp.Text = "invalid", err.Error()
 				p.Errors = append(p.Errors, planError{Field: at + ".template", Text: "Этап «" + s.title() + "»: " + err.Error(), Line: lineOf(l.node, at)})
 			} else if strings.Contains(string(text), "${{") {
@@ -444,7 +455,7 @@ func (s *server) workAPI(w http.ResponseWriter, r *http.Request) {
 		user := ""
 		if !who.admin {
 			t := who.tenant
-			if user = t.ID; t.Suspended || !t.Programs && !t.can(accessHosting) {
+			if user = t.ID; t.Suspended || !t.Programs && !t.can(accessHosting) && !who.may(permPluginsManage) {
 				http.Error(w, "Загрузка программ не разрешена для учётной записи", http.StatusForbidden)
 				return
 			}
@@ -464,13 +475,16 @@ func (s *server) workAPI(w http.ResponseWriter, r *http.Request) {
 	var t *Tenant
 	if !who.admin {
 		t = who.tenant
-		if t.Suspended || !t.can(accessCompute) && !who.may(permTasksView) && !who.may(permTemplates) {
+		if t.Suspended || !t.can(accessCompute) && !who.may(permTasksView) && !who.may(permTemplates) && !who.may(permPluginsView) {
 			http.Error(w, "Распределённые вычисления недоступны для учётной записи", http.StatusForbidden)
 			return
 		}
 	}
+	a.session = digest([]byte(bearer(r)))
 	out, err := q.workAction(a, t)
-	if err == nil && !quietWork[a.Action] && !a.Check {
+	if strings.HasPrefix(a.Action, "plugin") || strings.HasPrefix(a.Action, "github-") {
+		q.recordPlugin(r, a, out, err)
+	} else if err == nil && !quietWork[a.Action] && !a.Check {
 		target := a.ID
 		if target == "" {
 			target = a.Template
@@ -717,6 +731,9 @@ func (q *queue) workAction(a workRequest, t *Tenant) (any, error) {
 			if err != nil {
 				return nil, err
 			}
+			if err := q.pluginChainOpen(c, spec); err != nil {
+				return nil, err
+			}
 			return true, q.redoStage(c, spec, a.Stage, a.Parts, "Повтор по запросу", "", now)
 		})
 	case "secrets":
@@ -733,6 +750,12 @@ func (q *queue) workAction(a workRequest, t *Tenant) (any, error) {
 		return locked(func() (any, error) { return q.ruleViews(owner), nil })
 	case "rule-save", "rule-key", "rule-on", "rule-off", "rule-delete":
 		return locked(func() (any, error) { return q.ruleAction(a.Action, a.ID, a.Rule, t, now) })
+	}
+	if strings.HasPrefix(a.Action, "plugin") {
+		return q.pluginAction(a, t)
+	}
+	if strings.HasPrefix(a.Action, "github-") {
+		return q.gitHubAction(a, t)
 	}
 	if strings.HasPrefix(a.Action, "sync") {
 		return locked(func() (any, error) { return q.syncAction(a.Action, a.ID, a.Sync, t, now) })

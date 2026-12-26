@@ -874,6 +874,7 @@ function menuFor(target, at) {
       compute && ['template', 'Запустить шаблон', 'play'],
       compute && ['rule', 'Обрабатывать новые', 'repeat', 'правило'],
     ],
+    compute && pluginActs(folder, folder ? id : f.Name),
     !s3 && [folder && ['settings', 'Число копий', 'storage', copies ? String(copies) : ''], folder && mine && ['life', 'Срок хранения', 'clock', 'правило']],
     !fixed && [['delete', 'Удалить', 'trash', s3 ? 'из бакета' : 'в корзину']],
   ];
@@ -995,6 +996,7 @@ function formModal(title, html, submit) {
 async function fileAction(act, folder, id, f) {
   const ids = folder ? [] : [id],
     folders = folder ? [id] : [];
+  if (act.startsWith('plugin/')) return pluginAct(act, folder, id);
   if (act === 'open') return folder ? cd(id) : openFile(id);
   if (act === 'download') return download({ IDs: [id] });
   if (act === 'zip') return download({ Folder: id });

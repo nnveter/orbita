@@ -261,6 +261,10 @@ func runProgram(ctx context.Context, run *runner, m *cachedModule, j Job, stdin 
 	case "blender":
 		args[0] = toolPath(j, args[0])
 	}
+	atHand := toolbox.toolsAtHand(j)
+	if at := atHand[args[0]]; at != "" {
+		args[0] = at
+	}
 	if stdin, err = fillInput(args, stdin); err != nil {
 		return err
 	}
@@ -304,6 +308,7 @@ func runProgram(ctx context.Context, run *runner, m *cachedModule, j Job, stdin 
 			}
 		}
 	}
+	cmd.Env = toolEnv(cmd.Env, atHand)
 	for k, v := range j.SecretEnv {
 		cmd.Env = append(cmd.Env, k+"="+v)
 	}

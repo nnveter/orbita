@@ -9093,3 +9093,176 @@ table.jobs.full tbody tr {
     }
   }
 }
+
+/* Plugins */
+#navPages {
+  display: contents;
+  & a.sub {
+    padding-left: 22px;
+  }
+}
+.plugCard .ic img,
+.plugTop .ic img,
+.plugConsent .ic img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  border-radius: inherit;
+}
+.plugCard .ic:has(img),
+.plugTop .ic:has(img),
+.plugConsent .ic:has(img) {
+  background: none;
+}
+.tags i.new,
+.permList i.new {
+  color: var(--accent);
+  font-style: normal;
+}
+.plugEmpty {
+  grid-column: 1 / -1;
+  display: grid;
+  gap: 14px;
+  justify-items: center;
+}
+.plugTop,
+.plugConsent {
+  display: grid;
+  gap: 14px;
+  & header {
+    display: flex;
+    gap: 14px;
+    align-items: center;
+  }
+  & .ic {
+    display: grid;
+    flex: none;
+    place-items: center;
+    width: 52px;
+    height: 52px;
+    border-radius: 12px;
+    background: var(--accent-soft);
+    color: var(--accent);
+  }
+  & header small {
+    display: block;
+    color: var(--muted);
+  }
+}
+.plugNew {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: center;
+  justify-content: space-between;
+}
+.plugTools,
+.permList,
+.codeList {
+  display: grid;
+  gap: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.permList li,
+.plugTools > li {
+  padding: 10px 0;
+  border-top: 1px solid var(--line);
+  &:first-child {
+    border-top: 0;
+  }
+}
+.permList li {
+  display: grid;
+  gap: 2px;
+  & small {
+    color: var(--muted);
+  }
+  &.risky b {
+    color: var(--warn);
+  }
+}
+.plugTools > li {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 12px;
+  align-items: start;
+  & small {
+    display: block;
+  }
+  & .planDevs {
+    margin-top: 6px;
+  }
+}
+.codeList code {
+  overflow-wrap: anywhere;
+}
+.plugConsent {
+  & h3 {
+    margin: 6px 0 -8px;
+  }
+  & code {
+    overflow-wrap: anywhere;
+  }
+}
+pre.readme {
+  max-height: 60vh;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.plugTop + .block {
+  margin-top: 28px;
+}
+#pluginsBody table.files small {
+  display: block;
+}
+.plugTop header .state {
+  margin-left: 8px;
+}
+.plugConns {
+  display: grid;
+  gap: 12px;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 340px), 1fr));
+  margin-top: 18px;
+}
+#pluginsBody > .row {
+  margin-top: 14px;
+}
+.plugHead {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  align-items: baseline;
+  margin-bottom: 14px;
+}
+.plugFrame iframe {
+  display: block;
+  width: 100%;
+  height: calc(100dvh - 130px);
+  min-height: 420px;
+  border: 0;
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+.plugDialog {
+  width: min(960px, calc(100vw - 24px));
+  max-width: none;
+  & iframe {
+    height: 60dvh;
+    min-height: 200px;
+  }
+}
+@media (width < 620px) {
+  .plugFrame iframe {
+    height: calc(100dvh - 190px);
+  }
+  .plugTools > li {
+    grid-template-columns: auto minmax(0, 1fr);
+    & > a.button {
+      grid-column: 2;
+      justify-self: start;
+    }
+  }
+}

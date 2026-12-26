@@ -17,5 +17,6 @@ func isBad(err error) bool {
 	var f fieldError
 	var l limitError
 	var s specErrors
-	return errors.As(err, &b) || errors.As(err, &f) || errors.As(err, &l) || errors.As(err, &s)
+	var g ghError
+	return errors.As(err, &b) || errors.As(err, &f) || errors.As(err, &l) || errors.As(err, &s) || errors.As(err, &g)
 }

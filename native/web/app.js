@@ -610,7 +610,7 @@ $('navMore').onclick = () => foldNav(!document.querySelector('.rail').classList.
 document.addEventListener('click', (e) => !e.target.closest('#navMore') && foldNav(false));
 document.addEventListener('keydown', (e) => e.key === 'Escape' && foldNav(false));
 let settingsDirty = false;
-const titles = { new: 'Новая задача', home: 'Обзор', jobs: 'Задачи', hosting: 'Хостинг', storage: 'Хранилище', nodes: 'Устройства', users: 'Пользователи', log: 'Журнал', account: 'Мой доступ', network: 'Сеть', settings: 'Настройки' };
+const titles = { new: 'Новая задача', home: 'Обзор', jobs: 'Задачи', hosting: 'Хостинг', storage: 'Хранилище', nodes: 'Устройства', users: 'Пользователи', log: 'Журнал', account: 'Мой доступ', network: 'Сеть', settings: 'Настройки', plugins: 'Плагины' };
 // views returns the sections the current role may open.
 const views = () =>
   role === 'tenant'
@@ -624,11 +624,12 @@ const views = () =>
         ['log', may('audit.view')],
         ['network', may('settings.manage')],
         ['settings', may('settings.manage')],
+        ['plugins', mayPlugins()],
         ['account', true],
       ]
         .filter(([, open]) => open)
         .map(([v]) => v)
-    : ['home', 'jobs', 'hosting', 'storage', 'nodes', 'network', 'users', 'log', 'settings', 'new'];
+    : ['home', 'jobs', 'hosting', 'storage', 'nodes', 'network', 'users', 'log', 'settings', 'plugins', 'new'];
 function route() {
   const allowed = views();
   const was = view;
@@ -646,8 +647,9 @@ function route() {
   $('newProject').hidden = view !== 'hosting' || inner;
   $('add').hidden = !may('devices.connect') || !(view === 'home' || view === 'nodes');
   $('add').classList.toggle('primary', view === 'nodes');
-  $('titleRow').hidden = view === 'hosting' && inner;
+  $('titleRow').hidden = (view === 'hosting' || view === 'plugins') && inner;
   if (was !== view) settingsDirty = false;
+  if (was === 'plugins' && view !== was) leavePlugins();
   page = 0;
   for (const a of document.querySelectorAll('.rail nav a'))
     a.hash === '#' + (view === 'new' ? 'jobs' : view) ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current');
@@ -750,6 +752,8 @@ function lede() {
 }
 function render() {
   if (!seen) return;
+  pluginNav();
+  if (view === 'plugins') renderPlugins();
   if (role === 'tenant') {
     const c = tally();
     $('navJobs').textContent = c.running + c.pending || '';

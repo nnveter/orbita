@@ -1,0 +1,72 @@
+plugin_api: 1
+id: dev.orbita.media-demo
+name: Медиаанализ
+version: 1.0.0
+description: Демонстрационный плагин — инструмент на FFmpeg, библиотека Python, распределённый анализ и интерактивный график битрейта.
+author: Orbita
+license: MIT
+icon: assets/icon.svg
+homepage: https://github.com/nnveter/orbita
+requires:
+  orbita: ">=1.10.1"
+
+permissions:
+  - tasks.submit
+  - tasks.read
+  - tasks.cancel
+  - files.read.selected
+  - files.write.outputs
+  - settings.store
+  - code.native
+  - environment.install
+
+# FFmpeg, FFprobe и Python Орбита находит на устройствах сама.
+dependencies:
+  - {tool: ffmpeg, title: FFmpeg, homepage: "https://ffmpeg.org", license: LGPL-2.1-or-later}
+  - {tool: ffprobe, title: FFprobe, homepage: "https://ffmpeg.org", license: LGPL-2.1-or-later}
+
+settings:
+  - {name: quality, title: Качество кадров JPEG, type: number, default: 3, min: 1, max: 31, integer: true, hint: "Меньше — лучше."}
+
+tools:
+  - id: frame
+    name: Кадр из видео
+    description: Сохраняет один кадр видео в JPEG.
+    category: Медиа
+    icon: image
+    template: templates/frame.yaml
+    menu: {title: Извлечь кадр, files: [mp4, mkv, mov, webm, avi], param: source}
+  - id: table
+    name: Таблица Excel из CSV
+    description: Преобразует CSV в книгу XLSX со сводкой по числовым столбцам.
+    category: Данные
+    icon: chart
+    template: templates/table.yaml
+    menu: {title: Преобразовать в XLSX, files: [csv], param: source}
+  - id: brightness
+    name: Распределённый анализ яркости
+    description: Делит видео на отрезки, измеряет яркость на нескольких устройствах и собирает общий отчёт.
+    category: Медиа
+    icon: share
+    template: templates/brightness.yaml
+    menu: {title: Анализ яркости, files: [mp4, mkv, mov, webm, avi], param: source}
+  - id: bitrate
+    name: Анализ битрейта
+    description: Измеряет битрейт видео по времени с помощью FFprobe.
+    category: Медиа
+    icon: chart
+    template: templates/bitrate.yaml
+  - id: squares
+    name: Квадраты чисел
+    description: Возводит числа в квадрат модулем WebAssembly, без доступа к устройству.
+    category: Данные
+    icon: wasm
+    template: templates/squares.yaml
+
+ui:
+  - id: analyzer
+    name: Битрейт видео
+    entry: ui/index.html
+    placement: nav
+    icon: chart
+    menu: {title: График битрейта, files: [mp4, mkv, mov, webm, avi]}

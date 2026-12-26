@@ -1,0 +1,13 @@
+orbita: 1
+name: Анализ битрейта
+about: {inputs: Видеофайл хранилища., outputs: "bitrate.json: длительность и битрейт по отрезкам."}
+params:
+  - {name: source, title: Видео, type: file, required: true}
+  - {name: step, title: "Шаг, с", type: number, default: 1, min: 0.1, max: 60}
+task:
+  program:
+    file: scripts/bitrate.py
+  environment:
+    streams: ["${{ source }}"]
+    tools: [ffprobe, "python>=3.9"]
+  resources: {cpu: 1, memory_mib: 512, timeout: 1800}

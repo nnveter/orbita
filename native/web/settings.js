@@ -11,6 +11,7 @@ const setSections = [
   ['general', 'settings', 'Общие'],
   ['storage', 'storage', 'Хранилище'],
   ['hosting', 'globe', 'Хостинг'],
+  ['integrations', 'git', 'Интеграции'],
   ['security', 'key', 'Безопасность'],
   ['limits', 'overview', 'Пределы'],
   ['system', 'devices', 'Система'],
@@ -140,6 +141,12 @@ ${section(
       'csSleep',
     ) +
     `<details class="setDetails"><summary>Настройка адресов и Caddy</summary>${projectAddresses(data.Hosting || {})}</details>`,
+)}
+${section(
+  'integrations',
+  'Интеграции',
+  setRow('GitHub', 'Доступ к приватным репозиториям для установки плагинов: GitHub App этого кластера с правом только на чтение. Хостинг использует собственные подключения проектов.', `<a class="button" href="#plugins/github">${icon('git', 16)}Подключить GitHub</a>`) +
+    setRow('Плагины', '', `<a class="button" href="#plugins">${icon('share', 16)}Открыть плагины</a>`),
 )}
 ${section(
   'security',

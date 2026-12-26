@@ -268,6 +268,10 @@ func (q *queue) cloneRuns(db *database, runs []Job, now time.Time) ([]Job, error
 	var groups map[string][]Job
 	n := 0
 	for _, j := range runs {
+		// Whatever makes a copy, the plugin must still be open for it.
+		if err := q.pluginRepeat(j); err != nil {
+			return nil, err
+		}
 		n++
 		if j.Plan != nil {
 			if groups == nil {
@@ -308,7 +312,7 @@ func (q *queue) cloneRuns(db *database, runs []Job, now time.Time) ([]Job, error
 // locked.
 func (q *queue) checkRuns(t *Tenant, runs []Job, now time.Time) error {
 	for i, j := range runs {
-		r := request{Task: j.Task}
+		r := request{Task: j.Task, approved: j.Plugin != nil} // see pluginRepeat
 		if j.Plan != nil {
 			r.Mode, r.Plan = "distributed", *j.Plan
 		} else if len(runs) > 1 {

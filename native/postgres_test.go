@@ -97,6 +97,44 @@ func TestPostgresTrialAndUpload(t *testing.T) {
 	}
 }
 
+// Plugins live in the same database: nothing is lost with Main, and a state
+// of the version before has none.
+func TestPostgresPlugins(t *testing.T) {
+	dsn, file := postgresTestURL(t), filepath.Join(t.TempDir(), "jobs.json")
+	q, err := openQueueWithDatabase(file, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(q.Plugins) != 0 {
+		t.Fatal(q.Plugins)
+	}
+	s := httptest.NewServer(q.api("admin", "worker"))
+	p := installFiles(t, s.URL, tinyFiles())
+	installFiles(t, s.URL, tinyFiles("version: 1.0.0", "version: 1.1.0"))
+	id := "com.example.tiny"
+	for _, a := range []workRequest{{Action: "plugin-settings", ID: id, Plugin: &pluginRequest{Settings: map[string]any{"greeting": "ночь"}}}, {Action: "plugin-rollback", ID: id, Version: 1}, {Action: "plugin-disable", ID: id}} {
+		if err := work(s.URL, "admin", a, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s.Close()
+	q.pg.close()
+	os.Remove(q.pluginCache(p.Hash)) // the package itself is in the storage
+	if q, err = openQueueWithDatabase(file, dsn); err != nil {
+		t.Fatal(err)
+	}
+	defer q.pg.close()
+	x := q.plugin(id)
+	if x == nil || !x.Disabled || x.Current != 1 || len(x.Versions) != 2 || x.Settings["greeting"] != "ночь" || x.version(0).Hash != p.Hash {
+		t.Fatalf("%+v", x)
+	}
+	z, err := q.pluginZip(p.Hash)
+	if err != nil {
+		t.Fatal(err)
+	}
+	z.close()
+}
+
 func TestPostgresImportAndDeltas(t *testing.T) {
 	dsn := postgresTestURL(t)
 	db := database{

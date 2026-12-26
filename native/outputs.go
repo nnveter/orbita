@@ -207,6 +207,9 @@ func (q *queue) placeOutput(r *http.Request, key string, size int64) (outputPlac
 	if !ok || !found || j.State != "pending" || q.leases[id].Owner != session || q.nodes[session].Key != key {
 		return outputPlace{}, http.StatusForbidden, errors.New("Задача не найдена или имя файла недопустимо")
 	}
+	if err := pluginOutputs(j); err != nil {
+		return outputPlace{}, http.StatusForbidden, err
+	}
 	root := j
 	if j.Parent != "" {
 		root, _ = q.find(j.Parent)

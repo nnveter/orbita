@@ -401,6 +401,11 @@ func (q *queue) newChain(l *launch, also func(*database, []string), now time.Tim
 	if err != nil {
 		return ChainRun{}, err
 	}
+	if p := q.plugin(pluginOf(l.template)); p != nil {
+		if err := p.open(); err != nil {
+			return ChainRun{}, err
+		}
+	}
 	name := l.name
 	if name == "" {
 		name = l.spec.Name
@@ -417,10 +422,10 @@ func (q *queue) newChain(l *launch, also func(*database, []string), now time.Tim
 		c.Origin = l.origin
 	}
 	for _, s := range l.spec.Stages {
-		if s.Template == "" || s.Version != 0 {
+		if s.Template == "" || s.Version != 0 && pluginOf(s.Template) == "" {
 			continue
 		}
-		_, v, err := q.templateForRun(s.Template, l.pins[s.ID], c.runsAs())
+		_, v, err := q.templateForRun(s.Template, l.stageVersion(s), c.runsAs())
 		if err != nil {
 			return ChainRun{}, bad("Этап «" + s.title() + "»: " + err.Error())
 		}
@@ -439,6 +444,15 @@ func (q *queue) newChain(l *launch, also func(*database, []string), now time.Tim
 	}
 	q.kickChains()
 	return c, nil
+}
+
+// stageVersion is the version of a template a stage runs: named, kept from an
+// earlier run, or for a tool of the same plugin that of the chain itself.
+func (l *launch) stageVersion(s Stage) int {
+	if p := pluginOf(s.Template); p != "" && p == pluginOf(l.template) {
+		return l.version
+	}
+	return max(s.Version, l.pins[s.ID])
 }
 
 // runsAs is the user whose right to templates counts: an approved chain runs
@@ -1065,6 +1079,11 @@ func (q *queue) beginStage(chainID, stageID string) error {
 		return q.stageFiles(run, s, finish)
 	case "template":
 		t, v, err := q.templateForRun(s.Template, max(s.Version, run.Pins[s.ID]), run.runsAs())
+		if pluginOf(s.Template) != "" {
+			// Accepted with the chain, so it goes on after the plugin is
+			// switched off or updated.
+			t, v, err = q.pluginForRun(s.Template, max(s.Version, run.Pins[s.ID]), run.runsAs(), true)
+		}
 		if err != nil {
 			q.Unlock()
 			return err
@@ -1183,7 +1202,7 @@ func (q *queue) stageFiles(run ChainRun, s Stage, finish func(func(*StageRun)) e
 		list = append(list, got...)
 	}
 	var files []OutputFile
-	var err error
+	err := q.checkPluginFiles(&run, list)
 	to, _ := cleanStorePath(strings.TrimPrefix(f.To, "folder:"))
 	for _, x := range list {
 		if err != nil {
@@ -1308,6 +1327,9 @@ func (q *queue) chainAction(action, id, stage, output string, owner *string, now
 		// branches keep their results.
 		if c.stage(stage) == nil {
 			return nil, bad("Этап не найден")
+		}
+		if err := q.pluginChainOpen(c, spec); err != nil {
+			return nil, err
 		}
 		again := map[string]bool{stage: true}
 		for _, s := range spec.Stages {

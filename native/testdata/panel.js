@@ -16,7 +16,7 @@ const box = {
   document: stub, navigator: stub, history: stub, matchMedia: () => stub, addEventListener() {}, removeEventListener() {}, scrollTo() {}, setTimeout: () => 0, clearTimeout() {}, setInterval: () => 0, clearInterval() {},
   location: { hash: '', origin: 'http://x', protocol: 'http:', pathname: '/', search: '' },
   localStorage: { getItem: (k) => store[k] ?? null, setItem: (k, v) => (store[k] = v), removeItem: (k) => delete store[k] },
-  fetch: () => new Promise(() => {}), console, structuredClone, URL, URLSearchParams, Intl, TextEncoder, TextDecoder, AbortController, crypto: globalThis.crypto, Event: class {}, EventSource: class {}, innerWidth: 1000, innerHeight: 1000, performance, requestAnimationFrame() {}, ResizeObserver: class { observe() {} }, IntersectionObserver: class { observe() {} }, CSS: stub, Element: class {}, HTMLElement: class {},
+  fetch: () => new Promise(() => {}), console, structuredClone, URL, URLSearchParams, Intl, TextEncoder, TextDecoder, AbortController, crypto: globalThis.crypto, Event: class {}, EventSource: class {}, MutationObserver: class { observe() {} }, innerWidth: 1000, innerHeight: 1000, performance, requestAnimationFrame() {}, ResizeObserver: class { observe() {} }, IntersectionObserver: class { observe() {} }, CSS: stub, Element: class {}, HTMLElement: class {},
 };
 box.sessionStorage = box.localStorage;
 box.window = box.self = box.globalThis = box;

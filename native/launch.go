@@ -64,6 +64,8 @@ type TaskExtra struct {
 	PartID string   `json:",omitempty"`
 	Weight float64  `json:",omitempty"`
 	Near   []string `json:",omitempty"`
+	// Plugin the task runs a tool of, in one of its versions (pluginrun.go).
+	Plugin *PluginRun `json:",omitempty"`
 }
 
 // needsNew tells whether an agent must know parameters newer than 1.8.
@@ -114,7 +116,7 @@ type launch struct {
 // fromOutside drops what only Main itself may set.
 func (x TaskExtra) fromOutside() TaskExtra {
 	x.SecretEnv, x.Template, x.TemplateVersion, x.Params, x.Chain, x.Stage, x.GPUCards, x.Git, x.Vars = nil, "", 0, nil, "", "", nil, nil, nil
-	x.PartID, x.Weight, x.Near = "", 0, nil
+	x.PartID, x.Weight, x.Near, x.Plugin = "", 0, nil, nil
 	return x
 }
 
@@ -363,6 +365,8 @@ func (l *launch) taskRequest(q *queue, s TaskSpec, at string, n *yaml.Node, now 
 	} else if len(e.Secrets) > 0 {
 		return r, fail("environment.secrets", "секреты получают только программы и контейнеры")
 	}
+	q.markPlugin(l, &r)
+	r.manifest = in.Manifest
 
 	for _, f := range e.Files {
 		if f != "" {

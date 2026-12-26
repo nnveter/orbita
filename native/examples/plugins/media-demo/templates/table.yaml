@@ -1,0 +1,14 @@
+orbita: 1
+name: Таблица Excel из CSV
+about: {inputs: Файл CSV в UTF-8., outputs: Книга XLSX и JSON со сводкой.}
+params:
+  - {name: source, title: Файл CSV, type: file, required: true}
+  - {name: delimiter, title: Разделитель, type: list, default: auto, options: [auto, ",", ";", tab], labels: [Определить автоматически, Запятая, Точка с запятой, Табуляция]}
+task:
+  program:
+    file: scripts/table.py # команда по расширению: python scripts/table.py
+  environment:
+    files: ["${{ source }}"]
+    packages: [openpyxl==3.1.5, et-xmlfile==2.0.0]
+    tools: ["python>=3.9"]
+  resources: {cpu: 1, memory_mib: 512, timeout: 600}

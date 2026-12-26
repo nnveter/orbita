@@ -97,6 +97,9 @@ func (q *queue) codeUses() map[string][]codeUse {
 			}
 		}
 	}
+	q.pluginModules(func(p *Plugin, v *PluginVersion, m string) {
+		add(m, codeUse{Kind: "plugin", ID: p.ID, Name: v.Manifest.Name + " " + v.Manifest.Version, time: v.Installed, Keep: "используется плагином"})
+	})
 	for _, c := range q.Chains {
 		for _, m := range c.Modules {
 			u := codeUse{Kind: "chain", ID: c.ID, Name: c.Name, owner: c.Owner, time: c.Created}

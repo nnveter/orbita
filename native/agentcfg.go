@@ -146,6 +146,7 @@ func (a *agent) refresh() {
 	}
 	a.applyPeer(cfg.Exchange)
 	a.gate.follow(cfg.Gateway, a.base)
+	toolbox.follow(cfg.Programs, a.node.Code)
 	if a.keep != nil {
 		a.keep.follow(cfg.Keep)
 	}
