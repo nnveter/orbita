@@ -66,7 +66,23 @@ const limitFields = [
 ];
 const limitValue = (s, k) => s.Raw?.Limits?.[k] || '';
 
+// How many ways to GitHub there are: asked once each time the settings open.
+let gitState = null,
+  gitAsked = false;
+async function loadGitState() {
+  const list = await work('github-connections').catch(() => null);
+  const bad = list?.filter((c) => c.Error).length;
+  gitState = list && { bad, text: !list.length ? 'Подключения отсутствуют.' : `Подключений:\u00a0${list.length}${bad ? `, с\u00a0ошибкой:\u00a0${bad}` : ''}.` };
+  if (view === 'settings') renderSettings();
+}
 function renderSettings() {
+  if (!gitAsked) {
+    // Opened anew: the row of sections has lost its place while hidden.
+    gitAsked = true;
+    const nav = document.querySelector('.setNav');
+    if (nav) nav._shown = '';
+    loadGitState();
+  }
   // The form is not rebuilt under the administrator's hands.
   if (settingsDirty && $('clusterForm')) return markSetNav();
   const s = data.Settings || {};
@@ -145,7 +161,7 @@ ${section(
 ${section(
   'integrations',
   'Интеграции',
-  setRow('GitHub', 'Установка плагинов из приватных репозиториев.', `<a class="button" href="#plugins/github">${icon('git', 16)}Подключения</a>`),
+  setRow('GitHub', `Установка плагинов из приватных репозиториев.${gitState ? ` <span class="${gitState.bad ? 'warnText' : ''}">${gitState.text}</span>` : ''}`, `<a class="button" href="#plugins/github/settings">${icon('git', 16)}Подключения</a>`),
 )}
 ${section(
   'security',
