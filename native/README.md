@@ -1190,6 +1190,13 @@ python -B -m unittest discover -s sdk            # тесты SDK
 
 Приложение для Android собирает `go run ./android` из `bin/cluster-android-arm64` и исходников в `android/app`; нужны Android SDK (build-tools и любая платформа) и JDK 11 или новее, Gradle не требуется. Без них `build.ps1` пропускает этот шаг, если готового `bin/orbita.apk` ещё нет, и панель предлагает только Termux. Ключ подписи создаётся при первой сборке в `~/.orbita/android.jks` (другой файл — `ORBITA_ANDROID_KEYSTORE`, пароль — `ORBITA_ANDROID_KEYSTORE_PASSWORD`). Сохраните его копию: приложение, подписанное другим ключом, не установится поверх прежнего.
 
+**Выпуск версии.** Релиз собирает и публикует GitHub Actions ([release.yml](https://github.com/nnveter/orbita/blob/main/.github/workflows/release.yml)):
+
+1. Поменяйте версию в `queue.go`, в метках образа `local/cluster-node` и в руководствах, опишите изменения в `docs/releases/vВЕРСИЯ.md` и влейте всё в `main`.
+2. Поставьте на этот коммит тег и отправьте его: `git tag v1.10.1 && git push origin v1.10.1`.
+
+Дальше проходят все проверки CI, собираются программы, приложение Android, образ Docker и ZIP с контрольной суммой, затем появляется релиз. Если тег не совпадает с версией, стоит не на `main` или нет описания, выпуск остановится. Ключ подписи Android хранится в секрете `ANDROID_KEYSTORE_BASE64` окружения `release`, доступного только тегам `v*`. Ручной запуск собирает пробный комплект с временным ключом и ничего не публикует.
+
 Модули в `kernels` пересобираются Clang:
 
 ```sh

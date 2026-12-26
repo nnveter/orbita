@@ -1,8 +1,11 @@
 name: CI
 
+# Tags are tested by release.yml, which calls this workflow.
 on:
   push:
+    branches: [main]
   pull_request:
+  workflow_call:
 
 permissions:
   contents: read
