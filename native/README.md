@@ -69,7 +69,7 @@
 | Main | Linux x86-64 или Windows; для работы в Docker — Docker с Compose v2. Для публичного доступа — домен и обратный прокси с HTTPS (рекомендуется Caddy) |
 | База данных | PostgreSQL 17: в Docker Compose запускается вместе с Main, в остальных случаях нужна отдельная пустая база. Без базы Main не запускается |
 | Агент | Windows x64, macOS (Apple Silicon и Intel), Linux x86-64 и ARM64, Android (64-бит; приложение для Android 8 и новее либо Termux) или контейнер Docker. Для собственного кода — нужные среды выполнения (python, node и т. д.); для GPU — драйвер видеокарты; для контейнерных задач и проектов — Docker |
-| Сборка из исходников | Go 1.26; для сборки образа — Docker; для приложения Android — Android SDK и JDK |
+| Сборка из исходников | Go 1.26.12; для сборки образа — Docker; для приложения Android — Android SDK и JDK |
 
 Готовый комплект содержит `bin/cluster.exe` (Windows), `bin/cluster` (Linux), агенты для macOS, Linux ARM64 и Android (`bin/cluster-*`), приложение для Android `bin/orbita.apk` и образ Docker `bin/cluster-amd64.tar` (`local/cluster-node:1.10.0`). Для первого запуска Compose понадобится доступ к образу `postgres:17-alpine` или его локальная копия. Образ PostgreSQL загружается отдельно.
 

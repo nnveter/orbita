@@ -1,6 +1,6 @@
 module cluster
 
-go 1.26.0
+go 1.26.12
 
 require (
 	github.com/hanwen/go-fuse/v2 v2.12.1
