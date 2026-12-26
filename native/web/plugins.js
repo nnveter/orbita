@@ -81,7 +81,7 @@ function leavePlugins() {
   plugPage = null;
   plugKey = '';
 }
-const plugState = (p) => (p.Removed ? ['paused', 'Удалён, данные сохранены'] : p.Problem ? ['failed', 'Несовместим'] : p.Disabled ? ['paused', 'Выключен'] : ['done', 'Включён']);
+const plugState = (p) => (p.Removed ? ['paused', 'Удалён, данные сохранены'] : p.Problem ? ['failed', 'Несовместим'] : p.Disabled ? ['paused', 'Выключен'] : p.Setup ? ['pending', 'Требуется настройка'] : ['done', 'Включён']);
 let plugQuery = '';
 async function pluginList(box) {
   const mine = location.hash;
@@ -100,7 +100,7 @@ async function pluginList(box) {
     const shown = list.filter((p) => !q || [p.Name, p.ID, p.Description, p.Author, ...p.Tools.map((t) => t.Name)].join(' ').toLowerCase().includes(q));
     put($('plugGrid'), shown.map((p) => {
       const [tone, text] = plugState(p);
-      return `<a class="tplCard plugCard" href="#plugins/${esc(p.ID)}">${pluginMark(p)}<b>${esc(p.Name)}</b><small>${esc(p.Description || '')}</small><span class="tags"><i>${esc(p.Version || '')}</i><i class="${tone === 'done' ? 'ok' : ''}">${text}</i>${p.Available && !p.Available.Problem ? `<i class="new">Доступна ${esc(p.Available.Version || 'новая версия')}</i>` : ''}<i>${count(p.Tools.length, 'инструмент', 'инструмента', 'инструментов')}</i></span></a>`;
+      return `<a class="tplCard plugCard" href="#plugins/${esc(p.ID)}">${pluginMark(p)}<b>${esc(p.Name)}</b><small>${esc(p.Description || '')}</small><span class="tags"><i>${esc(p.Version || '')}</i><i class="${tone === 'done' ? 'ok' : ''}">${text}</i>${p.Available && !p.Available.Problem && !p.Available.Manual ? `<i class="new">Доступна ${esc(p.Available.Version || 'новая версия')}</i>` : ''}<i>${count(p.Tools.length, 'инструмент', 'инструмента', 'инструментов')}</i></span></a>`;
     }).join('') || `<div class="quiet plugEmpty"><p>${list.length ? 'Ничего не найдено.' : 'Плагины добавляют инструменты и страницы: обработку медиа, модели, отчёты.'}</p>${!list.length && manage ? '<button class="primary" data-plug-add>Установить плагин</button>' : ''}</div>`, true);
   };
   paint();
@@ -165,14 +165,22 @@ async function installDialog(repo = '', source = null) {
     $('modal').querySelector('.error').textContent = '';
     $('psGo').disabled = true;
     $('psGo').textContent = 'Загрузка и проверка…';
+    let gone = false;
+    const left = () => (gone = true);
+    $('modal').addEventListener('close', left, { once: true });
     try {
       let ask = { Source: from() };
       if (kind === 'zip') {
         if (!$('psFile').files[0]) throw Error('Выберите архив');
         ask = { Module: (await sendProgram($('psFile').files[0])).Module };
       }
-      consentDialog(await work('plugin-preview', { Plugin: ask }, 600000));
+      const p = await work('plugin-preview', { Plugin: ask }, 600000);
+      if (gone) return void dropPreview(p.Token); // nobody waits for it
+      $('modal').removeEventListener('close', left);
+      consentDialog(p);
     } catch (err) {
+      if (gone) return;
+      $('modal').removeEventListener('close', left);
       fail(err);
       if ($('psGo')) ($('psGo').disabled = false), ($('psGo').textContent = 'Проверить');
     }
@@ -180,6 +188,7 @@ async function installDialog(repo = '', source = null) {
 }
 const permRow = (p, isNew) => `<li class="${plugAccess[p]?.[2] ? 'risky' : ''}"><b>${esc(plugAccess[p]?.[0] || p)}${isNew ? ' <i class="new">новое</i>' : ''}</b>${plugAccess[p]?.[1] ? `<small>${esc(plugAccess[p][1])}</small>` : ''}</li>`;
 const needRows = (needs) => needs.map((n) => `<li><b>${esc(n.Title || n.Tool)}</b><small>${esc(n.Want)}${n.License ? ', ' + esc(n.License) : ''}${n.Homepage ? `, <a href="${esc(n.Homepage)}" target="_blank" rel="noreferrer">сайт</a>` : ''}</small></li>`).join('');
+const dropPreview = (Token) => work('plugin-cancel', { Plugin: { Token } }).catch(() => {});
 // consentDialog shows exactly what is about to be installed.
 function consentDialog(p) {
   const m = p.Manifest,
@@ -200,22 +209,30 @@ ${ch ? `<details class="more" ${p.State === 'same' ? '' : 'open'}><summary>Из�
 ${p.Readme ? `<details class="more"><summary>README</summary><pre class="readme">${esc(p.Readme)}</pre></details>` : ''}
 <p class="hint">Файлов: ${p.Files}, ${size(p.Size)}. SHA-256 <code>${p.Hash.slice(0, 16)}…</code></p>
 <div class="actions"><button type="button" class="ghost" id="pcNo">Отмена</button><button type="button" class="primary" id="pcYes" ${p.Problem ? 'disabled' : ''}>${{ new: 'Установить и разрешить', update: 'Обновить и разрешить', older: 'Установить эту версию', same: 'Переустановить' }[p.State]}</button></div></div>`);
-  $('pcNo').onclick = () => {
-    work('plugin-cancel', { Plugin: { Token: p.Token } }).catch(() => {});
-    closeLayer($('modal'));
-  };
+  // However the window goes, Main lets go of the package, unless it is being
+  // installed; if that fails after the window is gone, then too.
+  let busy = false,
+    gone = false;
+  const drop = () => dropPreview(p.Token);
+  $('modal').addEventListener('close', () => ((gone = true), !busy && drop()), { once: true });
+  $('pcNo').onclick = () => closeLayer($('modal'));
   $('pcYes').onclick = async () => {
+    if (busy) return;
+    busy = true;
     $('pcYes').disabled = true;
     try {
       const out = await work('plugin-install', { Plugin: { Token: p.Token, Hash: p.Hash, Permissions: m.permissions || [], OtherSource: !!$('pcOther')?.checked } }, 600000);
-      closeLayer($('modal'));
+      if (!gone) closeLayer($('modal'));
       templates = null;
       toast(`${m.name} ${m.version}: ${p.State === 'new' ? 'плагин установлен' : 'версия установлена'}`);
       plugKey = '';
-      go('plugins/' + out.ID);
+      if (!gone) go('plugins/' + out.ID);
+      else if (view === 'plugins') renderPlugins(true);
     } catch (err) {
+      busy = false;
       fail(err);
-      $('pcYes').disabled = false;
+      if (gone) drop();
+      else $('pcYes').disabled = false;
     }
   };
 }
@@ -235,15 +252,15 @@ async function pluginCard(box, id) {
   box._card = id;
   document.title = p.Name + ' · Орбита';
   const manage = plugHas(p, 'manage') && !p.Removed,
-    on = !p.Disabled && !p.Removed && !p.Problem,
+    on = !p.Disabled && !p.Removed && !p.Problem && plugHas(p, 'run'),
     [tone, text] = plugState(p),
     a = p.Available;
   const block = (title, html) => `<div class="block"><div class="head"><h2>${title}</h2></div>${html}</div>`;
   const btn = (k, t, ic, extra = '') => `<button type="button" data-plug="${k}" ${extra}>${icon(ic, 16)}${t}</button>`;
   put(box, `<div class="plugTop"><p class="ntBack"><a href="#plugins">${icon('undo', 16)}Плагины</a></p><header>${pluginMark(p)}<div><h1>${esc(p.Name)}</h1><p class="muted">${esc(p.Version || '')} <span class="state ${tone}">${text}</span></p></div></header>
 <p class="lead">${esc(p.Description || '')}</p>
-${p.Problem ? `<p class="fit bad">${esc(p.Problem)}</p>` : ''}
-${a ? `<div class="fit ${a.Problem ? 'wait' : 'ok'} plugNew"><span>Доступна ${esc(a.Version ? 'версия ' + a.Version : 'новая версия ветки ' + a.Ref)}${a.Problem ? ': ' + esc(a.Problem) : ''}${a.Permissions?.length ? `. Запрашивает дополнительно: ${a.Permissions.map((x) => esc(plugAccess[x]?.[0] || x)).join(', ')}` : ''}${a.URL ? ` <a href="${esc(a.URL)}" target="_blank" rel="noreferrer">Описание</a>` : ''}</span>${manage && !a.Problem ? `<button type="button" class="primary" data-plug="update">Обновить</button>` : ''}</div>` : ''}
+${p.Problem ? `<p class="fit bad">${esc(p.Problem)}</p>` : ''}${p.Setup && !p.Removed ? `<p class="fit wait">${esc(p.Setup)}</p>` : ''}
+${a ? `<div class="fit ${a.Problem ? 'wait' : 'ok'} plugNew"><span>Доступна ${esc(a.Version ? 'версия ' + a.Version : 'новая версия ветки ' + a.Ref)}${a.Problem ? ': ' + esc(a.Problem) : ''}${a.Manual ? '. Проверьте перед установкой: ' + esc(a.Manual) : ''}${a.Permissions?.length ? `. Запрашивает дополнительно: ${a.Permissions.map((x) => esc(plugAccess[x]?.[0] || x)).join(', ')}` : ''}${a.URL ? ` <a href="${esc(a.URL)}" target="_blank" rel="noreferrer">Описание</a>` : ''}</span>${manage && !a.Problem ? `<button type="button" class="primary" data-plug="update">Обновить</button>` : ''}</div>` : ''}
 <div class="row">${on ? (p.Pages || []).filter((x) => x.placement !== 'dialog').map((x) => `<a class="button primary" href="#plugins/${esc(p.ID)}/ui/${esc(x.id)}">${plugIcon(x.icon, 'chart')}${esc(x.name)}</a>`).join('') : ''}
 ${manage ? btn(p.Disabled ? 'enable' : 'disable', p.Disabled ? 'Включить' : 'Выключить', p.Disabled ? 'play' : 'pause') : ''}${p.Settings?.length && !p.Removed ? btn('settings', 'Настроить', 'settings') : ''}
 ${btn('readme', 'Документация', 'journal')}${p.Docs || p.Homepage ? `<a class="button" href="${esc(p.Docs || p.Homepage)}" target="_blank" rel="noreferrer">${icon('external', 16)}Сайт</a>` : ''}
@@ -378,10 +395,13 @@ async function plugAct(p, what) {
 function plugAccessDialog(p) {
   const users = [{ ID: '*', Name: 'Все пользователи' }, ...(data.Hosting?.Tenants || [])];
   const cols = [['view', 'Просмотр'], ['run', 'Все инструменты'], ...p.Tools.filter((t) => !t.Hidden).map((t) => ['run:' + t.Tool, t.Name]), ['configure', 'Настройка']];
-  formModal('Доступ: ' + p.Name, `<form class="grid"><div class="tableWrap"><table class="files access"><thead><tr><th>Пользователь</th>${cols.map(([, n]) => `<th>${esc(n)}</th>`).join('')}</tr></thead><tbody>${users.map((u) => `<tr><td>${esc(u.Name)}</td>${cols.map(([k, n]) => `<td><input type="checkbox" data-who="${esc(u.ID)}" value="${esc(k)}" aria-label="${esc(u.Name)}: ${esc(n)}" ${p.Access?.[u.ID]?.includes(k) ? 'checked' : ''}></td>`).join('')}</tr>`).join('')}</tbody></table></div><p class="hint">Право запуска не требует права на собственный код: версия подтверждена при установке. Задачи пользователей выполняются только на открытых для них устройствах.</p><div class="actions"><button class="primary">Сохранить</button></div></form>`, async () => {
-    const Access = {};
-    for (const x of $('modalBody').querySelectorAll('[data-who]:checked')) (Access[x.dataset.who] ||= []).push(x.value);
-    await work('plugin-access', { ID: p.ID, Plugin: { Access } });
+  const hidden = Object.keys(p.Access || {}).filter((id) => !users.some((u) => u.ID === id)).length;
+  formModal('Доступ: ' + p.Name, `<form class="grid"><div class="tableWrap"><table class="files access"><thead><tr><th>Пользователь</th>${cols.map(([, n]) => `<th>${esc(n)}</th>`).join('')}</tr></thead><tbody>${users.map((u) => `<tr><td>${esc(u.Name)}</td>${cols.map(([k, n]) => `<td><input type="checkbox" data-who="${esc(u.ID)}" value="${esc(k)}" aria-label="${esc(u.Name)}: ${esc(n)}" ${p.Access?.[u.ID]?.includes(k) ? 'checked' : ''}></td>`).join('')}</tr>`).join('')}</tbody></table></div>${hidden ? `<p class="fit wait slim">Есть назначения, которых нет в таблице: ${count(hidden, 'пользователь', 'пользователя', 'пользователей')}. Они сохранятся без изменений.</p>` : ''}<p class="hint">Право запуска не требует права на собственный код: версия подтверждена при установке. Задачи пользователей выполняются только на открытых для них устройствах.</p><div class="actions"><button class="primary">Сохранить</button></div></form>`, async () => {
+    // Only what was changed here: the table may show less than there is, and
+    // somebody else may be changing the rest.
+    const Changed = {};
+    for (const x of $('modalBody').querySelectorAll('[data-who]')) if (x.checked !== x.defaultChecked) (Changed[x.dataset.who] ||= {})[x.value] = x.checked;
+    await work('plugin-access', { ID: p.ID, Plugin: { Changed } });
     closeLayer($('modal'));
     toast('Доступ сохранён');
     plugAgain();

@@ -104,7 +104,8 @@ func TestDemoPlugin(t *testing.T) {
 	if c.State != "failed" || !strings.Contains(c.Error, "сбой") {
 		t.Fatal(c.State, c.Error)
 	}
-	// What the other parts have made is kept: the same runs, not new ones.
+	// What the parts that had ended have made is kept: the same runs, not new
+	// ones. Those that still waited were cancelled with the group and run now.
 	parts := func() map[string]Job {
 		f.q.Lock()
 		defer f.q.Unlock()
@@ -125,7 +126,7 @@ func TestDemoPlugin(t *testing.T) {
 	for id, was := range before {
 		now := after[id]
 		agents[now.Worker] = true
-		if now.State != "done" || (id == "0002") != (was.State == "failed") || id != "0002" && (was.Finished != now.Finished || was.Worker != now.Worker || len(was.Tries) != len(now.Tries)) {
+		if now.State != "done" || id == "0002" && was.State != "failed" || was.State == "done" && (was.Finished != now.Finished || was.Worker != now.Worker || len(was.Tries) != len(now.Tries)) {
 			t.Errorf("part %s: %s on %s, then %s on %s", id, was.State, was.Worker, now.State, now.Worker)
 		}
 	}

@@ -495,7 +495,7 @@ function apply(d, fresh = true) {
   linkBack();
   setLive(true, 'Подключено');
   // Rights may change while the panel is open: a role given, taken or edited.
-  const rights = JSON.stringify([d.Me?.Role, d.Me?.Perms, d.Account?.Quota?.Access, d.Me?.Owner]);
+  const rights = JSON.stringify([d.Me?.Role, d.Me?.Perms, d.Account?.Quota?.Access, d.Me?.Owner, !!d.Plugins?.length]);
   if (rights !== rightsKey) {
     rightsKey = rights;
     if (d.Me) role = d.Me.Role;

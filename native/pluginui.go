@@ -198,7 +198,10 @@ func (q *queue) openPage(id string, r pluginRequest, user string, now time.Time)
 			tools = append(tools, map[string]any{"id": t.Tool, "name": t.Name, "description": t.Description, "kind": t.Kind, "params": t.Params})
 		}
 	}
-	set, _ := answers(v.Manifest.Settings, known(v.Manifest.Settings, p.Settings))
+	set, err := p.settingsOf(v)
+	if err != nil {
+		return nil, err
+	}
 	name := ""
 	if t := q.tenant(user); t != nil {
 		name = t.Name

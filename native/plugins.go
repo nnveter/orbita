@@ -14,6 +14,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -31,6 +32,7 @@ const (
 	keptPluginVersions = 5
 	maxPluginLog       = 100
 	stageKeep          = time.Hour
+	keptPreviews       = 5 // of one person
 	maxPlugins         = 200
 	pluginCheckEvery   = 6 * time.Hour
 )
@@ -99,6 +101,7 @@ type PluginRelease struct {
 	Name, Notes, URL           string   `json:",omitempty"`
 	At                         int64    `json:",omitempty"`
 	Problem                    string   `json:",omitempty"` // why it cannot be installed
+	Manual                     string   `json:",omitempty"` // why a person has to decide
 	Permissions                []string `json:",omitempty"` // those it asks for in addition
 }
 
@@ -261,6 +264,11 @@ func (q *queue) pluginForRun(id string, version int, user string, accepted bool)
 	if why := v.Manifest.fitsOrbita(); why != "" {
 		return Template{}, none, bad("Плагин «" + title + "» несовместим: " + why)
 	}
+	if !accepted {
+		if _, err := p.settingsOf(v); err != nil {
+			return Template{}, none, err
+		}
+	}
 	t, _ := q.pluginTemplate(id)
 	i := slices.IndexFunc(t.Versions, func(x TemplateVersion) bool { return x.N == version })
 	if i < 0 {
@@ -274,6 +282,22 @@ func (p *Plugin) title() string {
 		return v.Manifest.Name
 	}
 	return p.ID
+}
+
+// settingsOf are the settings of the plugin for one of its versions: values
+// of another one that still fit, and defaults. A required one that nobody has
+// filled in stops the work instead of being left out.
+func (p *Plugin) settingsOf(v *PluginVersion) (map[string]any, error) {
+	set, err := answers(v.Manifest.Settings, known(v.Manifest.Settings, p.Settings))
+	var list specErrors
+	if errors.As(err, &list) {
+		var texts []string
+		for _, e := range list {
+			texts = append(texts, e.Text)
+		}
+		return nil, bad("Плагин «" + v.Manifest.Name + "» требует настройки: " + strings.Join(texts, "; ") + ". Откройте карточку плагина, «Настроить»")
+	}
+	return set, err
 }
 
 // open says why a plugin takes no new work.
@@ -315,12 +339,21 @@ func (q *queue) pluginRepeat(j Job) error {
 // pluginChainOpen checks the plugins of a chain whose stages are started
 // anew by hand. Called with q locked.
 func (q *queue) pluginChainOpen(c *ChainRun, spec Spec) error {
-	ids := []string{c.Template}
+	// The one who asks must still be allowed to start the chain itself, as for
+	// a new run. Inside a chain of the plugin its tools need no right of their
+	// own; in other chains the rights are those the chain runs with.
+	root := pluginOf(c.Template)
+	type use struct{ id, user string }
+	uses := []use{{c.Template, c.Owner}}
 	for _, s := range spec.Stages {
-		ids = append(ids, s.Template)
+		if p := pluginOf(s.Template); p != "" && p == root {
+			uses = append(uses, use{s.Template, pluginAuthor(p)})
+		} else {
+			uses = append(uses, use{s.Template, c.runsAs()})
+		}
 	}
-	for _, id := range ids {
-		if name, tool, ok := splitToolID(id); ok {
+	for _, x := range uses {
+		if name, tool, ok := splitToolID(x.id); ok {
 			p := q.plugin(name)
 			if p == nil {
 				return bad("Плагин этой цепочки удалён, повторный запуск невозможен")
@@ -328,7 +361,7 @@ func (q *queue) pluginChainOpen(c *ChainRun, spec Spec) error {
 			if err := p.open(); err != nil {
 				return err
 			}
-			if user := c.runsAs(); !q.pluginRight(p, c.Owner, "run", tool) && user != pluginAuthor(name) {
+			if !q.pluginRight(p, x.user, "run", tool) {
 				return bad("Инструмент плагина «" + p.title() + "» недоступен владельцу цепочки")
 			}
 		}
@@ -501,8 +534,7 @@ func (q *queue) pluginZip(hash string) (*pluginPackage, error) {
 func (q *queue) tidyPlugins(now time.Time) {
 	q.staged.Range(func(k, v any) bool {
 		if s := v.(*stagedPlugin); now.Sub(s.at) > stageKeep {
-			q.staged.Delete(k)
-			s.pkg.drop()
+			q.unstage(k.(string))
 		}
 		return true
 	})
@@ -522,6 +554,7 @@ func (q *queue) tidyPlugins(now time.Time) {
 			q.logErr(q.updatePlugin(p.ID, q.prunePlugin))
 		}
 	}
+	q.tidyToolOrders()
 	q.Unlock()
 	list, _ := filepath.Glob(q.file + ".plugin-*")
 	for _, name := range list {
@@ -551,17 +584,37 @@ type pluginRequest struct {
 	Hash        string   `json:",omitempty"`
 	Permissions []string `json:",omitempty"`
 	// OtherSource: the plugin may come from another place than before.
-	OtherSource bool                `json:",omitempty"`
-	Access      map[string][]string `json:",omitempty"`
-	Settings    map[string]any      `json:",omitempty"`
-	AutoCheck   *bool               `json:",omitempty"`
-	AutoUpdate  *bool               `json:",omitempty"`
-	Previews    *bool               `json:",omitempty"`
-	Data        bool                `json:",omitempty"` // with what pages have kept
-	Tool        string              `json:",omitempty"`
-	Device      string              `json:",omitempty"`
-	File        string              `json:",omitempty"`
+	OtherSource bool `json:",omitempty"`
+	Access      map[string][]string
+	Settings    map[string]any `json:",omitempty"`
+	AutoCheck   *bool          `json:",omitempty"`
+	AutoUpdate  *bool          `json:",omitempty"`
+	Previews    *bool          `json:",omitempty"`
+	Data        bool           `json:",omitempty"` // with what pages have kept
+	Tool        string         `json:",omitempty"`
+	Device      string         `json:",omitempty"`
+	File        string         `json:",omitempty"`
+	// Changed are single rights given (true) or taken; the others stay.
+	Changed map[string]map[string]bool
+	// Merge keeps settings that are not named.
+	Merge bool `json:",omitempty"`
+	auto  *autoInstall
 	uiRequest
+}
+
+// autoInstall is what an automatic update was decided upon.
+type autoInstall struct {
+	current   int
+	source    PluginSource
+	available PluginRelease
+}
+
+// errOvertaken: a person has decided otherwise while the package was loading.
+var errOvertaken = bad("Состояние плагина изменилось во время загрузки")
+
+func (a *autoInstall) still(p *Plugin) bool {
+	return p != nil && p.Removed == 0 && !p.Disabled && p.AutoUpdate && p.Current == a.current && p.Source == a.source &&
+		p.Available != nil && p.Available.RefKind == a.available.RefKind && p.Available.Ref == a.available.Ref && p.Available.SHA == a.available.SHA
 }
 
 type pluginChange struct {
@@ -757,8 +810,21 @@ func eachTask(text string, f func(TaskSpec)) {
 
 // stagePlugin checks an archive on the disk and keeps it for a consent.
 func (q *queue) stagePlugin(archive string, src PluginSource, user string) (*stagedPlugin, string, error) {
-	n := 0
-	q.staged.Range(func(any, any) bool { n++; return true })
+	n, mine := 0, []string{}
+	age := map[string]time.Time{}
+	q.staged.Range(func(k, v any) bool {
+		if n++; v.(*stagedPlugin).user == user {
+			mine, age[k.(string)] = append(mine, k.(string)), v.(*stagedPlugin).at
+		}
+		return true
+	})
+	// One person looks at a few at a time: what was left behind makes room.
+	slices.SortFunc(mine, func(a, b string) int { return age[a].Compare(age[b]) })
+	for i := 0; i < len(mine)-(keptPreviews-1); i++ {
+		if q.unstage(mine[i]) {
+			n--
+		}
+	}
 	if n >= 50 {
 		return nil, "", bad("Слишком много незавершённых установок. Повторите позже")
 	}
@@ -770,6 +836,23 @@ func (q *queue) stagePlugin(archive string, src PluginSource, user string) (*sta
 	s := &stagedPlugin{pkg: pkg, source: src, user: user, at: time.Now()}
 	q.staged.Store(token, s)
 	return s, token, nil
+}
+
+// unstage forgets a preview unless it is being installed right now.
+func (q *queue) unstage(token string) bool {
+	v, ok := q.staged.Load(token)
+	if !ok {
+		return false
+	}
+	s := v.(*stagedPlugin)
+	if !s.mu.TryLock() {
+		return false
+	}
+	defer s.mu.Unlock()
+	if _, ok := q.staged.LoadAndDelete(token); ok {
+		s.pkg.drop()
+	}
+	return true
 }
 
 // previewPlugin fetches a package and says what installing it would mean.
@@ -938,6 +1021,9 @@ func (q *queue) installPlugin(r pluginRequest, user, author string) (any, error)
 	defer lockEntry("plugin-op-" + m.ID)()
 	check := func() error {
 		old := q.plugin(m.ID)
+		if r.auto != nil && !r.auto.still(old) {
+			return errOvertaken
+		}
 		if old == nil {
 			if len(q.Plugins) >= maxPlugins {
 				return bad(fmt.Sprintf("Установлено наибольшее число плагинов: %d", maxPlugins))
@@ -970,7 +1056,7 @@ func (q *queue) installPlugin(r pluginRequest, user, author string) (any, error)
 	what := "update"
 	if i < 0 {
 		what = "install"
-		db.Plugins = append(db.Plugins, Plugin{ID: m.ID, Created: now.Unix(), AutoCheck: s.source.Kind == "github"})
+		db.Plugins = append(db.Plugins, Plugin{ID: m.ID, Created: now.Unix(), Last: q.PluginNumbers[m.ID], AutoCheck: s.source.Kind == "github"})
 		i = len(db.Plugins) - 1
 	}
 	p := db.Plugins[i]
@@ -1121,8 +1207,7 @@ func (q *queue) pluginAction(a workRequest, t *Tenant) (any, error) {
 		return q.installPlugin(r, user, author)
 	case "plugin-cancel":
 		if v, ok := q.staged.Load(r.Token); ok && v.(*stagedPlugin).user == user {
-			q.staged.Delete(r.Token)
-			v.(*stagedPlugin).pkg.drop()
+			q.unstage(r.Token)
 		}
 		return true, nil
 	case "plugin-refs":
@@ -1238,7 +1323,31 @@ func (q *queue) pluginAction(a workRequest, t *Tenant) (any, error) {
 		q.closeUISessions(p.ID)
 		return map[string]any{"ID": p.ID, "Version": v.Manifest.Version, "N": v.N}, nil
 	case "plugin-access":
+		if r.Access == nil && r.Changed == nil { // not the same as nobody
+			return nil, badAt("Access", "Укажите права: Access — весь список, Changed — изменения")
+		}
 		access := map[string][]string{}
+		if r.Changed != nil {
+			// Whoever changes a few boxes knows nothing of the rest, and another
+			// may be changing it: only the named rights move.
+			r.Access = map[string][]string{}
+			for who, have := range p.Access {
+				r.Access[who] = slices.Clone(have)
+			}
+			for who, rights := range r.Changed {
+				for x, on := range rights {
+					r.Access[who] = slices.DeleteFunc(r.Access[who], func(y string) bool { return y == x })
+					if on {
+						r.Access[who] = append(r.Access[who], x)
+					}
+				}
+			}
+			for who := range r.Access { // people who are gone
+				if who != "*" && q.tenant(who) == nil && r.Changed[who] == nil {
+					delete(r.Access, who)
+				}
+			}
+		}
 		for who, rights := range r.Access {
 			if who != "*" && q.tenant(who) == nil {
 				return nil, bad("Пользователь не найден")
@@ -1253,6 +1362,9 @@ func (q *queue) pluginAction(a workRequest, t *Tenant) (any, error) {
 				access[who] = slices.Compact(slices.Sorted(slices.Values(rights)))
 			}
 		}
+		if maps.EqualFunc(access, p.Access, slices.Equal[[]string]) {
+			return true, nil
+		}
 		if err := q.updatePlugin(p.ID, func(p *Plugin) { p.Access = access; note(p, "access", "") }); err != nil {
 			return nil, err
 		}
@@ -1262,6 +1374,11 @@ func (q *queue) pluginAction(a workRequest, t *Tenant) (any, error) {
 		v := p.version(0)
 		set := maps.Clone(p.Settings)
 		if r.Settings != nil {
+			if r.Merge {
+				old := known(v.Manifest.Settings, p.Settings)
+				maps.Copy(old, r.Settings)
+				r.Settings = old
+			}
 			var err error
 			if set, err = answers(v.Manifest.Settings, r.Settings); err != nil {
 				return nil, err
@@ -1299,7 +1416,7 @@ func (q *queue) pluginAction(a workRequest, t *Tenant) (any, error) {
 			return nil, err
 		}
 		q.closeUISessions(p.ID)
-		q.dropToolOrders(p.ID)
+		q.tidyToolOrders() // those of accepted work stay until it ends
 		if r.Data {
 			q.forgetPlugin(p.ID)
 		}
@@ -1329,7 +1446,17 @@ func (q *queue) forgetPlugin(id string) bool {
 		return false
 	}
 	db := q.database
+	// Numbers are not given twice: a chain or a schedule that names one of a
+	// package that is gone must not get another package.
+	if p := q.plugin(id); p != nil {
+		db.PluginNumbers = maps.Clone(q.PluginNumbers)
+		if db.PluginNumbers == nil {
+			db.PluginNumbers = map[string]int{}
+		}
+		db.PluginNumbers[id] = p.Last
+	}
 	db.Plugins = slices.DeleteFunc(slices.Clone(q.Plugins), func(p Plugin) bool { return p.ID == id && p.Removed > 0 })
+	db.ToolOrders = slices.DeleteFunc(slices.Clone(q.ToolOrders), func(o ToolOrder) bool { return o.Plugin == id })
 	q.logErr(q.save(db))
 	return true
 }
@@ -1405,6 +1532,7 @@ type pluginView struct {
 	Disabled          bool           `json:",omitempty"`
 	Removed           int64          `json:",omitempty"`
 	Problem           string         `json:",omitempty"`
+	Setup             string         `json:",omitempty"` // what must be filled in first
 	Available         *PluginRelease `json:",omitempty"`
 	Tools             []pluginToolView
 	Pages             []PluginPage `json:",omitempty"`
@@ -1427,6 +1555,9 @@ func (q *queue) viewPlugin(p *Plugin, user string) pluginView {
 	m := v.Manifest
 	out.Name, out.Version, out.Description, out.Author, out.License, out.Icon, out.Homepage, out.Docs = m.Name, m.Version, m.Description, m.Author, m.License, v.Icon, m.Homepage, m.Docs
 	out.Problem, out.Pages, out.Permissions = m.fitsOrbita(), m.UI, m.Permissions
+	if _, err := p.settingsOf(v); err != nil {
+		out.Setup = err.Error()
+	}
 	if slices.Contains(out.Rights, "manage") {
 		out.Source, out.Available = p.Source, p.Available
 	} else {
@@ -1543,16 +1674,21 @@ type pluginAct struct {
 	Param     string      `json:",omitempty"`
 }
 
-// pluginLinks are the plugins a user may open now. Called with q locked.
+// pluginLinks are the plugins a user may see. Tools and pages come only with
+// the right to run them; without it there is the card. Called with q locked.
 func (q *queue) pluginLinks(user string) []pluginLink {
 	out := []pluginLink{}
 	for i := range q.Plugins {
 		p := &q.Plugins[i]
 		v := p.version(0)
-		if v == nil || p.open() != nil || v.Manifest.fitsOrbita() != "" || !q.pluginRight(p, user, "run", "") {
+		if v == nil || p.Removed > 0 || !q.pluginRight(p, user, "view", "") {
 			continue
 		}
 		l := pluginLink{ID: p.ID, Name: v.Manifest.Name, Rev: int64(p.Current)<<32 + p.Updated&0xffffffff}
+		if p.open() != nil || v.Manifest.fitsOrbita() != "" || !q.pluginRight(p, user, "run", "") {
+			out = append(out, l)
+			continue
+		}
 		for _, t := range v.Manifest.Tools {
 			if t.Menu != nil && q.pluginRight(p, user, "run", t.ID) {
 				_, x, _ := v.tool(t.ID)
@@ -1600,16 +1736,20 @@ func (q *queue) checkPlugins(now time.Time) {
 func (q *queue) autoUpdatePlugin(id string) {
 	q.Lock()
 	p := q.plugin(id)
-	if p == nil || !p.AutoUpdate || p.Disabled || p.Available == nil || p.Available.Problem != "" || len(p.Available.Permissions) > 0 {
+	if p == nil || !p.AutoUpdate || p.Disabled || p.Available == nil || p.Available.Problem != "" || p.Available.Manual != "" || len(p.Available.Permissions) > 0 {
 		q.Unlock()
 		return
 	}
-	src, have := p.Source, p.version(0).Manifest
+	src, have, previews := p.Source, p.version(0).Manifest, p.Previews
+	auto := &autoInstall{p.Current, p.Source, *p.Available}
 	src.RefKind, src.Ref, src.SHA = p.Available.RefKind, p.Available.Ref, ""
 	q.Unlock()
 	fail := func(err error) {
 		q.Lock()
 		defer q.Unlock()
+		if !auto.still(q.plugin(id)) {
+			return // nobody waits for this version any more
+		}
 		q.logErr(q.updatePlugin(id, func(p *Plugin) {
 			p.Log = append(p.Log, pluginEvent{At: time.Now().Unix(), What: "update", By: "Автообновление", Error: clipName(err.Error(), 500)})
 		}))
@@ -1634,7 +1774,12 @@ func (q *queue) autoUpdatePlugin(id string) {
 		drop("В источнике теперь другой плагин: " + s.pkg.m.ID)
 		return
 	}
-	if _, err := q.installPlugin(pluginRequest{Token: token, Hash: s.pkg.hash, Permissions: s.pkg.m.Permissions}, "", "Автообновление"); err != nil {
+	// What the package itself says counts, not the name of the tag.
+	if why := versionDoubt(auto.available, s.pkg.m.Version, have.Version, previews); why != "" {
+		drop("Требуется подтверждение: " + why)
+		return
+	}
+	if _, err := q.installPlugin(pluginRequest{Token: token, Hash: s.pkg.hash, Permissions: s.pkg.m.Permissions, auto: auto}, "", "Автообновление"); err != nil {
 		drop(err.Error())
 		return
 	}
@@ -1645,4 +1790,11 @@ func digestStream(r io.Reader) (string, error) {
 	h := sha256.New()
 	_, err := io.Copy(h, r)
 	return hex.EncodeToString(h.Sum(nil)), err
+}
+
+// seesPlugins: a user without computing may still have a card to look after.
+func (q *queue) seesPlugins(user string) bool {
+	q.Lock()
+	defer q.Unlock()
+	return slices.ContainsFunc(q.Plugins, func(p Plugin) bool { return p.Removed == 0 && q.pluginRight(&p, user, "view", "") })
 }

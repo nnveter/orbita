@@ -365,7 +365,9 @@ func (l *launch) taskRequest(q *queue, s TaskSpec, at string, n *yaml.Node, now 
 	} else if len(e.Secrets) > 0 {
 		return r, fail("environment.secrets", "секреты получают только программы и контейнеры")
 	}
-	q.markPlugin(l, &r)
+	if err := q.markPlugin(l, &r); err != nil {
+		return r, err
+	}
 	r.manifest = in.Manifest
 
 	for _, f := range e.Files {

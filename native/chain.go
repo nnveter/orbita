@@ -1365,6 +1365,11 @@ func (q *queue) chainAction(action, id, stage, output string, owner *string, now
 		q.kickChains()
 		return true, nil
 	case "chain-skip":
+		if c.State != "running" { // the stages after it would start anew
+			if err := q.pluginChainOpen(c, spec); err != nil {
+				return nil, err
+			}
+		}
 		s := c.stage(stage)
 		if s == nil || s.State == "done" || s.State == "skipped" && s.Error == "" {
 			return nil, bad("Пропустить можно невыполненный этап")

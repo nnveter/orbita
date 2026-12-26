@@ -1200,6 +1200,7 @@ func (q *queue) newerRelease(src PluginSource, cur PluginVersion, previews bool)
 		best.Problem = "в источнике теперь другой плагин: " + m.ID
 	default:
 		best.Version, best.Problem = m.Version, m.fitsOrbita()
+		best.Manual = versionDoubt(*best, m.Version, cur.Manifest.Version, previews)
 		for _, x := range m.Permissions {
 			if !cur.Manifest.allows(x) {
 				best.Permissions = append(best.Permissions, x)
@@ -1207,6 +1208,29 @@ func (q *queue) newerRelease(src PluginSource, cur PluginVersion, previews bool)
 		}
 	}
 	return best, nil
+}
+
+// versionDoubt says why a found version is not simply the next one. The name
+// of a tag is only a promise: the version is what the package says.
+func versionDoubt(r PluginRelease, version, installed string, previews bool) string {
+	v, _ := parseSemver(version)
+	have, _ := parseSemver(installed)
+	if r.RefKind == "branch" { // followed commit by commit
+		if v.compare(have) < 0 {
+			return "в пакете версия " + version + ", установлена более новая " + installed
+		}
+		return ""
+	}
+	tag, ok := tagSemver(r.Ref)
+	switch {
+	case ok && tag.compare(v) != 0:
+		return "в пакете версия " + version + ", а тег называется " + r.Ref
+	case v.compare(have) <= 0:
+		return "в пакете версия " + version + ", она не новее установленной " + installed
+	case v.pre != "" && !previews:
+		return "версия " + version + " предварительная"
+	}
+	return ""
 }
 
 /* The journal */

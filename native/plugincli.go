@@ -4,10 +4,12 @@ package main
 // Main, for those who write plugins.
 
 import (
+	"archive/zip"
 	"bufio"
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log"
 	"net/url"
 	"os"
@@ -29,7 +31,8 @@ cluster plugin updates ID                  look for a newer version
 cluster plugin update ID [-ref REF] [-yes]
 cluster plugin rollback ID VERSION         return to a kept version
 cluster plugin verify|reinstall ID
-cluster plugin settings ID -p NAME=VALUE…  settings of the plugin
+cluster plugin settings ID -p NAME=VALUE…  change the named settings, others stay;
+                                           NAME= returns one to its default
 cluster plugin remove ID [-data]           tasks, results and files stay
 
 SOURCE is owner/repo, an address of github.com, FILE.zip or a FOLDER.
@@ -290,7 +293,7 @@ func pluginCLI(args []string) {
 		fmt.Println("Готово")
 	case "settings":
 		need(1)
-		do("plugin-settings", pluginRequest{Settings: params}, 0, nil)
+		do("plugin-settings", pluginRequest{Settings: params, Merge: true}, 0, nil)
 		fmt.Println("Готово")
 	case "remove":
 		need(1)
@@ -327,7 +330,57 @@ func localPlugin(at string) (*pluginPackage, error) {
 		archive = f.Name()
 		defer os.Remove(archive)
 	}
-	return readPlugin(archive, "", false, filepath.Join(dir, "plugin.zip"))
+	p, err := readPlugin(archive, "", false, filepath.Join(dir, "plain.zip"))
+	if err != nil {
+		os.RemoveAll(dir)
+		return nil, err
+	}
+	p.dir = dir
+	if err := p.compress(filepath.Join(dir, "plugin.zip")); err != nil {
+		p.drop()
+		return nil, err
+	}
+	return p, nil
+}
+
+// compress puts the checked files into an archive to be sent. The copy Main
+// keeps is not compressed and may be larger than an archive is allowed to be;
+// the contents, and so the digest, are the same.
+func (p *pluginPackage) compress(to string) error {
+	out, err := os.Create(to)
+	if err != nil {
+		return err
+	}
+	defer out.Close()
+	w := zip.NewWriter(out)
+	for _, f := range p.z.File {
+		in, err := f.Open()
+		if err != nil {
+			return err
+		}
+		x, err := w.CreateHeader(&zip.FileHeader{Name: f.Name, Method: zip.Deflate})
+		if err == nil {
+			_, err = io.Copy(x, in)
+		}
+		in.Close()
+		if err != nil {
+			return err
+		}
+	}
+	if err := errors.Join(w.Close(), out.Close()); err != nil {
+		return err
+	}
+	info, err := os.Stat(to)
+	if err != nil {
+		return err
+	}
+	if info.Size() > maxPluginZip {
+		return bad(fmt.Sprintf("Сжатый архив больше %d МиБ: Main его не примет", maxPluginZip>>20))
+	}
+	p.close()
+	removeFile(p.file)
+	p.file = to
+	return nil
 }
 
 func printPlugin(f pluginFacts, hash string, size int64, files int, warnings []string) {

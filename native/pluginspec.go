@@ -450,6 +450,7 @@ var reservedName = regexp.MustCompile(`^(con|prn|aux|nul|com[0-9]|lpt[0-9])$`)
 // pluginPackage is a checked package on the disk of Main.
 type pluginPackage struct {
 	file   string // the copy made here
+	dir    string // a folder of its own, on the command line
 	hash   string
 	size   int64
 	files  int
@@ -484,6 +485,9 @@ func (p *pluginPackage) close() {
 func (p *pluginPackage) drop() {
 	p.close()
 	removeFile(p.file)
+	if p.dir != "" {
+		os.RemoveAll(p.dir)
+	}
 }
 
 func (p *pluginPackage) read(name string, most int64) ([]byte, error) {

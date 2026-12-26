@@ -47,14 +47,14 @@ const sandboxLevel = 15
 const pluginInBox = "/plugin"
 
 // markPlugin marks a task of a launch with its plugin. Called with q locked.
-func (q *queue) markPlugin(l *launch, r *request) {
+func (q *queue) markPlugin(l *launch, r *request) error {
 	p := q.plugin(pluginOf(l.template))
 	if p == nil {
-		return
+		return nil
 	}
 	v := p.version(l.version)
 	if v == nil {
-		return
+		return nil
 	}
 	t := &r.Task
 	t.Plugin = &PluginRun{ID: p.ID, Version: v.Manifest.Version, N: v.N, Hash: v.Hash, Network: v.Manifest.allows(allowNetwork), Outputs: v.Manifest.allows(allowOutputs)}
@@ -62,13 +62,16 @@ func (q *queue) markPlugin(l *launch, r *request) {
 		r.useModule = v.Hash // seen inside as /plugin
 	}
 	if t.Kind != "program" && t.Kind != "image" {
-		return
+		return nil
 	}
-	if set, err := answers(v.Manifest.Settings, known(v.Manifest.Settings, p.Settings)); err == nil {
-		for k, x := range set {
-			t.Env = withEnv(t.Env, "PLUGIN_"+strings.ToUpper(k), clip(plainText(x), 8<<10))
-		}
+	set, err := p.settingsOf(v)
+	if err != nil {
+		return err
 	}
+	for k, x := range set {
+		t.Env = withEnv(t.Env, "PLUGIN_"+strings.ToUpper(k), clip(plainText(x), 8<<10))
+	}
+	return nil
 }
 
 // known leaves out answers to questions another version asked.
@@ -368,6 +371,72 @@ func (d PluginDepend) installFor(n Node) (ToolInstall, bool) {
 	return x, ok
 }
 
+// liveTools are versions of plugins, besides those new work gets, that
+// accepted work still runs on. It is looked up at every poll of an agent and
+// the queue may be long, so the answer is kept for a few seconds.
+type liveTools struct {
+	of   *Plugin // the list it was made of
+	at   time.Time
+	seen map[string]bool // "ID#N"
+}
+
+func versionMark(id string, n int) string { return fmt.Sprintf("%s#%d", id, n) }
+
+// toolVersions are the versions whose programs devices look for: the current
+// ones, and those of accepted work, whatever has happened to the plugin
+// since. Called with q locked.
+func (q *queue) toolVersions() []*PluginVersion {
+	var out []*PluginVersion
+	var old []*PluginVersion
+	for i := range q.Plugins {
+		p := &q.Plugins[i]
+		for k := range p.Versions {
+			v := &p.Versions[k]
+			if !slices.ContainsFunc(v.Manifest.Dependencies, func(d PluginDepend) bool { return d.Check != nil }) {
+				continue
+			}
+			if v.N == p.Current && p.open() == nil {
+				out = append(out, v)
+			} else {
+				old = append(old, v)
+			}
+		}
+	}
+	if len(old) == 0 {
+		return out
+	}
+	if l := &q.toolsLive; l.seen == nil || l.of != &q.Plugins[0] || time.Since(l.at) > 5*time.Second {
+		*l = liveTools{&q.Plugins[0], time.Now(), map[string]bool{}}
+		for _, i := range q.index().pending {
+			if x := q.Jobs[i].Plugin; x != nil {
+				l.seen[versionMark(x.ID, x.N)] = true
+			}
+		}
+		for i := range q.Chains {
+			c := &q.Chains[i]
+			if c.State != "running" {
+				continue
+			}
+			if p := pluginOf(c.Template); p != "" {
+				l.seen[versionMark(p, c.Version)] = true
+			}
+			if _, spec, err := q.chainSpec(c); err == nil {
+				for _, s := range spec.Stages {
+					if p := pluginOf(s.Template); p != "" {
+						l.seen[versionMark(p, max(s.Version, c.Pins[s.ID]))] = true
+					}
+				}
+			}
+		}
+	}
+	for _, v := range old {
+		if q.toolsLive.seen[versionMark(v.Manifest.ID, v.N)] {
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
 // toolOrders are the programs of plugins a device looks for. Called with q
 // locked.
 func (q *queue) toolOrders(n Node) []toolOrder {
@@ -375,20 +444,13 @@ func (q *queue) toolOrders(n Node) []toolOrder {
 		return nil
 	}
 	var out []toolOrder
-	for i := range q.Plugins {
-		p := &q.Plugins[i]
-		v := p.version(0)
-		if v == nil || p.open() != nil {
-			continue
-		}
+	for _, v := range q.toolVersions() {
 		for _, d := range v.Manifest.Dependencies {
 			if d.Check == nil || len(d.Platforms) > 0 && !slices.Contains(d.Platforms, n.OS) && !slices.Contains(d.Platforms, n.platform()) {
 				continue
 			}
 			o := toolOrder{Name: d.reported(), Check: *d.Check}
-			if x, ok := d.installFor(n); ok && q.Agents[n.Name].Trusted && slices.ContainsFunc(q.ToolOrders, func(t ToolOrder) bool {
-				return t.Plugin == p.ID && t.Tool == d.Tool && t.Device == n.Name && t.SHA256 == x.SHA256
-			}) {
+			if x, ok := d.installFor(n); ok && q.Agents[n.Name].Trusted && q.ordered(v.Manifest.ID, d, n) {
 				o.Install = &x
 			}
 			if k := slices.IndexFunc(out, func(x toolOrder) bool { return x.Name == o.Name }); k < 0 {
@@ -401,12 +463,22 @@ func (q *queue) toolOrders(n Node) []toolOrder {
 	return out
 }
 
+// ordered: there is a consent to the very file this version offers for the
+// device. One to an earlier file does not count. Called with q locked.
+func (q *queue) ordered(plugin string, d PluginDepend, n Node) bool {
+	x, ok := d.installFor(n)
+	return ok && slices.ContainsFunc(q.ToolOrders, func(o ToolOrder) bool {
+		return o.Plugin == plugin && o.Tool == d.Tool && o.Device == n.Name && o.SHA256 == x.SHA256
+	})
+}
+
 // orderTool prepares a program on a device or takes it away again. Called
 // with q locked.
 func (q *queue) orderTool(action string, p *Plugin, r pluginRequest, by string, now time.Time) (any, error) {
 	db := q.database
+	// A consent to the file of an earlier version stays for its last tasks.
 	db.ToolOrders = slices.DeleteFunc(slices.Clone(q.ToolOrders), func(o ToolOrder) bool {
-		return o.Plugin == p.ID && o.Tool == r.Tool && o.Device == r.Device
+		return o.Plugin == p.ID && o.Tool == r.Tool && o.Device == r.Device && (action == "plugin-tool-remove" || o.SHA256 == r.Hash)
 	})
 	if action == "plugin-tool-remove" {
 		return true, q.save(db)
@@ -442,9 +514,31 @@ func (q *queue) orderTool(action string, p *Plugin, r pluginRequest, by string, 
 	return true, q.save(db)
 }
 
-func (q *queue) dropToolOrders(plugin string) {
+// tidyToolOrders forgets consents to files no version in use offers: those of
+// removed plugins and of versions whose last task has ended. A plugin that is
+// only switched off keeps them. Called with q locked.
+func (q *queue) tidyToolOrders() {
+	if len(q.ToolOrders) == 0 {
+		return
+	}
+	used := map[string]bool{}
+	mark := func(v *PluginVersion) {
+		for _, d := range v.Manifest.Dependencies {
+			for _, x := range d.Install {
+				used[v.Manifest.ID+" "+d.Tool+" "+x.SHA256] = true
+			}
+		}
+	}
+	for i := range q.Plugins {
+		if v := q.Plugins[i].version(0); v != nil && q.Plugins[i].Removed == 0 {
+			mark(v)
+		}
+	}
+	for _, v := range q.toolVersions() {
+		mark(v)
+	}
 	db := q.database
-	db.ToolOrders = slices.DeleteFunc(slices.Clone(q.ToolOrders), func(o ToolOrder) bool { return o.Plugin == plugin })
+	db.ToolOrders = slices.DeleteFunc(slices.Clone(q.ToolOrders), func(o ToolOrder) bool { return !used[o.Plugin+" "+o.Tool+" "+o.SHA256] })
 	if len(db.ToolOrders) != len(q.ToolOrders) {
 		q.logErr(q.save(db))
 	}
@@ -467,9 +561,7 @@ func (q *queue) fillNeeds(f *pluginFacts, plugin string) {
 			} else {
 				x.Lack[p.Name] = why
 			}
-			if slices.ContainsFunc(q.ToolOrders, func(o ToolOrder) bool {
-				return o.Plugin == plugin && o.Tool == x.Tool && o.Device == p.Name
-			}) {
+			if slices.ContainsFunc(f.Manifest.Dependencies, func(d PluginDepend) bool { return d.Tool == x.Tool && q.ordered(plugin, d, p.Node) }) {
 				note := p.ToolNotes[name]
 				if note == "" && why != "" {
 					note = "ожидает устройство"

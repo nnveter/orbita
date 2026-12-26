@@ -428,10 +428,12 @@ type database struct {
 	Held            []heldModule               `json:",omitempty"`
 	// Plugins with their versions, the programs prepared for them on devices,
 	// and accounts of GitHub their packages come from.
-	Plugins    []Plugin        `json:",omitempty"`
-	ToolOrders []ToolOrder     `json:",omitempty"`
-	GitHubs    []GitConnection `json:",omitempty"`
-	GitUsers   []GitUser       `json:",omitempty"`
+	Plugins    []Plugin    `json:",omitempty"`
+	ToolOrders []ToolOrder `json:",omitempty"`
+	// PluginNumbers are the last versions of plugins whose records are gone.
+	PluginNumbers map[string]int  `json:",omitempty"`
+	GitHubs       []GitConnection `json:",omitempty"`
+	GitUsers      []GitUser       `json:",omitempty"`
 	// LifeRules move, archive or delete old files.
 	LifeRules []LifeRule `json:",omitempty"`
 	// SyncRules pair folders of devices with folders of the storage.
@@ -530,6 +532,7 @@ type queue struct {
 	staged          sync.Map // token -> *stagedPlugin
 	checkingPlugins atomic.Bool
 	pages           uiSessions
+	toolsLive       liveTools
 	gitTokens       sync.Map // connection and installation -> gitToken
 	gitFlows        sync.Map // state -> gitFlow
 	edgeOnly        bool

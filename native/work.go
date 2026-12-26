@@ -475,7 +475,7 @@ func (s *server) workAPI(w http.ResponseWriter, r *http.Request) {
 	var t *Tenant
 	if !who.admin {
 		t = who.tenant
-		if t.Suspended || !t.can(accessCompute) && !who.may(permTasksView) && !who.may(permTemplates) && !who.may(permPluginsView) {
+		if t.Suspended || !t.can(accessCompute) && !who.may(permTasksView) && !who.may(permTemplates) && !who.may(permPluginsView) && !(strings.HasPrefix(a.Action, "plugin") && q.seesPlugins(t.ID)) {
 			http.Error(w, "Распределённые вычисления недоступны для учётной записи", http.StatusForbidden)
 			return
 		}
