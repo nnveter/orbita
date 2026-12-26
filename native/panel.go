@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 )
@@ -71,12 +72,17 @@ func panelBytes(path string) []byte {
 }
 
 func takesGzip(r *http.Request) bool {
-	for _, x := range strings.Split(r.Header.Get("Accept-Encoding"), ",") {
-		name, q, _ := strings.Cut(strings.TrimSpace(x), ";")
-		if name == "gzip" {
-			q = strings.ReplaceAll(q, " ", "")
-			return q != "q=0" && !strings.HasPrefix(q, "q=0.0")
+	for _, x := range strings.Split(strings.Join(r.Header.Values("Accept-Encoding"), ","), ",") {
+		name, rest, _ := strings.Cut(x, ";")
+		if !strings.EqualFold(strings.TrimSpace(name), "gzip") {
+			continue
 		}
+		k, v, ok := strings.Cut(rest, "=")
+		if !ok || !strings.EqualFold(strings.TrimSpace(k), "q") {
+			return true
+		}
+		q, err := strconv.ParseFloat(strings.TrimSpace(v), 64)
+		return err == nil && q > 0
 	}
 	return false
 }

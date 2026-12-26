@@ -234,7 +234,7 @@ stages:
               """How many parts the devices online could encode together, and whether on
               video cards. The cluster takes the first way that some device can go."""
               room = json.loads(os.environ.get("DEVICE_ROOM") or "{}")
-              names = {x: i for i, x in enumerate(room.get("tools", []))}
+              names = {x: i for i, x in enumerate(room.get("tools") or [])}
               limit = int(number("parallel", 0, 1_000_000)) or 1_000_000
               for way in variants:
                   need, gpu = way["resources"]["cpu"], way["resources"].get("gpu")
@@ -242,7 +242,7 @@ stages:
                   if room.get("cpu"):
                       limit = min(limit, max(1, room["cpu"] // need))
                   total = 0
-                  for d in room.get("devices", []):
+                  for d in room.get("devices") or []:
                       if not set(labels) <= set(d.get("labels", [])) or any(not x & set(d.get("tools", [])) for x in wanted):
                           continue
                       n = min(d["cpu"] // need, d["memory_mib"] // memory, d.get("tasks") or 1_000_000)

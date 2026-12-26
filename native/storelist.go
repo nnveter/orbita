@@ -663,7 +663,7 @@ func (q *queue) folderPage(who, after string, limit int, next func(yield func(re
 	if list == nil {
 		all := slices.Collect(next)
 		slices.SortFunc(all, func(a, b remoteFile) int { return strings.Compare(a.Path, b.Path) })
-		if len(all) <= limit {
+		if len(all) < limit { // a full page is followed by another question
 			return append([]remoteFile{}, all...)
 		}
 		list = &folderList{files: slices.Clip(all), used: now}

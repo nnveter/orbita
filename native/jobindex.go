@@ -98,12 +98,24 @@ func (q *queue) index() *jobIndex {
 	return x
 }
 
+// partNeeds is what the input and the files of a part ask of an agent: older
+// ones lack some of it (refusal), though they can run the other parts.
+type partNeeds struct {
+	attached                                bool // files of its own: poll looks at these too
+	stream, ranged, fromJob, long, features bool
+}
+
+func (j *Job) needs() partNeeds {
+	return partNeeds{len(j.Attach) > 0, j.Stream != nil, j.Slice != nil || slices.ContainsFunc(j.Attach, func(a Attachment) bool { return a.Stream }),
+		j.InputFrom != "", j.PerFile || len(j.Packages) > 0 || j.Timeout > 86400, j.needsNew()}
+}
+
 // partClass joins parts that differ in nothing the choice of a device sees.
 type partClass struct {
 	parent string
 	Resources
 	disk, priority            int
-	attached                  bool // with files of their own: poll looks at these too
+	needs                     partNeeds
 	target, os, labels, tools string
 }
 
@@ -114,14 +126,14 @@ func (j *Job) plain() bool {
 
 // like: two plain parts are of one class. Most neighbours are.
 func (j *Job) like(o *Job) bool {
-	return j.plain() && j.Parent == o.Parent && j.Resources == o.Resources && j.DiskMiB == o.DiskMiB && j.Priority == o.Priority && (len(j.Attach) > 0) == (len(o.Attach) > 0) && j.Target == o.Target && j.OS == o.OS && slices.Equal(j.Labels, o.Labels) && slices.Equal(j.Tools, o.Tools)
+	return j.plain() && j.Parent == o.Parent && j.Resources == o.Resources && j.DiskMiB == o.DiskMiB && j.Priority == o.Priority && j.needs() == o.needs() && j.Target == o.Target && j.OS == o.OS && slices.Equal(j.Labels, o.Labels) && slices.Equal(j.Tools, o.Tools)
 }
 
 func (x *jobIndex) number(j *Job) int32 {
 	if !j.plain() {
 		return 0
 	}
-	k := partClass{j.Parent, j.Resources, j.DiskMiB, j.Priority, len(j.Attach) > 0, j.Target, j.OS, strings.Join(j.Labels, "\x00"), strings.Join(j.Tools, "\x00")}
+	k := partClass{j.Parent, j.Resources, j.DiskMiB, j.Priority, j.needs(), j.Target, j.OS, strings.Join(j.Labels, "\x00"), strings.Join(j.Tools, "\x00")}
 	n, ok := x.numbers[k]
 	if !ok {
 		n = int32(len(x.classes))

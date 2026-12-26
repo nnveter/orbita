@@ -136,6 +136,75 @@ func TestPartsOfSeveralKinds(t *testing.T) {
 	}
 }
 
+// Whatever parts need, a free device gets one if it can run any: parts it must
+// refuse do not stand for those it can take.
+func TestMixedPartsReachEveryDevice(t *testing.T) {
+	r := rand.New(rand.NewPCG(3, 4))
+	mixed := 0
+	for round := range 3000 {
+		q := &queue{leases: map[string]lease{}, nodes: map[string]presence{}, catalog: &storageCatalog{stored: map[string]int{}}, changed: make(chan struct{})}
+		q.Agents = map[string]AgentSettings{"a": {MaxTasks: 1, Trusted: r.IntN(2) == 0}}
+		q.Jobs = []Job{{ID: "root", State: "pending", Created: 1, Task: Task{Kind: "pi", Resources: Resources{64, 65536}}, Plan: &Plan{Parts: 40, PartCPU: 1, PartMiB: 128}}}
+		for i := range 40 {
+			j := Job{ID: fmt.Sprint("p", i), Parent: "root", Index: i + 1, State: "pending", Created: 1, Task: Task{Kind: "pi", Resources: Resources{1, 128}, Timeout: 60}}
+			for _, k := range []int{r.IntN(16), r.IntN(16)} {
+				switch k {
+				case 0:
+					j.Stream = &source{}
+				case 1:
+					j.Slice = &FileSlice{}
+				case 2:
+					j.InputFrom = "x"
+				case 3:
+					j.Timeout = 90_000
+				case 4:
+					j.PerFile = true
+				case 5:
+					j.Packages = []string{"numpy"}
+				case 6:
+					j.Attach = []Attachment{{File: "f", Name: "f", Size: 1 << 30, Stream: r.IntN(2) == 0}}
+				case 7:
+					j.Attach = []Attachment{{File: "g", Name: "g", Size: 1}}
+				case 8:
+					j.Tools = []string{[]string{"git", "python"}[r.IntN(2)]}
+				case 9:
+					j.Checkpoints = true
+				case 10:
+					j.Secrets = map[string]string{"A": "a"}
+				case 11:
+					j.Mounts = []MountSpec{{Folder: "x", Mode: "mount"}}
+				case 12:
+					j.OS, j.CPU = "linux", 1+r.IntN(3)
+				case 13:
+					j.Labels, j.DiskMiB = []string{"ssd"}, 100
+				}
+			}
+			q.Jobs = append(q.Jobs, j)
+		}
+		n := Node{Name: "a", Session: strings.Repeat("a", 16), OS: []string{"linux", "windows"}[r.IntN(2)], Resources: Resources{2, 4096}, Level: []int{6, 10, 12, 13, agentLevel}[r.IntN(5)], InputStream: r.IntN(2) == 0, ReadsBlobs: r.IntN(2) == 0,
+			CanMount: r.IntN(2) == 0, TellsFiles: r.IntN(2) == 0, FreeDiskMiB: []int{10, 100_000}[r.IntN(2)], DiskMiB: 1000 * r.IntN(2), KeptFiles: []string{"g"}, Tools: map[string][]string{"git": {"2"}}}
+		if r.IntN(2) == 0 {
+			n.Labels = []string{"ssd"}
+		}
+		can := 0
+		for _, j := range q.Jobs[1:] {
+			if q.eligible(j, n) && (j.DiskMiB == 0 || j.DiskMiB <= n.FreeDiskMiB) {
+				can++
+			}
+		}
+		got, err := q.poll(Poll{Node: n}, time.Now(), "")
+		if err != nil || (len(got) > 0) != (can > 0) || len(got) > 0 && !q.eligible(q.Jobs[got[0].Index], n) {
+			t.Fatalf("round %d: %d parts fit, given %d, %v; %+v", round, can, len(got), err, n)
+		}
+		if can > 0 && can < 40 {
+			mixed++
+		}
+	}
+	if mixed < 1000 {
+		t.Error("too few rounds told anything", mixed)
+	}
+}
+
 func TestRunLogsOfDeletedTasks(t *testing.T) {
 	q, err := openQueue(t.TempDir() + "/jobs.json")
 	if err != nil {
@@ -199,6 +268,19 @@ func TestFolderListKeptBetweenPages(t *testing.T) {
 	if got := read("a"); len(got) != 20_000 || len(q.folderLists) != 0 {
 		t.Fatal(len(got), len(q.folderLists))
 	}
+	// One full page is asked about once more: the answer is of the same list.
+	files, walks = files[:agentPage], 0
+	one, _ := allPages(func(after string) ([]remoteFile, error) {
+		page := q.folderPage("one", after, agentPage, next)
+		if after == "" {
+			files = append(files, remoteFile{Path: "z-new"})
+		}
+		return page, nil
+	})
+	if len(one) != agentPage || walks != 1 {
+		t.Fatal(len(one), walks)
+	}
+	files = files[:20_000]
 	// Without the list, as after a restart of Main, the walk goes on.
 	first := q.folderPage("b", "", agentPage, next)
 	q.dropFolderList("b")
@@ -294,7 +376,7 @@ func TestPanelFilesAreKept(t *testing.T) {
 	if w := get("/metrics"); w.Header().Get("Cache-Control") != "no-store" {
 		t.Fatal("only the panel itself may be kept", w.Header())
 	}
-	for in, want := range map[string]bool{"": false, "gzip": true, "br, gzip;q=0.5": true, "gzip;q=0": false, "gzip; q=0.000": false, "deflate": false} {
+	for in, want := range map[string]bool{"": false, "gzip": true, "br, gzip;q=0.5": true, "GZip": true, "gzip ;q=0.5": true, "gzip; Q=0.01": true, "x-gzip": false, "gzip;q=0": false, "gzip; q=0.000": false, "deflate": false} {
 		if takesGzip(&http.Request{Header: http.Header{"Accept-Encoding": {in}}}) != want {
 			t.Error(in)
 		}

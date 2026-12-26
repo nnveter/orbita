@@ -1227,7 +1227,7 @@ async function loadJobLogs() {
   try {
     d = await work('logs', { ID: l.id, Part: l.Part, Attempt: l.Attempt, Stage: l.Stage, Name: l.Name, Level: l.Level, Query: l.Query });
   } catch (err) {
-    if (l.turn === turn) fail(err);
+    if (logs === l && l.turn === turn && sheetState?.type === 'logs') fail(err);
     return;
   } finally {
     if (l.turn === turn) l.busy = false;

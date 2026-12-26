@@ -1220,7 +1220,7 @@ func (q *queue) poll(p Poll, now time.Time, key string) ([]Job, error) {
 			}
 			j := &q.Jobs[i]
 			count := &seen[class]
-			if class > 0 && p.TellsFiles && idx.classes[class].attached {
+			if class > 0 && p.TellsFiles && idx.classes[class].needs.attached {
 				// The device may keep the files of some parts and not of others.
 				k := need{class, q.filesNeed(*j, p.Node)}
 				if count = needs[k]; count == nil {

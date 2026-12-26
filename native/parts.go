@@ -903,18 +903,29 @@ func (q *queue) clusterRoom(open []Node, owner string) string {
 		Tools   []string     `json:"tools"`
 		Devices []roomDevice `json:"devices"`
 	}
+	out.Devices = []roomDevice{} // never null: a program walks over it
 	if t := q.tenant(owner); t != nil && t.CPU != Unlimited {
 		out.CPU = max(1, t.CPU)
 	}
-	names := map[string]bool{}
+	names := map[string]int{} // devices with the program
 	for _, n := range open {
 		for name, versions := range n.Tools {
 			if len(versions) > 0 && (n.GPU != "" || !hardwareTool(name)) {
-				names[name] = true
+				names[name]++
 			}
 		}
 	}
-	out.Tools = slices.AppendSeq([]string{}, slices.Values(slices.Sorted(maps.Keys(names))))
+	// Programs that few devices have give way when there are too many.
+	common, size := slices.Sorted(maps.Keys(names)), 0
+	slices.SortStableFunc(common, func(a, b string) int { return cmp.Compare(names[b], names[a]) })
+	for i, name := range common {
+		if size += len(name) + 3; size > maxRoom/2 {
+			common = common[:i]
+			break
+		}
+	}
+	out.Tools = append([]string{}, common...)
+	slices.Sort(out.Tools)
 	kinds := map[string]*roomDevice{}
 	for _, n := range open {
 		d := roomDevice{CPU: n.CPU, MiB: n.MiB, Slots: q.Agents[n.Name].MaxTasks, Labels: q.labelsOf(n)}

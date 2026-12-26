@@ -173,6 +173,23 @@ def _local_programs(doc):
             and not any(p.get(k) for k in ('code', 'module', 'job', 'git'))]
 
 
+def _write_whole(to, source, size=None):
+    """Put a stream into a file only when all of it has come: until then the
+    file stays as it was."""
+    to = Path(os.path.realpath(to))  # a link goes on leading to the same file
+    part = to.with_name(f'.{to.name[:100]}.{uuid.uuid4().hex}.part')
+    try:
+        with open(part, 'xb') as out:
+            shutil.copyfileobj(source, out)
+            if size is not None and out.tell() != int(size):
+                raise ConnectionError(f'the log broke off: {out.tell()} bytes of {size}')
+        if to.exists():
+            shutil.copymode(to, part)
+        os.replace(part, to)
+    finally:
+        part.unlink(missing_ok=True)
+
+
 class Cluster:
     def __init__(self, server=None, token=None):
         self.base = (server or os.getenv('CLUSTER_SERVER') or 'http://127.0.0.1:18080').rstrip('/')
@@ -355,10 +372,9 @@ class Cluster:
                               headers={'Authorization': 'Bearer ' + self.token, 'Content-Type': 'application/json'})
         with self.http.open(req, timeout=3600) as resp:
             if resp.headers.get('Content-Type', '').startswith('application/json'):  # an older Main
-                Path(to).write_text(json.load(resp)['Text'], encoding='utf-8', newline='')
+                _write_whole(to, io.BytesIO(json.load(resp)['Text'].encode()))
             else:
-                with open(to, 'wb') as out:
-                    shutil.copyfileobj(resp, out)
+                _write_whole(to, resp, resp.headers.get('Content-Length'))
         return to
 
     def chain(self, chain):

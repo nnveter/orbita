@@ -2103,6 +2103,7 @@ func (q *queue) projectViewIn(p Project, idx *projectIndex) projectView {
 			running[s.Deployment] = true
 		}
 	}
+	v.Deployments = slices.Grow(v.Deployments, len(idx.deployments[p.ID]))
 	for _, d := range idx.deployments[p.ID] {
 		dv := deploymentView{Deployment: *d, URL: q.labelURL(d.Alias), Production: d.ID == p.Production, Running: running[d.ID]}
 		if d.State == "building" && d.Job != "" {

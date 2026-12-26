@@ -967,6 +967,11 @@ func TestVideoChoosesLength(t *testing.T) {
 		n.CPU = 2
 		f.start(n)
 	}
+	waitFor(t, "three devices", func() bool {
+		f.q.Lock()
+		defer f.q.Unlock()
+		return f.q.clusterFacts("")["devices"] == 3
+	})
 	for _, c := range []struct {
 		params map[string]any
 		parts  float64
@@ -998,10 +1003,28 @@ func TestVideoChoosesLength(t *testing.T) {
 	}
 }
 
+// A video may be asked for before any device is there, and an analysis that
+// was put into the queue then holds what was known of the devices.
+func TestVideoWaitsForFirstDevice(t *testing.T) {
+	f := newFarm(t)
+	file := f.store("in.mp4", sampleVideo(t, "in.mp4", 4, "25", append(x264, "-g", "25")...))
+	id := f.launch(map[string]any{"source": file.ID, "cpu": 2, "preset": "veryfast"})
+	waitFor(t, "the analysis in the queue", func() bool { c := f.run(id); return c.stage("analyze").Job != "" })
+	n := f.node("late")
+	n.CPU = 2
+	f.start(n)
+	if got, _ := f.fetch(f.done(id)); len(times(t, got, "v:0")) != 100 {
+		t.Error("frames are lost")
+	}
+}
+
 func TestClusterRoom(t *testing.T) {
 	q, _ := newQueue(t)
 	q.Lock()
 	defer q.Unlock()
+	if got := q.clusterFacts("")["room"]; got != `{"tools":[],"devices":[]}` {
+		t.Error(got)
+	}
 	add := func(name string, cpu int, tools ...string) {
 		n := Node{Name: name, Code: true, Resources: Resources{cpu, 4096}, Tools: map[string][]string{}}
 		for _, x := range tools {
@@ -1024,5 +1047,22 @@ func TestClusterRoom(t *testing.T) {
 	got := q.clusterFacts("")["room"].(string)
 	if len(got) > maxRoom || strings.Contains(got, "secret") || !strings.Contains(got, `"cpu":3000,`) || !json.Valid([]byte(got)) {
 		t.Error(len(got), clipName(got, 200))
+	}
+	// Neither do names of programs crowd the devices out; common ones stay.
+	clear(q.nodes)
+	for i := range 100 {
+		tools := []string{"python"}
+		for k := range 15 {
+			tools = append(tools, fmt.Sprintf("a-rare-program-%d-%d", i, k))
+		}
+		add(fmt.Sprint("n", i), 4, tools...)
+	}
+	var room struct {
+		Tools   []string
+		Devices []roomDevice
+	}
+	got = q.clusterFacts("")["room"].(string)
+	if err := json.Unmarshal([]byte(got), &room); err != nil || len(got) > maxRoom || len(room.Devices) == 0 || !slices.Contains(room.Tools, "python") {
+		t.Error(err, len(got), len(room.Devices))
 	}
 }

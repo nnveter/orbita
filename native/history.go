@@ -304,7 +304,7 @@ func (q *queue) historyAction(a workRequest, user string, owner *string) (any, b
 			ok, title = see == nil || c.Owner == *see, c.Name
 		}
 		var list []logSource
-		if ok {
+		if ok && a.Action != "log-link" { // a link looks for them when it is opened
 			list = q.logSources(a.ID)
 		}
 		q.Unlock()

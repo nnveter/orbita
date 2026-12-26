@@ -1,13 +1,16 @@
 """Offline tests for the SDK. Run: python -m unittest discover -s sdk"""
 import base64
 import contextlib
+import http.server
 import io
 import json
 import os
 import pathlib
 import tempfile
+import threading
 import unittest
 import zipfile
+from pathlib import Path
 from unittest import mock
 
 import orbita
@@ -140,6 +143,65 @@ class FakeWork(orbita.Cluster):
         out = {'parse': {'Doc': self.doc}, 'export': {'Text': 'orbita: 1'},
                'launch': self.plan if body.get('Check') else {'ID': 'J1'}}[body['Action']]
         return json.dumps(out).encode()
+
+
+class LogsTest(unittest.TestCase):
+    """logs(to=...) against a real server: a broken answer leaves the file."""
+
+    TEXT = ('Журнал\n' + 'a' * 140000 + '\nконец\n').encode()
+
+    def setUp(self):
+        text = self.TEXT
+
+        class Main(http.server.BaseHTTPRequestHandler):
+            protocol_version = 'HTTP/1.1'
+
+            def do_POST(self):
+                how = json.loads(self.rfile.read(int(self.headers['Content-Length'])))['ID']
+                self.close_connection = True
+                body = json.dumps({'Text': text.decode()}).encode() if how == 'older' else text
+                self.send_response(200)
+                self.send_header('Content-Type', 'application/json' if how == 'older' else 'text/plain; charset=utf-8')
+                chunked = how.startswith('chunked')
+                self.send_header(*(('Transfer-Encoding', 'chunked') if chunked else ('Content-Length', str(len(body)))))
+                self.end_headers()
+                if chunked:
+                    self.wfile.write(b'10000\r\n' + body[:65536] + b'\r\n')
+                    if how == 'chunked':
+                        self.wfile.write(b'%x\r\n' % len(body[65536:]) + body[65536:] + b'\r\n0\r\n\r\n')
+                else:
+                    self.wfile.write(body[:65536] if how == 'short' else body)
+
+            def log_message(self, *args):
+                pass
+
+        self.server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Main)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(self.server.shutdown)
+        self.cluster = orbita.Cluster(f'http://127.0.0.1:{self.server.server_port}', 'key')
+
+    def test_whole_or_nothing(self):
+        with tempfile.TemporaryDirectory() as d:
+            to = Path(d) / 'task.log'
+            for how in ('whole', 'older', 'chunked'):
+                to.write_bytes(b'before')
+                self.cluster.logs(how, to=to)
+                self.assertEqual(to.read_bytes(), self.TEXT, how)
+            for how in ('short', 'chunked-short'):
+                to.write_bytes(b'before')
+                with self.assertRaises(Exception):
+                    self.cluster.logs(how, to=to)
+                self.assertEqual(to.read_bytes(), b'before', how)
+            self.assertEqual([p.name for p in Path(d).iterdir()], ['task.log'])
+            self.cluster.logs('whole', to=str(Path(d) / 'new.log'))
+            if os.name != 'nt':
+                to.chmod(0o640)
+                link = Path(d) / 'link.log'
+                link.symlink_to(to)
+                self.cluster.logs('whole', to=link)
+                self.assertTrue(link.is_symlink())
+                self.assertEqual((to.stat().st_mode & 0o777, to.read_bytes()), (0o640, self.TEXT))
 
 
 class RunTest(unittest.TestCase):
