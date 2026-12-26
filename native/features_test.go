@@ -13,9 +13,30 @@ import (
 	"time"
 )
 
+// stateDir is t.TempDir for the state of Main. Main lists buckets and writes
+// its journal in the background, so a file may appear while the folder is
+// being removed after a test: then it is removed again.
+func stateDir(t *testing.T) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("", "orbita-test-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		err := os.RemoveAll(dir)
+		for end := time.Now().Add(5 * time.Second); err != nil && time.Now().Before(end); err = os.RemoveAll(dir) {
+			time.Sleep(20 * time.Millisecond)
+		}
+		if err != nil {
+			t.Error(err)
+		}
+	})
+	return dir
+}
+
 func newQueue(t *testing.T) (*queue, string) {
 	t.Helper()
-	file := filepath.Join(t.TempDir(), "jobs.json")
+	file := filepath.Join(stateDir(t), "jobs.json")
 	q, err := openQueue(file)
 	if err != nil {
 		t.Fatal(err)
