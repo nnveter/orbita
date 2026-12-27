@@ -67,7 +67,8 @@ jobs:
         run: sudo apt-get update -q && sudo apt-get install -yq --no-install-recommends ffmpeg
       - name: Tests with race detector
         if: runner.os == 'Linux'
-        run: go test -race -count=1 ./...
+        # The suite takes 7 to 10 minutes here, the default limit is 10.
+        run: go test -race -count=1 -timeout 25m ./...
       - name: Tests
         if: runner.os == 'Windows'
         run: go test -count=1 ./...
