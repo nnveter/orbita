@@ -224,7 +224,7 @@ func (q *queue) receiveCheckpoint(w http.ResponseWriter, r *http.Request, j Job)
 	if j.Index > 0 {
 		part = fmt.Sprintf("-%04d", j.Index)
 	}
-	f := StoredFile{ID: randomID(), Name: path.Join(checkpointFolder, j.root()+part, name+".zip"), Owner: j.Owner, Replicas: 2, Created: time.Now().Unix()}
+	f := StoredFile{ID: randomID(), Name: path.Join(own(checkpointFolder), j.root()+part, name+".zip"), Owner: j.Owner, Replicas: 2, Created: time.Now().Unix()}
 	out, err := q.upload(r.Context(), r.Body, f, chunkSize(r.ContentLength, 0), limit)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)

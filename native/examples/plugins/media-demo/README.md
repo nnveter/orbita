@@ -1,15 +1,17 @@
-# Медиаанализ
+# Media analysis
 
-Демонстрационный плагин Орбиты. Каждый инструмент показывает один из типов плагинов.
+[Русская версия](README.ru.md)
 
-| Инструмент | Что показывает | Требуется на устройстве |
+A demo plugin for Orbita. Each tool shows one type of plugin. The names of the tools and pages are in Russian.
+
+| Tool | What it shows | Needed on the device |
 |---|---|---|
-| Кадр из видео | Обёртка над программой командной строки | FFmpeg, Python 3.9+ |
-| Таблица Excel из CSV | Библиотека Python с закреплёнными зависимостями | Python 3.9+, доступ к PyPI при первом запуске |
-| Распределённый анализ яркости | split → parts → reduce, повтор отдельных частей | FFmpeg, FFprobe, Python 3.9+ |
-| Анализ битрейта, страница «Битрейт видео» | Интерактивная страница на UI SDK | FFprobe, Python 3.9+ |
-| Квадраты чисел | Модуль WebAssembly без доступа к устройству | — |
+| Кадр из видео (a frame of a video) | A wrapper over a command line program | FFmpeg, Python 3.9+ |
+| Таблица Excel из CSV (an Excel table from CSV) | A Python library with pinned dependencies | Python 3.9+, access to PyPI at the first run |
+| Распределённый анализ яркости (distributed brightness analysis) | split → parts → reduce, repeating single parts | FFmpeg, FFprobe, Python 3.9+ |
+| Анализ битрейта (bitrate analysis), the page «Битрейт видео» | An interactive page with the UI SDK | FFprobe, Python 3.9+ |
+| Квадраты чисел (squares of numbers) | A WebAssembly module without access to the device | — |
 
-Проверен в Windows и Linux на x86-64. Все инструменты, кроме WebAssembly, выполняются без контейнера, поэтому устройство должно быть отмечено доверенным.
+Tested on Windows and Linux on x86-64. All tools except WebAssembly run without a container; therefore, the device must be marked as trusted.
 
-Плагин не содержит чужих медиафайлов. FFmpeg в пакет не входит: он ставится на устройство отдельно по своей лицензии.
+The plugin has no media files of others. FFmpeg is not in the package: it is installed on the device separately under its own licence.

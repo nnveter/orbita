@@ -87,7 +87,7 @@ public final class AgentService extends Service {
 
     @Override
     public void onCreate() {
-        NotificationChannel ch = new NotificationChannel("agent", "Работа агента", NotificationManager.IMPORTANCE_LOW);
+        NotificationChannel ch = new NotificationChannel("agent", Texts.t("Работа агента"), NotificationManager.IMPORTANCE_LOW);
         ch.setShowBadge(false);
         getSystemService(NotificationManager.class).createNotificationChannel(ch);
         awake = getSystemService(PowerManager.class).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "orbita:agent");
@@ -185,7 +185,7 @@ public final class AgentService extends Service {
             try {
                 runOnce();
             } catch (IOException e) {
-                add("Не удалось запустить агент: " + e.getMessage());
+                add(Texts.t("Не удалось запустить агент:") + " " + e.getMessage());
             }
             synchronized (lock) {
                 process = null;
@@ -217,6 +217,7 @@ public final class AgentService extends Service {
         env.put("CLUSTER_WORKER_TOKEN", link.key);
         env.put("HOME", home.getPath());
         env.put("TMPDIR", getCacheDir().getPath());
+        env.put("ORBITA_LANG", Texts.lang());
         env.put("PREFIX", prefix().getPath());
         Process p;
         synchronized (lock) {
@@ -229,16 +230,16 @@ public final class AgentService extends Service {
                 add(line);
                 String text = line.replaceFirst("^\\d{4}/\\d\\d/\\d\\d \\d\\d:\\d\\d:\\d\\d ", "");
                 if (text.equals("connected")) set(State.ONLINE);
-                else if (text.startsWith("доступ запрещён")) set(State.DENIED);
+                else if (text.startsWith(Texts.t("доступ запрещён"))) set(State.DENIED);
                 // After a restart Main keeps the name for the old session a while.
-                else if (text.contains("Имя устройства уже занято")) set(State.STARTING);
+                else if (text.contains(Texts.t("Имя устройства уже занято"))) set(State.STARTING);
                 else if (text.startsWith("Post ") || text.startsWith("poll: ")) set(State.OFFLINE);
             }
         } catch (IOException e) {
             // The stream closes under the reader when the agent is stopped.
         }
         try {
-            add("Агент завершился, код " + p.waitFor());
+            add(Texts.t("Агент завершился, код") + " " + p.waitFor());
         } catch (InterruptedException e) {
             p.destroy();
         }
@@ -263,7 +264,7 @@ public final class AgentService extends Service {
             byte[] buf = new byte[1 << 16];
             for (int n; (n = in.read(buf)) > 0; ) out.write(buf, 0, n);
         }
-        if (!next.setExecutable(true, true) || !next.renameTo(agent)) throw new IOException("нет доступа к папке приложения");
+        if (!next.setExecutable(true, true) || !next.renameTo(agent)) throw new IOException(Texts.t("нет доступа к папке приложения"));
         Link.prefs(this).edit().putLong("agentFrom", installed).apply();
         return agent;
     }
@@ -317,12 +318,12 @@ public final class AgentService extends Service {
 
     static String text(State s) {
         switch (s) {
-            case ONLINE: return "Подключено к кластеру";
-            case OFFLINE: return "Нет связи с Main, пробуем снова";
-            case FAILED: return "Агент остановился, скоро запустим снова";
-            case DENIED: return "Main отклонил ключ: возможно, он отозван";
-            case STARTING: return "Подключаемся…";
-            default: return "Агент выключен";
+            case ONLINE: return Texts.t("Подключено к кластеру");
+            case OFFLINE: return Texts.t("Нет связи с Main, пробуем снова");
+            case FAILED: return Texts.t("Агент остановился, скоро запустим снова");
+            case DENIED: return Texts.t("Main отклонил ключ: возможно, он отозван");
+            case STARTING: return Texts.t("Подключаемся…");
+            default: return Texts.t("Агент выключен");
         }
     }
 

@@ -84,6 +84,7 @@ func (c runClient) work(in workRequest, out any) error {
 		return err
 	}
 	req.Header.Set("Authorization", "Bearer "+c.key)
+	askLang(req.Header)
 	req.Header.Set("Content-Type", "application/json")
 	from := slowClient
 	text, whole := out.(io.Writer)
@@ -191,7 +192,7 @@ func runCLI(cmd string, args []string) {
 		a.Parts = pos[1:]
 		var out any
 		if err = c.work(a, &out); err == nil {
-			fmt.Println("части поставлены в очередь")
+			say("части поставлены в очередь")
 		}
 	case "run", "check":
 		if *paramFile != "" {
@@ -362,16 +363,16 @@ func (c runClient) start(req workRequest, wait, idOnly bool) error {
 	} else {
 		switch {
 		case later:
-			fmt.Println("Создано расписание:", out.Schedule.ID)
+			say("Создано расписание:", out.Schedule.ID)
 		case out.Chain != "":
-			fmt.Println("Цепочка запущена:", out.Chain)
+			say("Цепочка запущена:", out.Chain)
 		case len(ids) > 1:
-			fmt.Printf("Задач поставлено в очередь: %d\n%s\n", len(ids), strings.Join(ids, "\n"))
+			sayf("Задач поставлено в очередь: %d\n%s\n", len(ids), strings.Join(ids, "\n"))
 		default:
-			fmt.Println("Задача поставлена в очередь:", out.ID)
+			say("Задача поставлена в очередь:", out.ID)
 		}
 		if out.Schedule != nil {
-			fmt.Println("Следующий запуск по расписанию:", time.Unix(out.Schedule.Next, 0).Format("02.01.2006 15:04"))
+			say("Следующий запуск по расписанию:", time.Unix(out.Schedule.Next, 0).Format(dateLayout()))
 		}
 	}
 	switch {
@@ -389,28 +390,28 @@ func (c runClient) start(req workRequest, wait, idOnly bool) error {
 }
 
 func printPlan(p taskPlan) error {
-	fmt.Println(p.Text)
+	say(p.Text)
 	for _, e := range p.Errors {
 		where := placeText(e.Line, e.Field)
-		fmt.Printf("  %s: %s\n", where, e.Text)
+		sayf("  %s: %s\n", where, e.Text)
 	}
 	for _, w := range p.Warnings {
-		fmt.Println("  внимание:", w)
+		say("  внимание:", w)
 	}
 	if p.State == "invalid" {
 		return errors.New("описание содержит ошибки")
 	}
 	if p.Runs > 0 {
-		fmt.Printf("Запусков: %d, одновременно до %d, сейчас начнётся %d\n", p.Runs, p.Parallel, p.Start)
+		sayf("Запусков: %d, одновременно до %d, сейчас начнётся %d\n", p.Runs, p.Parallel, p.Start)
 	}
 	for _, s := range p.Stages {
-		fmt.Printf("  этап %s: %s\n", s.ID, s.Text)
+		sayf("  этап %s: %s\n", s.ID, s.Text)
 	}
 	for _, d := range p.Devices {
 		if d.Reason != "" {
-			fmt.Printf("  %s: %s\n", d.Name, d.Reason)
+			sayf("  %s: %s\n", d.Name, d.Reason)
 		} else {
-			fmt.Printf("  %s: подходит\n", d.Name)
+			sayf("  %s: подходит\n", d.Name)
 		}
 	}
 	return nil
@@ -577,7 +578,7 @@ func (c runClient) templates(q string) error {
 			}
 			ps = append(ps, s)
 		}
-		fmt.Printf("template:%s\n  %s\n  параметры: %s\n", t.ID, t.Name, strings.Join(ps, ", "))
+		sayf("template:%s\n  %s\n  параметры: %s\n", t.ID, t.Name, strings.Join(ps, ", "))
 	}
 	return nil
 }
@@ -600,6 +601,7 @@ func (c runClient) program(name, path string) (keptProgram, error) {
 		}
 		req.ContentLength = size
 		req.Header.Set("Authorization", "Bearer "+c.key)
+		askLang(req.Header)
 		resp, err := slowClient.Do(req)
 		if err != nil {
 			return err

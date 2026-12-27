@@ -53,6 +53,7 @@ func send(ctx context.Context, c *http.Client, base, path, secret string, in, ou
 		return err
 	}
 	req.Header.Set("Authorization", "Bearer "+secret)
+	askLang(req.Header)
 	req.Header.Set("Content-Type", "application/json")
 	r, err := c.Do(req)
 	if err != nil {
@@ -81,6 +82,11 @@ func main() {
 		log.Fatal("cluster key | version | main | gateway | worker | run | check | export | templates | logs | redo | plugin | submit | status | download | storage | settings (use -h after command)")
 	}
 	cmd := os.Args[1]
+	lang := systemLang()
+	if cmd == "main" || cmd == "gateway" {
+		lang = clusterLang() // servers keep their language until told otherwise
+	}
+	log.SetOutput(trWriter{os.Stderr, catalogs()[lang]})
 	f := flag.NewFlagSet(cmd, flag.ExitOnError)
 	switch cmd {
 	case "key":

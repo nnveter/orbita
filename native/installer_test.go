@@ -91,26 +91,26 @@ func TestInstallerQuoting(t *testing.T) {
 	if err := o.check(); err != nil {
 		t.Fatal(err)
 	}
-	text, err := installScript("install.sh", key, o)
+	text, err := installScript("install.sh", key, "ru", o)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(text, `-work-dir '/data/it'\''s 100% & more; echo no'`) || !strings.Contains(text, "'-cpu' 'max' '-memory-mib' '1024'") {
 		t.Error("sh:", text)
 	}
-	if text, _ = installScript("install.ps1", key, o); !strings.Contains(text, `"-work-dir" "/data/it's 100%% & more; echo no" -detach`) {
+	if text, _ = installScript("install.ps1", key, "ru", o); !strings.Contains(text, `"-work-dir" "/data/it's 100%% & more; echo no" -detach`) {
 		t.Error("cmd:", text)
 	}
 	o.Work = "~/my data"
-	if text, _ = installScript("install.sh", key, o); !strings.Contains(text, `-work-dir "$HOME"/'my data'`) {
+	if text, _ = installScript("install.sh", key, "ru", o); !strings.Contains(text, `-work-dir "$HOME"/'my data'`) {
 		t.Error("home folder:", text)
 	}
 	o.Shared = true
-	if text, _ = installScript("install.sh", key, o); !strings.Contains(text, "'-name' 'auto'") {
+	if text, _ = installScript("install.sh", key, "ru", o); !strings.Contains(text, "'-name' 'auto'") {
 		t.Error("devices of a shared token name themselves")
 	}
 	o = installOptions{Server: "http://127.0.0.1:18080", Name: "box", CPU: 2, MiB: 2048, GPU: true, Port: 8790, Local: "host", Peer: 18080, Docker: true}
-	text, _ = installScript("install-docker.sh", key, o)
+	text, _ = installScript("install-docker.sh", key, "ru", o)
 	for _, want := range []string{"'--cpus=2'", "'--memory=2048m'", "'--gpus' 'all'", "'8790:8790'", "'http://host.docker.internal:18080'", "PUBLISH=true", "if false && ! docker inspect"} {
 		if !strings.Contains(text, want) {
 			t.Error("docker lacks", want)
@@ -118,7 +118,7 @@ func TestInstallerQuoting(t *testing.T) {
 	}
 	if x := o; true {
 		x.Name = "main"
-		if text, _ := installScript("install-docker.sh", key, x); !strings.Contains(text, "NAME='orbita-agent-main'") {
+		if text, _ := installScript("install-docker.sh", key, "ru", x); !strings.Contains(text, "NAME='orbita-agent-main'") {
 			t.Error("a device called main must not replace the container of Main")
 		}
 		if x.Container = "orbita-main"; x.check() == nil {
@@ -126,7 +126,7 @@ func TestInstallerQuoting(t *testing.T) {
 		}
 	}
 	o.Local = "main"
-	if near, _ := installScript("install-docker.sh", key, o); !strings.Contains(near, "'container:orbita-main'") || !strings.Contains(near, "if true && ! docker inspect orbita-main") || !strings.Contains(near, "host.docker.internal:18080") {
+	if near, _ := installScript("install-docker.sh", key, "ru", o); !strings.Contains(near, "'container:orbita-main'") || !strings.Contains(near, "if true && ! docker inspect orbita-main") || !strings.Contains(near, "host.docker.internal:18080") {
 		t.Error("a local Main in Docker:", near)
 	}
 	if strings.Contains(text, "-allow-docker") {
@@ -140,7 +140,7 @@ func TestInstallerQuoting(t *testing.T) {
 		t.Skip("no sh here")
 	}
 	for _, kind := range []string{"install.sh", "install-docker.sh"} {
-		text, _ := installScript(kind, key, o)
+		text, _ := installScript(kind, key, "ru", o)
 		file := filepath.Join(t.TempDir(), "x.sh")
 		os.WriteFile(file, []byte(text), 0o600)
 		if out, err := exec.Command(sh, "-n", file).CombinedOutput(); err != nil {

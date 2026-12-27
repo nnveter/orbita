@@ -53,6 +53,7 @@ type workRequest struct {
 	GitHub   *gitRequest      `json:",omitempty"`
 	// session of the panel the request came with, never read from it.
 	session string
+	lang    string // of the one who asks
 	workMore
 }
 
@@ -483,7 +484,7 @@ func (s *server) workAPI(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	a.session = digest([]byte(bearer(r)))
+	a.session, a.lang = digest([]byte(bearer(r))), langOf(r)
 	out, err := q.workAction(a, t)
 	if strings.HasPrefix(a.Action, "plugin") || strings.HasPrefix(a.Action, "github-") {
 		q.recordPlugin(r, a, out, err)
@@ -502,7 +503,7 @@ func (s *server) workAPI(w http.ResponseWriter, r *http.Request) {
 	if errors.As(err, &list) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(422)
-		json.NewEncoder(w).Encode(map[string]any{"Errors": list, "Text": list.Error()})
+		writeJSON(w, map[string]any{"Errors": list, "Text": catalogOf(w).text(list.Error())})
 		return
 	}
 	writeReply(w, out, err)
@@ -659,7 +660,7 @@ func (q *queue) workAction(a workRequest, t *Tenant) (any, error) {
 		}
 		return q.gitRefs(a.Repo, token)
 	case "templates":
-		return locked(func() (any, error) { return q.templateList(user), nil })
+		return locked(func() (any, error) { return q.templateList(user, a.lang), nil })
 	case "template":
 		return locked(func() (any, error) { return q.templateDetail(a.ID, a.Version, user) })
 	case "diff":

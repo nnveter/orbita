@@ -70,6 +70,7 @@ func (s *server) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	// Installers must distinguish an upgraded Main from the old server
 	// even with TOTP enabled, without fetching a complete file listing.
+	w = inLang(w, r)
 	if r.Method == http.MethodGet && r.URL.Path == "/healthz" {
 		w.Header().Set("Cache-Control", "no-store")
 		writeReply(w, map[string]string{"Version": version, "Database": q.backendName()}, nil)
@@ -642,7 +643,7 @@ func writeReply(w http.ResponseWriter, out any, err error) {
 		if isBad(err) {
 			var more detailed
 			if errors.As(err, &more) && more.Detail != "" {
-				w.Header().Set("X-Orbita-Detail", url.QueryEscape(more.Detail))
+				w.Header().Set("X-Orbita-Detail", url.QueryEscape(catalogOf(w).text(more.Detail)))
 			}
 			var at fieldError
 			if errors.As(err, &at) {
@@ -656,5 +657,5 @@ func writeReply(w http.ResponseWriter, out any, err error) {
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(out)
+	writeJSON(w, out)
 }

@@ -149,7 +149,7 @@ function requestChart(st) {
   const bar = (p, i) => {
     const h = (p.N / top) * H,
       e = (Math.min(p.N, p.C5) / top) * H;
-    const t = `${new Date(p.T * 1000).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' })}: ${count(p.N, 'запрос', 'запроса', 'запросов')}${p.C5 ? `, ошибок сервера ${p.C5}` : ''}${p.N ? `, 95-й процентиль ${ms(p.P95)}` : ''}`;
+    const t = `${new Date(p.T * 1000).toLocaleTimeString(LOCALE, { hour: '2-digit', minute: '2-digit' })}: ${count(p.N, 'запрос', 'запроса', 'запросов')}${p.C5 ? `, ошибок сервера ${p.C5}` : ''}${p.N ? `, 95-й процентиль ${ms(p.P95)}` : ''}`;
     return `<g><title>${t}</title><rect class="hit" x="${i * w}" y="0" width="${w}" height="${H}"/>${p.N ? `<rect class="req" x="${i * w + 1}" y="${H - h}" width="${w - 2}" height="${h - e}"/>${e ? `<rect class="err" x="${i * w + 1}" y="${H - e}" width="${w - 2}" height="${e}"/>` : ''}` : ''}</g>`;
   };
   return `<figure class="chart"><figcaption>Запросы за 24 часа <span class="muted">до ${nf(top, 0)} за 15 минут${st.ServerErrors ? ', <span class="badText">красным отмечены ошибки сервера</span>' : ''}</span></figcaption><svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="Запросы за 24 часа: всего ${st.Requests}">${pts.map(bar).join('')}</svg><div class="chartAxis"><span>сутки назад</span><span>12 часов</span><span>сейчас</span></div></figure>`;
@@ -203,7 +203,7 @@ function paintLogs() {
       $('logBox'),
       list.length
         ? `<div class="tableWrap" tabindex="0" role="region" aria-label="Запросы"><table class="reqs"><thead><tr><th>Время</th><th>Код</th><th>Запрос</th><th>Ответ</th><th>Размер</th><th>Адрес</th></tr></thead><tbody>${list
-            .map((x) => `<tr title="${esc(x.Agent || '')}"><td class="nowrap">${new Date(x.Time).toLocaleTimeString('ru-RU')}</td><td><b class="${x.Code >= 500 ? 'badText' : x.Code >= 400 ? 'warnText' : 'okText'}">${x.Code}</b></td><td><code>${esc(x.Method)} ${esc(x.Path)}</code></td><td class="nowrap">${ms(x.MS)}</td><td class="nowrap">${size(x.Bytes)}</td><td class="muted">${esc(x.IP)}</td></tr>`)
+            .map((x) => `<tr title="${esc(x.Agent || '')}"><td class="nowrap">${new Date(x.Time).toLocaleTimeString(LOCALE)}</td><td><b class="${x.Code >= 500 ? 'badText' : x.Code >= 400 ? 'warnText' : 'okText'}">${x.Code}</b></td><td><code>${esc(x.Method)} ${esc(x.Path)}</code></td><td class="nowrap">${ms(x.MS)}</td><td class="nowrap">${size(x.Bytes)}</td><td class="muted">${esc(x.IP)}</td></tr>`)
             .join('')}</tbody></table></div>`
         : `<p class="quiet">${logData.length ? 'Совпадения отсутствуют.' : 'Запросы отсутствуют.'}</p>`,
     );

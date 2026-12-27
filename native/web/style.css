@@ -1792,7 +1792,7 @@ details.more {
   }
   .start li {
     grid-template-columns: auto 1fr;
-    & > button {
+    & > :is(button, .button) {
       grid-column: 2;
       justify-self: start;
     }
@@ -9973,4 +9973,56 @@ html:has(.netScheme.big) {
 }
 #sheetBody .facts details.more {
   margin-top: 6px;
+}
+
+/* Choice of language: the list lies over the icon. */
+.langPick {
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 8px;
+  color: var(--muted);
+  cursor: pointer;
+}
+.langPick[hidden] {
+  display: none;
+}
+.langPick:hover {
+  color: var(--ink);
+  background: var(--well);
+}
+.langPick select {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+.langPick:focus-within {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.langPick.named {
+  display: inline-flex;
+  gap: 6px;
+  width: auto;
+  height: auto;
+  justify-self: center;
+}
+.langPick.named select {
+  position: static;
+  width: auto;
+  min-height: 36px;
+  padding: 0 4px;
+  border: 0;
+  background: none;
+  color: inherit;
+  opacity: 1;
+}
+.langPick.named[hidden] {
+  display: none;
 }

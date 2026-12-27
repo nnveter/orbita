@@ -521,7 +521,7 @@ func (q *queue) whyWaits(j Job, now time.Time) taskPlan {
 	case q.missingSecret(j) != "":
 		p.State, p.Text = "none", "Секрет для переменной "+q.missingSecret(j)+" отозван или недоступен."
 	case first.NotBefore > now.Unix():
-		p.State, p.Text = "delayed", "Следующая попытка начнётся "+time.Unix(first.NotBefore, 0).Format("02.01 в 15:04:05")+"."
+		p.State, p.Text = "delayed", "Следующая попытка начнётся "+time.Unix(first.NotBefore, 0).Format("02.01")+" в "+time.Unix(first.NotBefore, 0).Format("15:04:05")+"."
 	case first.SeriesMax > 0 && q.seriesBusy()[first.Series] >= first.SeriesMax:
 		p.State, p.Text = "series", fmt.Sprintf("В серии одновременно выполняется не больше задач: %d.", first.SeriesMax)
 	case p.State == "ready":

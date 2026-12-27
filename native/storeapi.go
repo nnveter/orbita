@@ -850,13 +850,13 @@ func (q *queue) sharePage(w http.ResponseWriter, r *http.Request) {
 	}
 	q.Unlock()
 	if s == nil {
-		page(w, http.StatusNotFound, "Ссылка недействительна", "Ссылка не существует или срок её действия истёк.")
+		page(w, r, http.StatusNotFound, "Ссылка недействительна", "Ссылка не существует или срок её действия истёк.")
 		return
 	}
 	pass := r.URL.Query().Get("p")
 	if sh.Password != "" && secretHash("password:"+pass) != sh.Password {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		fmt.Fprintf(w, `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Пароль</title><style>body{font:16px/1.5 system-ui;max-width:28rem;margin:15vh auto;padding:0 20px}input,button{font:inherit;padding:8px 12px}</style><h1>Файл защищён паролем</h1><form><input type="password" name="p" placeholder="Пароль" autofocus> <button>Открыть</button></form>`)
+		io.WriteString(w, phrase(r, `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Пароль</title><style>body{font:16px/1.5 system-ui;max-width:28rem;margin:15vh auto;padding:0 20px}input,button{font:inherit;padding:8px 12px}</style><h1>Файл защищён паролем</h1><form><input type="password" name="p" placeholder="Пароль" autofocus> <button>Открыть</button></form>`))
 		return
 	}
 	q.Lock()
@@ -890,12 +890,12 @@ func (q *queue) sharePage(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'")
-	fmt.Fprintf(w, `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>%s</title><style>body{font:15px/1.5 system-ui;max-width:48rem;margin:6vh auto;padding:0 20px;color:#15171c}a{color:#3d3bf3}td{padding:6px 12px 6px 0;border-bottom:1px solid #e4e6ea}small{color:#646a76}</style><h1>%s</h1><p><a href="/share/%s/zip%s">Скачать всё одним архивом</a></p><table>`,
-		html.EscapeString(shareLabel(sh)), html.EscapeString(shareLabel(sh)), secret, suffix)
+	io.WriteString(w, phrase(r, fmt.Sprintf(`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>%s</title><style>body{font:15px/1.5 system-ui;max-width:48rem;margin:6vh auto;padding:0 20px;color:#15171c}a{color:#3d3bf3}td{padding:6px 12px 6px 0;border-bottom:1px solid #e4e6ea}small{color:#646a76}</style><h1>%s</h1><p><a href="/share/%s/zip%s">Скачать всё одним архивом</a></p><table>`,
+		html.EscapeString(shareLabel(sh)), html.EscapeString(shareLabel(sh)), secret, suffix)))
 	sort.Slice(files, func(i, j int) bool { return files[i].Name < files[j].Name })
 	for _, f := range files {
 		rel := strings.TrimPrefix(strings.TrimPrefix(f.Name, sh.Folder), "/")
-		fmt.Fprintf(w, `<tr><td><a href="/share/%s/f/%s%s">%s</a></td><td><small>%.1f МиБ</small></td></tr>`, secret, f.ID, suffix, html.EscapeString(rel), float64(f.Size)/(1<<20))
+		io.WriteString(w, phrase(r, fmt.Sprintf(`<tr><td><a href="/share/%s/f/%s%s">%s</a></td><td><small>%.1f МиБ</small></td></tr>`, secret, f.ID, suffix, html.EscapeString(rel), float64(f.Size)/(1<<20))))
 	}
 	fmt.Fprint(w, `</table>`)
 }

@@ -1,7 +1,9 @@
 import { load, save } from './settings.js';
 
 const $ = (id) => document.getElementById(id);
-const plural = (n, one, few, many) => `${n} ${n % 10 === 1 && n % 100 !== 11 ? one : n % 10 >= 2 && n % 10 <= 4 && (n % 100 < 12 || n % 100 > 14) ? few : many}`;
+const LANG = document.documentElement.lang;
+const plurals = new Intl.PluralRules(LANG);
+const plural = (n, one, few, many) => `${n} ${{ one, few }[plurals.select(n)] ?? many}`;
 const labels = { online: 'Свободно', connecting: 'Подключение…', offline: 'Нет связи', denied: 'Доступ закрыт', off: 'Выключено' };
 let settings;
 
@@ -13,7 +15,7 @@ function show(status) {
   $('error').hidden = !status.error;
   // Set when connecting and in the panel, only shown here.
   const { cpu, mib } = status.limits || settings;
-  $('limits').textContent = `Отдано кластеру: ${cpu} CPU, ${(mib / 1024).toLocaleString('ru-RU', { maximumFractionDigits: 2 })} ГиБ памяти`;
+  $('limits').textContent = `Отдано кластеру: ${cpu} CPU, ${(mib / 1024).toLocaleString(LANG, { maximumFractionDigits: 2 })} ГиБ памяти`;
   $('done').textContent = status.done ? `Выполнено: ${status.done}` : '';
   $('tasks').replaceChildren(
     ...(status.list || []).map((t) => {

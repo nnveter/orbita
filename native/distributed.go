@@ -667,7 +667,7 @@ func (q *queue) changeGroup(root Job, a request, now time.Time) (any, error) {
 			return nil, bad("Запуски этой задачи зависят друг от друга: повторите её целиком")
 		}
 		next := Job{Task: root.Task, Plan: &plan, State: "pending", Created: now.Unix(), ID: rand.Text()}
-		next.Name = clip(root.Name, 120) + " (повтор неудачных)"
+		next.Name = clip(root.Name, 120) + own(" (повтор неудачных)")
 		db.Jobs = append(db.Jobs, next)
 		for i, p := range again {
 			db.Jobs = append(db.Jobs, Job{Task: p.Task, Parent: next.ID, Index: i + 1, State: "pending", Created: now.Unix(), ID: rand.Text()})

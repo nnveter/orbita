@@ -1,27 +1,29 @@
-# Стенд для разработки плагинов
+# Stand for developing plugins
 
-Main, PostgreSQL и два агента в контейнерах на одном компьютере. Нужен Docker с Compose 2 и образ Орбиты: `docker image load -i cluster-amd64.tar` из комплекта выпуска.
+[Русская версия](README.ru.md)
+
+Main, PostgreSQL and two agents in containers on one computer. The following are required: Docker with Compose 2 and the Orbita image: `docker image load -i cluster-amd64.tar` from the release bundle.
 
 ```sh
 docker compose up -d --wait main agent-1 agent-2
-docker compose run --rm ready          # отмечает агентов доверенными и показывает ключ
+docker compose run --rm ready          # marks the agents as trusted and shows the key
 ```
 
-Панель: http://127.0.0.1:18190. Ключ администратора показывает последняя команда. Плагин ставится так:
+The panel is at http://127.0.0.1:18190. The last command shows the administrator key. Install a plugin like this:
 
 ```sh
-export CLUSTER_SERVER=http://127.0.0.1:18190 CLUSTER_ADMIN_TOKEN=КЛЮЧ
-cluster plugin dev ПАПКА -install
+export CLUSTER_SERVER=http://127.0.0.1:18190 CLUSTER_ADMIN_TOKEN=KEY
+cluster plugin dev FOLDER -install
 ```
 
-| Действие | Команда |
+| Action | Command |
 |---|---|
-| Проверить потерю агента во время работы | `docker compose stop agent-2`, затем `docker compose start agent-2` |
-| Перезапустить Main | `docker compose restart main`, затем `docker compose restart agent-1 agent-2` |
-| Журнал | `docker compose logs -f main agent-1 agent-2` |
-| Остановить, данные сохраняются | `docker compose down` |
-| Удалить вместе с данными и ключами | `docker compose down -v` |
+| Test the loss of an agent during work | `docker compose stop agent-2`, then `docker compose start agent-2` |
+| Restart Main | `docker compose restart main`, then `docker compose restart agent-1 agent-2` |
+| Log | `docker compose logs -f main agent-1 agent-2` |
+| Stop and keep the data | `docker compose down` |
+| Remove with data and keys | `docker compose down -v` |
 
-- **Другой образ или порт:** переменные `ORBITA_IMAGE` и `ORBITA_DEV_PORT`.
-- **FFmpeg и другие программы** в образ не входят. Поставьте их кнопкой в карточке плагина: агенты стенда умеют устанавливать пакеты Alpine. После пересоздания контейнера пакеты ставятся заново.
-- **Только для разработки.** Порт открыт лишь этому компьютеру, но код плагинов выполняется в контейнерах с правами root.
+- **Another image or port:** the variables `ORBITA_IMAGE` and `ORBITA_DEV_PORT`.
+- **FFmpeg and other programs** are not in the image. Install them with the button on the plugin card: agents of the stand can install Alpine packages. After a container is recreated, the packages are installed again.
+- **For development only.** The port is open only to this computer, but plugin code runs in containers as root.

@@ -482,7 +482,7 @@ func (q *queue) listFiles(a listRequest, owner *string) (fileList, error) {
 		if !inSection(f) || !flat && a.Folder != "" && !under(f.Name, a.Folder) {
 			continue
 		}
-		if a.Data && (f.Size == 0 || strings.HasPrefix(f.Name, checkpointFolder+"/") || strings.HasPrefix(f.Name, fullFolder+"/")) {
+		if a.Data && (f.Size == 0 || inOwnFolder(f.Name, checkpointFolder) || inOwnFolder(f.Name, fullFolder)) {
 			continue
 		}
 		dir := parentOf(f.Name)

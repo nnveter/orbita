@@ -386,6 +386,7 @@ func (c *storeClient) sendFrom(file *os.File, session string, offset, size int64
 	}
 	req.ContentLength = size - offset
 	req.Header.Set("Authorization", "Bearer "+c.key)
+	askLang(req.Header)
 	resp, err := streamClient.Do(req)
 	if err != nil {
 		return err

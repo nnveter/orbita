@@ -148,7 +148,7 @@ jobs:
         env:
           ORBITA_TEST_DATABASE_URL: postgresql://orbita:ephemeral-app@127.0.0.1:${{ job.services.postgres.ports[5432] }}/orbita?sslmode=disable
         run: |
-          bash -n install.sh
+          bash -n install.sh && bash -n install.en.sh
           docker compose -p orbita-ci -f compose.yaml -f local.yaml config --no-env-resolution --quiet
           docker exec -i ${{ job.services.postgres.id }} psql -U postgres -v ON_ERROR_STOP=1 < postgres-init.sql
           go test -race -count=1 -run '(?i)postgres' .

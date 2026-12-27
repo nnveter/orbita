@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -24,7 +25,19 @@ var panelLink = regexp.MustCompile(`(src|href)="(/[\w-]+\.(?:js|css|svg))"`)
 // panelFiles are prepared once. Pages name their scripts and styles with a
 // mark of the contents, so browsers keep those for good and still get new
 // ones with an update of Main.
+// Every language has files of its own: a page asks for its scripts with
+// ?lang=xx, so that they can be kept as well.
 var panelFiles = sync.OnceValue(func() map[string]*panelFile {
+	out := map[string]*panelFile{}
+	for _, lang := range languages() {
+		for path, f := range panelIn(lang) {
+			out[lang+path] = f
+		}
+	}
+	return out
+})
+
+func panelIn(lang string) map[string]*panelFile {
 	out := map[string]*panelFile{}
 	add := func(path string, b []byte) {
 		sum := sha256.Sum256(b)
@@ -41,22 +54,22 @@ var panelFiles = sync.OnceValue(func() map[string]*panelFile {
 	pages := []string{"/", "/connect"}
 	for path := range mimes {
 		if path != pages[0] && path != pages[1] {
-			add(path, panelBytes(path))
+			add(path, panelBytes(path, lang))
 		}
 	}
 	for _, path := range pages {
-		add(path, panelLink.ReplaceAllFunc(panelBytes(path), func(m []byte) []byte {
+		add(path, panelLink.ReplaceAllFunc(panelBytes(path, lang), func(m []byte) []byte {
 			name := string(panelLink.FindSubmatch(m)[2])
 			if f := out[name]; f != nil {
-				return bytes.Replace(m, []byte(name), []byte(name+"?v="+f.mark), 1)
+				return bytes.Replace(m, []byte(name), []byte(name+"?v="+f.mark+"&amp;lang="+lang), 1)
 			}
 			return m
 		}))
 	}
 	return out
-})
+}
 
-func panelBytes(path string) []byte {
+func panelBytes(path, lang string) []byte {
 	switch path {
 	case "/":
 		path = "/index.html"
@@ -65,10 +78,10 @@ func panelBytes(path string) []byte {
 	}
 	if dir := os.Getenv("ORBITA_WEB_DIR"); dir != "" {
 		b, _ := os.ReadFile(dir + path)
-		return b
+		return inPanelLang(path, lang, b)
 	}
 	b, _ := assets.ReadFile("web" + path)
-	return b
+	return inPanelLang(path, lang, b)
 }
 
 func takesGzip(r *http.Request) bool {
@@ -96,13 +109,19 @@ func servePanel(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+	lang := r.URL.Query().Get("lang")
+	if !slices.Contains(languages(), lang) {
+		if lang = langOf(r); lang == sourceLang && r.Header.Get("Accept-Language") == "" {
+			lang = clusterLang()
+		}
+	}
 	h := w.Header()
 	h.Set("Content-Type", mime)
 	if os.Getenv("ORBITA_WEB_DIR") != "" {
-		w.Write(panelBytes(path)) // development: edit the panel without rebuilding
+		w.Write(panelBytes(path, lang)) // development: edit the panel without rebuilding
 		return
 	}
-	f := panelFiles()[path]
+	f := panelFiles()[lang+path]
 	switch {
 	case strings.HasPrefix(mime, "font/"):
 		h.Set("Cache-Control", "public, max-age=604800")
@@ -113,7 +132,7 @@ func servePanel(w http.ResponseWriter, r *http.Request) {
 	}
 	body, tag := f.body, `"`+f.mark+`"`
 	if f.tiny != nil {
-		h.Set("Vary", "Accept-Encoding")
+		h.Set("Vary", "Accept-Encoding, Accept-Language, Cookie")
 		if takesGzip(r) {
 			body, tag = f.tiny, `"`+f.mark+`-gz"`
 			h.Set("Content-Encoding", "gzip")

@@ -37,6 +37,7 @@ type Template struct {
 	// Access gives rights to users by ID, "*" to all: view, run, edit, publish.
 	Access  map[string][]string `json:",omitempty"`
 	Builtin bool                `json:"-"`
+	Lang    string              `json:"-"` // of a built-in one
 	// Plugin the template is a tool of (plugins.go).
 	Plugin string `json:"-"`
 }
@@ -307,8 +308,8 @@ func (q *queue) templateAction(action, id string, r templateRequest, t *Tenant, 
 			return nil, bad("Создание шаблонов требует права на собственный код")
 		}
 		v := src.Versions[len(src.Versions)-1]
-		v.N, v.Author, v.Created, v.Approved, v.ApprovedBy, v.Note = 1, author, now.Unix(), 0, "", "Копия «"+src.Name+"»"
-		x := Template{ID: rand.Text(), Name: clipName(src.Name, 110) + " (копия)", Description: src.Description, Owner: user, Created: now.Unix(), Updated: now.Unix(), Versions: []TemplateVersion{v}}
+		v.N, v.Author, v.Created, v.Approved, v.ApprovedBy, v.Note = 1, author, now.Unix(), 0, "", own("Копия «"+src.Name+"»")
+		x := Template{ID: rand.Text(), Name: clipName(src.Name, 110) + own(" (копия)"), Description: src.Description, Owner: user, Created: now.Unix(), Updated: now.Unix(), Versions: []TemplateVersion{v}}
 		tree, err := parseDoc([]byte(v.Text))
 		if err != nil {
 			return nil, err
@@ -327,7 +328,7 @@ func (q *queue) templateAction(action, id string, r templateRequest, t *Tenant, 
 		}
 		for _, v := range db.Templates[at].Versions {
 			if v.N == r.Version {
-				return q.templateAction("template-save", id, templateRequest{Text: v.Text, Note: fmt.Sprintf("Восстановлена версия %d", v.N)}, t, now)
+				return q.templateAction("template-save", id, templateRequest{Text: v.Text, Note: own(fmt.Sprintf("Восстановлена версия %d", v.N))}, t, now)
 			}
 		}
 		return nil, bad("Такой версии нет")
@@ -548,7 +549,7 @@ func templateHead(text string) headInfo {
 }
 
 // templateList is every template a user may see. Called with q locked.
-func (q *queue) templateList(user string) []templateView {
+func (q *queue) templateList(user, lang string) []templateView {
 	out := []templateView{}
 	for _, t := range q.Templates {
 		v := q.viewTemplate(t, user)
@@ -570,6 +571,9 @@ func (q *queue) templateList(user string) []templateView {
 		}
 	}
 	for _, b := range builtinTemplates() {
+		if b.Lang != lang {
+			continue
+		}
 		t, _ := q.template(b.ID)
 		out = append(out, q.viewTemplate(t, user))
 	}
@@ -613,7 +617,8 @@ func (q *queue) templateDetail(id string, version int, user string) (any, error)
 	return out, nil
 }
 
-/* Templates that come with Orbita */
+/* Templates that come with Orbita: one set in every language, since people
+   read their code as well. orbita-images-en is orbita-images in English. */
 
 //go:embed templates/*.yaml
 var builtinFiles embed.FS
@@ -621,15 +626,11 @@ var builtinFiles embed.FS
 var builtinTemplates = sync.OnceValue(func() []Template {
 	var out []Template
 	files, _ := fs.Glob(builtinFiles, "templates/*.yaml")
-	for _, f := range files {
-		b, err := builtinFiles.ReadFile(f)
-		if err != nil {
-			continue
-		}
+	add := func(f, lang string, b []byte) {
 		tree, err := parseDoc(b)
 		if err != nil {
-			log.Printf("template %s: %v", f, err)
-			continue
+			log.Printf("template %s, %s: %v", f, lang, err)
+			return
 		}
 		var name, about string
 		if n := child(tree, "name"); n != nil {
@@ -638,8 +639,27 @@ var builtinTemplates = sync.OnceValue(func() []Template {
 		if n := child(tree, "description"); n != nil {
 			about = n.Value
 		}
-		out = append(out, Template{ID: builtinID + strings.TrimSuffix(path.Base(f), ".yaml"), Name: name, Description: about, Builtin: true,
-			Versions: []TemplateVersion{{N: 1, Text: string(b), Author: "Орбита " + version, Code: codeDigest(tree)}}})
+		id := builtinID + strings.TrimSuffix(path.Base(f), ".yaml")
+		author := "Орбита "
+		if lang != sourceLang {
+			id += "-" + lang
+			author = "Orbita "
+		}
+		out = append(out, Template{ID: id, Lang: lang, Name: name, Description: about, Builtin: true,
+			Versions: []TemplateVersion{{N: 1, Text: string(b), Author: author + version, Code: codeDigest(tree)}}})
+	}
+	for _, lang := range languages() {
+		c := catalogs()[lang]
+		for _, f := range files {
+			b, err := builtinFiles.ReadFile(f)
+			if err != nil {
+				continue
+			}
+			if c != nil {
+				b = translateTemplate(b, func(s string) string { return c.Templates[s] })
+			}
+			add(f, lang, b)
+		}
 	}
 	return out
 })

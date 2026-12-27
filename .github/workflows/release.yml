@@ -124,7 +124,7 @@ jobs:
         run: |
           cd out && sha256sum -c ./*.sha256
           unzip -q ./*.zip -d "$RUNNER_TEMP/check" && cd "$RUNNER_TEMP/check"
-          for f in LICENSE README.md start.cmd install.sh bin/cluster.exe bin/orbita.apk bin/cluster-{linux-arm64,darwin-arm64,darwin-amd64,android-arm64}; do
+          for f in LICENSE README.md start.cmd install.sh install.en.sh bin/cluster.exe bin/orbita.apk bin/cluster-{linux-arm64,darwin-arm64,darwin-amd64,android-arm64}; do
             [ -s "$f" ] || { echo "::error::no $f in the archive"; exit 1; }
           done
           [ -x install.sh ] && grep -q $'\r' start.cmd
@@ -168,4 +168,4 @@ jobs:
       - name: Release
         run: |
           (cd out && sha256sum -c ./*.sha256)
-          gh release create "v$VERSION" out/* --verify-tag --title "Орбита $VERSION" --notes-file "docs/releases/v$VERSION.md"
+          gh release create "v$VERSION" out/* --verify-tag --title "Orbita $VERSION" --notes-file "docs/releases/v$VERSION.md"

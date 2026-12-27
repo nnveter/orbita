@@ -1,67 +1,69 @@
-# Плагины Орбиты
+# Orbita plugins
 
-Плагин добавляет в кластер инструменты и страницы: обёртку над программой, библиотеку или модель, распределённую обработку, собственный интерфейс. Менять код Орбиты и пересобирать её не нужно.
+[Русская версия](plugins.ru.md)
 
-- [Для пользователей](#установка-и-обновление): установка, доступ, обновление, приватные репозитории
-- [Для разработчиков](#первый-плагин-за-десять-минут): пакет, шаблоны, зависимости, UI SDK, публикация
-- [Безопасность и ограничения](#безопасность)
+A plugin adds tools and pages to a cluster: a wrapper over a program, a library or model, distributed processing, an interface of its own. It is not necessary to change the code of Orbita or rebuild it.
 
-## Как это устроено
+- [For users](#installing-and-updating): installation, access, updates, private repositories
+- [For developers](#your-first-plugin-in-ten-minutes): the package, templates, dependencies, UI SDK, publishing
+- [Security and limitations](#security)
 
-- Каждый инструмент — [шаблон](../native/README.md#49-шаблоны-и-параметры) с идентификатором `ПЛАГИН:ИНСТРУМЕНТ`, например `dev.orbita.media-demo:frame`. Поэтому он доступен везде, где доступны шаблоны: в каталоге задач, конструкторе цепочек, расписаниях, правилах событий, CLI, API и Python SDK. Отдельной очереди или планировщика у плагинов нет.
-- Пакет определяется SHA-256 содержимого. Версия неизменяема: принятая задача, её повтор и начатая цепочка выполняются кодом той версии, с которой начались.
-- Код плагина никогда не выполняется на Main. На устройства пакет попадает как любая загруженная программа и кешируется там.
-- Установленной версии GitHub не нужен: пакет хранится в хранилище кластера.
+## How it works
 
-## Установка и обновление
+- Each tool is a [template](../native/README.md#49-templates-and-parameters) with the identifier `PLUGIN:TOOL`, for example `dev.orbita.media-demo:frame`. So it is available wherever templates are: in the task catalogue, chain builder, schedules, event rules, CLI, API and Python SDK. Plugins have no queue or scheduler of their own.
+- A package is identified by the SHA-256 of its contents. A version never changes: an accepted task, its repeat and a chain already started run the code of the version they began with.
+- Plugin code never runs on Main. A package is delivered to devices like any uploaded program and is cached there.
+- An installed version does not require GitHub: the package is kept in the cluster storage.
 
-**Плагины → Установить плагин.** Источник — репозиторий GitHub (`owner/repo` или ссылка, в том числе на папку, релиз или commit) либо ZIP-архив. Без указания версии берётся последний релиз, а если релизов нет — основная ветка. Ветка и тег сразу превращаются в точный commit.
+## Installing and updating
 
-Перед установкой показываются версия, автор, инструменты, разрешения, требуемые программы, загружаемые образы и пакеты, а для обновления — изменённые файлы и новые разрешения. Подтверждение относится ровно к показанному содержимому.
+**Plugins → Install a plugin.** The source is a GitHub repository (`owner/repo` or a link, also to a folder, release or commit) or a ZIP archive. Without a version the latest release is taken, or the main branch if there are no releases. A branch or tag is turned into an exact commit immediately.
 
-| Действие | Что происходит |
+Before installation, the version, author, tools, permissions, required programs, images and packages to be downloaded are displayed and, for an update, the modified files and new permissions. The confirmation applies exactly to the contents displayed.
+
+| Action | What happens |
 |---|---|
-| Выключить | Новые запуски запрещены в панели, CLI, API, цепочках, расписаниях, правилах и повторах; страницы закрываются. Принятые задачи завершаются, для них устройства продолжают искать нужные программы. Настройки и история сохраняются |
-| Обновить | Новая версия проверяется отдельно и включается одним сохранением. При ошибке работает прежняя |
-| Восстановить | Хранятся пять последних версий и те, что нужны цепочкам. Восстановление выключает автоматическую установку |
-| Проверить целостность, переустановить | Сверяет SHA-256 и восстанавливает то же содержимое: из GitHub по тому же commit или из повторно загруженного архива |
-| Удалить | Инструменты исчезают. Задачи, результаты и файлы остаются. Настройки и данные плагина удаляются отдельной отметкой. Номера версий после этого не используются заново: точный повтор старой цепочки отклоняется, а не запускает другой пакет |
+| Disable | New runs are not allowed in the panel, CLI, API, chains, schedules, rules and repeats; pages are closed. Accepted tasks finish, and devices keep looking for the programs they need. Settings and history remain |
+| Update | The new version is checked separately and enabled in one write. In the event of an error, the previous version remains in operation |
+| Restore | The last five versions and those required by chains are kept. Restoring disables automatic installation |
+| Verify integrity, reinstall | Compares the SHA-256 and restores the same contents: from GitHub at the same commit or from the archive uploaded again |
+| Remove | The tools disappear. Tasks, results and files remain. The settings and data of the plugin are deleted if the corresponding option is selected. Version numbers are not used again after that: an exact repeat of an old chain is rejected rather than run with another package |
 
-Проверка новых версий для GitHub включена и выполняется каждые 6 часов. **Автоматическая установка** выключена. Если её включить, новый код начнёт работать без просмотра; подтверждения всё равно ждут версии, которым нужны дополнительные разрешения, и пакеты, чей номер версии не совпадает с тегом, не новее установленного или предварительный. Если во время загрузки вы вернули прежнюю версию, выключили обновление или удалили плагин, загруженный пакет отбрасывается.
+The check for new versions on GitHub is on and runs each 6 hours. **Automatic installation** is off. If it is enabled, new code starts to operate without a review; versions requiring additional permissions, and packages whose version number does not match the tag, is not more recent than the installed one or denotes a pre-release, still await confirmation. If the previous version is restored, updates are disabled or the plugin is removed during the download, the downloaded package is discarded.
 
-Плагин из другого репозитория с тем же `id` не заменит установленный без отдельной отметки. Репозиторий опознаётся по постоянному номеру GitHub, поэтому новый репозиторий с прежним именем обновлением не считается.
+A plugin with the same `id` from another repository does not replace the installed one unless the corresponding option is selected. A repository is recognised by its permanent GitHub number; therefore, a new repository with the old name does not count as an update.
 
-### Кто может запускать
+### Who can run it
 
-Устанавливает администратор или роль с правом **Управление плагинами** (`plugins.manage`). Это право позволяет поставить код, который будут запускать другие, поэтому выдавайте его как право на утверждение шаблонов.
+An administrator or a role with the permission **Manage plugins** (`plugins.manage`) installs plugins. This permission enables the installation of code to be run by others and should therefore be granted with the same care as the permission to approve templates.
 
-Остальным доступ открывается в карточке плагина, **Действия → Доступ пользователей**: просмотр, все инструменты или отдельные, настройка. Право на собственный код для запуска не требуется. Действуют обычные лимиты пользователя, и его задачи идут только на устройства, открытые пользователям.
+Other users obtain access on the plugin card, **Actions → User access**: viewing, all or individual tools, configuration. The right to execute custom code is not required. The usual limits of the user apply, and the user's tasks are assigned only to devices available to users.
 
-### Устройства
+### Devices
 
-Инструмент без контейнера и WebAssembly выполняется **только на устройстве, отмеченном доверенным** (**Устройства → устройство → Настройки**). Если подходящих устройств нет, план запуска называет причину по каждому.
+A tool without a container and WebAssembly runs **only on a device marked as trusted** (**Devices → device → Settings**). If there are no suitable devices, the launch plan provides the reason for each.
 
-Программы, которых не хватает, перечислены в карточке. Если разработчик указал файл для вашей платформы, кнопка **Установить** загрузит его на выбранное устройство после подтверждения адреса и SHA-256. Агент, работающий с правами администратора, такую загрузку отклонит. Согласие относится к одному файлу: если новая версия плагина предлагает другой, подтверждение нужно снова.
+Missing programs are listed on the card. If the developer has specified a file for the platform, the **Install** button downloads it to the selected device after the address and SHA-256 are confirmed. An agent that runs with administrator rights rejects such a download. Consent covers one file: if a new version of the plugin offers another, a new confirmation is required.
 
-## Приватные репозитории
+## Private repositories
 
-**Настройки → Интеграции → GitHub** или **Плагины → Подключения GitHub**.
+**Settings → Integrations → GitHub** or **Plugins → GitHub connections**.
 
-1. Войдите на GitHub в этом же браузере.
-2. **Подключить GitHub** → при необходимости укажите организацию → **Продолжить** → **Create GitHub App**. GitHub создаёт приложение, которое принадлежит вам и имеет только права Contents: read и Metadata: read.
-3. **Выбрать репозитории** → установите приложение на нужные репозитории.
-4. В окне установки плагина выберите подключение и репозиторий.
+1. Sign in to GitHub in the same browser.
+2. **Connect GitHub** → enter an organisation if required → **Continue** → **Create GitHub App**. GitHub creates an application owned by the user with only the permissions Contents: read and Metadata: read.
+3. **Select repositories** → install the application on the required repositories.
+4. In the plugin installation window select the connection and the repository.
 
-Main получает токены на один час для одного репозитория. Адрес панели должен открываться в вашем браузере; доступ GitHub к Main не нужен, подойдёт и `http://127.0.0.1`.
+Main receives tokens for one hour and one repository. The panel address must be accessible in the browser; GitHub does not require access to Main, so `http://127.0.0.1` is sufficient.
 
-- **Другие способы → Существующее приложение GitHub.** Если мастер недоступен, создайте GitHub App вручную и укажите App ID и закрытый ключ.
-- **Другие способы → Токен доступа.** Запасной способ — fine-grained токен с правом Contents: read. Классические токены не принимаются. Если открыть такое подключение другим пользователям, им будут доступны все репозитории токена.
-- **Несколько управляющих.** Подключение видит только администратор, пока он не откроет его другим. В подключении через приложение каждый из них входит в GitHub сам и видит только репозитории, доступные его учётной записи. Для этого нужен Client secret приложения; мастер сохраняет его сам.
-- **Отключение.** «Удалить» стирает ключи на Main. Приложение остаётся на GitHub, удалите его там.
+- **Other methods → Existing GitHub App.** If the wizard is unavailable, create a GitHub App manually and enter its App ID and private key.
+- **Other methods → Access token.** The fallback is a fine-grained token with the permission Contents: read. Classic tokens are not accepted. If such a connection is made available to other users, all repositories of the token become accessible to them.
+- **Several managers.** A connection is visible only to the administrator until it is made available to others. In a connection through an application, each of them signs in to GitHub and has access only to the repositories available to their account. This requires the application's Client secret; the wizard saves it itself.
+- **Disconnecting.** "Delete" erases the keys on Main. The application remains on GitHub, where it can be deleted.
 
-## Первый плагин за десять минут
+## Your first plugin in ten minutes
 
-Обернём ImageMagick: уменьшение изображения.
+This section wraps ImageMagick to shrink an image.
 
 ```text
 resize/
@@ -76,14 +78,14 @@ resize/
 ```yaml
 plugin_api: 1
 id: com.example.resize
-name: Уменьшение изображений
+name: Image resizing
 version: 1.0.0
-author: Ваше имя
+author: Your name
 license: MIT
 permissions: [code.native, files.write.outputs]
 tools:
   - id: resize
-    name: Уменьшить изображение
+    name: Shrink an image
     template: templates/resize.yaml
     menu: {files: [png, jpg, webp], param: image}
 ```
@@ -92,10 +94,10 @@ tools:
 
 ```yaml
 orbita: 1
-name: Уменьшить изображение
+name: Shrink an image
 params:
-  - {name: image, title: Изображение, type: file, required: true}
-  - {name: width, title: Ширина, type: number, default: 1200, min: 16, max: 20000, integer: true}
+  - {name: image, title: Image, type: file, required: true}
+  - {name: width, title: Width, type: number, default: 1200, min: 16, max: 20000, integer: true}
 task:
   program: {file: scripts/resize.py}
   environment:
@@ -115,59 +117,59 @@ subprocess.run(["magick", str(source), "-resize", os.environ["PARAM_WIDTH"] + "x
 print(target.name)
 ```
 
-Проверьте и установите:
+Verify and install it:
 
 ```sh
-cluster plugin check resize          # без Main: формат, пути, разрешения
-cluster plugin install resize        # папка, ZIP или owner/repo
-cluster run template:com.example.resize:resize -p image=Фото/a.png -wait
+cluster plugin check resize          # without Main: format, paths, permissions
+cluster plugin install resize        # a folder, ZIP or owner/repo
+cluster run template:com.example.resize:resize -p image=Photos/a.png -wait
 ```
 
-Готовый пример со всеми видами инструментов — [`native/examples/plugins/media-demo`](../native/examples/plugins/media-demo): FFmpeg, библиотека Python с зависимостями, split → parts → reduce, WebAssembly и интерактивный график.
+A complete example with tools of all types is [`native/examples/plugins/media-demo`](../native/examples/plugins/media-demo): FFmpeg, a Python library with dependencies, split → parts → reduce, WebAssembly and an interactive chart.
 
 ## plugin.yaml
 
-Неизвестные поля, повторы и ссылки на отсутствующие файлы — ошибка с номером строки.
+Unknown fields, repeats and references to missing files are errors with a line number.
 
-| Поле | Значение |
+| Field | Meaning |
 |---|---|
 | `plugin_api` | `1` |
-| `id` | Постоянный идентификатор: `com.example.media-tools`. Не меняется между версиями |
-| `name`, `author`, `license` | Обязательны. `description`, `homepage`, `docs` — по желанию, ссылки только `https://` |
-| `version` | [SemVer](https://semver.org/lang/ru/). Предварительные версии (`2.0.0-rc.1`) предлагаются только тем, кто их включил |
-| `icon` | SVG, PNG или WebP до 64 КиБ |
+| `id` | A permanent identifier: `com.example.media-tools`. Does not change between versions |
+| `name`, `author`, `license` | Required. `description`, `homepage`, `docs` are optional, links only `https://` |
+| `version` | [SemVer](https://semver.org/). Pre-releases (`2.0.0-rc.1`) are offered only to those who have turned them on |
+| `icon` | SVG, PNG or WebP up to 64 KiB |
 | `requires.orbita` | `>=1.11.0`, `^1.11`, `>=1.11 <2`, `^1 \|\| ^2` |
-| `permissions` | Список [разрешений](#разрешения) |
-| `tools[]` | `id`, `name`, `template`; также `description`, `category`, `icon` (имя иконки панели), `hidden` (только для страниц и цепочек плагина) |
-| `ui[]` | `id`, `name`, `entry` (файл `.html`), `placement`: `nav` — пункт меню, `plugin-page` — кнопка в карточке, `dialog` — окно |
-| `menu` | У инструмента и страницы — действие в меню файла: `files` (расширения или `"*"`), `folders`, `title`; у инструмента `param` — параметр, который получит файл |
-| `settings[]` | Общие настройки: как параметры шаблона, типы `string`, `number`, `list`, `switch`. Программа получает `PLUGIN_ИМЯ`, страница — `context.settings`. Пока обязательная настройка без значения по умолчанию не заполнена, новые запуски и страницы закрыты, а карточка сообщает, что нужно указать |
-| `dependencies[]` | [Программы на устройстве](#программы-на-устройстве) |
+| `permissions` | List of [permissions](#permissions) |
+| `tools[]` | `id`, `name`, `template`; also `description`, `category`, `icon` (name of a panel icon), `hidden` (only for pages and chains of the plugin) |
+| `ui[]` | `id`, `name`, `entry` (an `.html` file), `placement`: `nav` is a menu item, `plugin-page` a button on the card, `dialog` a window |
+| `menu` | For a tool and a page, an action in the menu of a file: `files` (extensions or `"*"`), `folders`, `title`; for a tool `param` is the parameter that receives the file |
+| `settings[]` | Common settings: like template parameters, of the types `string`, `number`, `list`, `switch`. A program receives `PLUGIN_NAME`, a page `context.settings`. Until a required setting without a default value is specified, new runs and pages are unavailable, and the card indicates the missing value |
+| `dependencies[]` | [Programs on a device](#programs-on-a-device) |
 
-### Пределы пакета
+### Package limits
 
-Архив до 64 МиБ, после распаковки до 256 МиБ, до 5000 файлов, вложенность до 16 папок. Символические ссылки, пути за пределы пакета, имена, недопустимые в Windows, и имена, отличающиеся только регистром, не допускаются.
+An archive of up to 64 MiB, up to 256 MiB unpacked, up to 5000 files, folders nested up to 16 deep. Symbolic links, paths outside the package, names not allowed in Windows and names that differ only in letter case are not allowed.
 
-## Инструменты
+## Tools
 
-Шаблон инструмента — обычное [описание задачи или цепочки](../native/README.md#411-описание-в-yaml-и-json). Отличия:
+A tool template is an ordinary [description of a task or chain](../native/README.md#411-descriptions-in-yaml-and-json). The differences:
 
-- **Программа — из пакета.** `program.file` указывает файл: `.py`, `.js` и `.sh` запускаются сами, для остального добавьте `command`. `file: .` с `command` запускает команду в корне пакета. Рабочая папка — корень пакета.
-- **WebAssembly.** `file: tool.wasm` выполняется без доступа к устройству и не требует доверия.
-- **Контейнер.** `image` закрепляется по содержимому: `python:3.13-slim@sha256:…`. Пакет виден внутри как `/plugin` (также `CLUSTER_PLUGIN`), только для чтения. Записывать можно в `CLUSTER_OUTPUT` и `/tmp`.
-- **Нельзя** `git`, `job`, `module`, `open`, `schedule`, имена чужих секретов и значения по умолчанию для файлов.
-- **Пакеты Python** — с точной версией: `packages: [openpyxl==3.1.5]`.
-- **Этапы** цепочки ссылаются на инструменты своего плагина по `id`: `template: measure`.
+- **The program is taken from the package.** `program.file` names a file: `.py`, `.js` and `.sh` run automatically, for the rest add `command`. `file: .` with `command` runs a command in the root of the package. The working folder is the root of the package.
+- **WebAssembly.** `file: tool.wasm` runs without access to the device and requires no trust.
+- **Container.** `image` is pinned by its contents: `python:3.13-slim@sha256:…`. The package is visible inside as `/plugin` (also `CLUSTER_PLUGIN`), read only. Writing is possible to `CLUSTER_OUTPUT` and `/tmp`.
+- **Not allowed**: `git`, `job`, `module`, `open`, `schedule`, names of other people's secrets and default values for files.
+- **Python packages** require an exact version: `packages: [openpyxl==3.1.5]`.
+- **Stages** of a chain refer to tools of their plugin by `id`: `template: measure`.
 
-Вход, результат, ход работы, контрольные точки и части — [как у любой программы](../native/README.md#42-выполнение-программ): `CLUSTER_FILES`, `CLUSTER_STREAMS`, `CLUSTER_OUTPUT`, `CLUSTER_PROGRESS`, `PARAM_*`, stdin.
+Input, result, progress, checkpoints and parts are [as for any program](../native/README.md#42-running-programs): `CLUSTER_FILES`, `CLUSTER_STREAMS`, `CLUSTER_OUTPUT`, `CLUSTER_PROGRESS`, `PARAM_*`, stdin.
 
-**Файлы.** Инструмент получает только то, что выбрал пользователь, и результаты своей цепочки. Если программа выведет путь к другому файлу, а следующий этап попробует его открыть, запуск завершится ошибкой.
+**Files.** A tool receives only what the user has selected and the results of its chain. If a program prints a path to another file and the next stage tries to open it, the run fails.
 
-**Распределённая обработка.** Память и видеопамять разных компьютеров не складываются: программа, которая не умеет делиться, работает на одном устройстве. Чтобы распределить работу, опишите разделение сами: [split, parts, reduce](../native/README.md#413-разделение-работы-программой).
+**Distributed processing.** Memory and video memory of different computers do not add up: a program that cannot split its work runs on one device. To distribute the work, the splitting must be described explicitly: [split, parts, reduce](../native/README.md#413-splitting-work-with-a-program).
 
-### Программы на устройстве
+### Programs on a device
 
-Требование пишется в шаблоне: `environment.tools: ["exiftool>=12"]`. Python, Node.js, FFmpeg с кодеками, Blender, Docker, Git, Go, Java, ImageMagick и ещё несколько программ Орбита находит сама. Остальные опишите:
+A requirement is specified in the template: `environment.tools: ["exiftool>=12"]`. Orbita detects Python, Node.js, FFmpeg with its codecs, Blender, Docker, Git, Go, Java, ImageMagick and several other programs automatically. Describe the others:
 
 ```yaml
 dependencies:
@@ -177,53 +179,53 @@ dependencies:
     license: Artistic-1.0-Perl
     platforms: [windows, linux]
     check:
-      command: exiftool            # имя без пути
+      command: exiftool            # a name without a path
       arg: -version                # --version, -version, -v, -V, version, --help, -h
-      pattern: '^(\d+\.\d+)'       # группа — версия
+      pattern: '^(\d+\.\d+)'       # the group is the version
       paths: ["%ProgramFiles%/ExifTool/exiftool.exe"]
     install:
       windows-amd64:
         url: https://example.com/exiftool-13.zip
-        sha256: 64 шестнадцатеричные цифры
-        exe: exiftool.exe          # внутри .zip, .tar.gz или .tar.xz
+        sha256: 64 hexadecimal digits
+        exe: exiftool.exe          # inside .zip, .tar.gz or .tar.xz
 ```
 
-Проверка запускает уже установленную программу с одним безобидным аргументом и не может выполнить код плагина. С Орбиты 1.12:
+The check runs a program that is already installed with one harmless argument and cannot run plugin code. Since Orbita 1.12:
 
-- **`check.codes`** — коды, с которыми программа отвечает на вопрос о версии: `codes: [0, 1]`. Без поля подходит только 0. С другими кодами обязателен `pattern`.
-- **`check.arg: ""`** — запуск без аргументов. Так проверяется только файл из `install`, установленный с согласия администратора; копии в `PATH` и `paths` без аргумента не запускаются. Без поля `arg` передаётся `--version`.
-- **AppImage** — один файл без распаковки: `url: https://…/tool.AppImage`, а `exe: mkvmerge` задаёт имя, под которым он сохраняется. FUSE не нужен: Орбита передаёт `APPIMAGE_EXTRACT_AND_RUN=1`, файл распаковывает себя при каждом запуске.
-- **`optional: true`** с `purpose` — программа нужна не всем инструментам. Карточка показывает, что без неё недоступно.
-- **`packages`** — имя пакета для менеджеров `winget`, `brew`, `apt`, `dnf`, `pacman`, `zypper`, `apk`: `packages: {apt: mkvtoolnix, winget: MoritzBunkus.MKVToolNix}`. Администратор ставит его одной кнопкой на все устройства. Для FFmpeg, Git, ImageMagick, Pandoc и Tesseract Орбита знает пакеты сама, описывать их не нужно. Версию определяет репозиторий системы, пакет остаётся после удаления плагина. В Linux агенту нужны права root или `sudo` без пароля; winget недоступен агенту, запущенному как служба.
-- **`hint`** — как установить программу вручную, по системам. Показывается администратору для устройств без программы.
-- **`variants`** — другие сборки для той же платформы. Вариант предлагается устройству, которому подходят `gpu` (`nvidia`, `amd`, `intel`) и `tools` (программы, которые Орбита находит сама, например `cuda>=12`). Администратор выбирает сборку и соглашается на конкретный файл.
-- **Ссылки в архивах** сохраняются, если не ведут за пределы архива. В Windows без права на ссылки вместо них создаются копии файлов.
+- **`check.codes`** are the codes with which the program answers the question about its version: `codes: [0, 1]`. Without the field, only 0 is accepted. With other codes `pattern` is required.
+- **`check.arg: ""`** runs it without arguments. Only a file from `install`, installed with the administrator's consent, is checked this way; copies in `PATH` and `paths` are not run without an argument. Without the field `arg` it is `--version`.
+- **AppImage** is one file without unpacking: `url: https://…/tool.AppImage`, and `exe: mkvmerge` is the name under which it is saved. FUSE is not required: Orbita passes `APPIMAGE_EXTRACT_AND_RUN=1`, and the file unpacks itself at each run.
+- **`optional: true`** with `purpose` means that not all tools require the program. The card shows what is unavailable without it.
+- **`packages`** is the package name for the managers `winget`, `brew`, `apt`, `dnf`, `pacman`, `zypper`, `apk`: `packages: {apt: mkvtoolnix, winget: MoritzBunkus.MKVToolNix}`. The administrator installs it on all devices with one button. Orbita knows the packages of FFmpeg, Git, ImageMagick, Pandoc and Tesseract itself, it is not necessary to describe them. The system repository decides the version, and the package remains after the plugin is removed. On Linux the agent requires root or `sudo` without a password; winget is not available to an agent that runs as a service.
+- **`hint`** describes the manual installation of the program for each system. It is displayed to the administrator for devices without the program.
+- **`variants`** are other builds for the same platform. A variant is offered to a device matching `gpu` (`nvidia`, `amd`, `intel`) and `tools` (programs detected by Orbita, for example `cuda>=12`). The administrator selects a build and agrees to a particular file.
+- **Links in archives** are kept if they do not lead outside the archive. On Windows without the right to create links, copies of the files are made instead.
 
-Найденная программа добавляется в `PATH`, её путь передаётся в `TOOL_EXIFTOOL`. Указывайте в `install` только файлы, которые разрешено распространять, и их лицензию.
+A program found is added to `PATH`, and its path is passed in `TOOL_EXIFTOOL`. Only files that may be distributed should be specified in `install`, together with their licence.
 
 ```yaml
   - tool: whisper-cli
     title: whisper.cpp
     license: MIT
     optional: true
-    purpose: распознавание речи
+    purpose: speech recognition
     hint: {darwin: brew install whisper-cpp}
     check: {command: whisper-cli, pattern: 'version: (\d+\.\d+\.\d+)'}
     install:
       windows-amd64:
         url: https://example.com/whisper-x64.zip
-        sha256: 64 шестнадцатеричные цифры
+        sha256: 64 hexadecimal digits
         exe: Release/whisper-cli.exe
         variants:
           - title: CUDA
             gpu: nvidia
             tools: ["cuda>=12"]
             url: https://example.com/whisper-cuda.zip
-            sha256: 64 шестнадцатеричные цифры
+            sha256: 64 hexadecimal digits
             exe: Release/whisper-cli.exe
 ```
 
-**Программа по условию.** Требование может зависеть от параметров и прошлых этапов, отдельный этап на каждый движок не нужен:
+**A conditional program.** A requirement can depend on parameters and preceding stages; a separate stage for each engine is therefore unnecessary:
 
 ```yaml
 environment:
@@ -233,150 +235,150 @@ environment:
     - "eac3to when stages.probe.json.codec == 'dts'"
 ```
 
-Условие пишется после слова `when` так же, как у этапов. Если оно ложно, требование не действует.
+The condition after the word `when` is written as for stages. If it is false, the requirement does not apply.
 
-**Много параметров.** Обычно они приходят в переменных `PARAM_*`, их вместе с остальными не больше 64. С `environment: {params_file: true}` все параметры, кроме секретов, лежат в файле JSON, путь к нему — в `CLUSTER_PARAMS`:
+**Large numbers of parameters.** Parameters are usually passed in the variables `PARAM_*`, not more than 64 together with the others. With `environment: {params_file: true}` all parameters except secrets are in a JSON file whose path is in `CLUSTER_PARAMS`:
 
 ```python
 params = json.load(open(os.environ["CLUSTER_PARAMS"], encoding="utf-8"))
 ```
 
-Программа плагина не видит переменные окружения агента: ей передаются только системные, `CLUSTER_*`, `PARAM_*`, `PLUGIN_*`, `TOOL_*` и указанные в шаблоне. Для значений, общих для всех запусков, используйте `settings`.
+The environment variables of the agent are not visible to a plugin program: it receives only the system variables, `CLUSTER_*`, `PARAM_*`, `PLUGIN_*`, `TOOL_*` and those specified in the template. For values common to all runs use `settings`.
 
-Инструмент только для одной системы ограничивает `resources.os: windows` в шаблоне (`windows`, `linux`, `darwin`). Ограничение показывается в карточке плагина.
+A tool for one system only is restricted with `resources.os: windows` in the template (`windows`, `linux`, `darwin`). The plugin card shows the restriction.
 
-### Ход работы и папки
+### Progress and folders
 
-- **Доля этапа.** `weight: 8` у этапа цепочки — его доля в общем ходе относительно остальных, без поля 1. Пропущенные этапы и те, что точно не запустятся по условию, не учитываются.
-- **Группа частей.** Страница получает `step` (самый частый этап частей), `message` (от первой части), `metrics` (сумма чисел: так складывается скорость) и `live` — до 50 работающих частей по отдельности.
-- **Перенос папки.** `files: {do: move, from: ["folder:…"], to: …, tree: true}` сохраняет подпапки, так же работает `copy`. Без `tree` все файлы попадают прямо в `to`.
+- **Share of a stage.** `weight: 8` of a chain stage is its share of the total progress relative to the others, 1 without the field. Skipped stages and those whose condition will surely not hold are not counted.
+- **A group of parts.** A page receives `step` (the most frequent step of the parts), `message` (of the first part), `metrics` (a sum of numbers, which adds up speed) and `live`, up to 50 running parts one by one.
+- **Moving a folder.** `files: {do: move, from: ["folder:…"], to: …, tree: true}` keeps subfolders, and `copy` works the same way. Without `tree`, all files are placed directly in `to`.
 
-## Разрешения
+## Permissions
 
-Запрашивайте только нужное: пользователь видит список до установки, а расширение списка требует нового согласия.
+Only necessary permissions should be requested: the list is displayed to the user before installation, and its extension requires new consent.
 
-| Разрешение | Что открывает |
+| Permission | What it opens |
 |---|---|
-| `tasks.submit`, `tasks.read`, `tasks.cancel` | Страница запускает инструменты плагина, читает и отменяет свои запуски |
-| `files.read.selected` | Страница читает выбранные файлы |
-| `files.write.outputs` | Инструменты сохраняют файлы результата, страница сохраняет файлы |
-| `files.manage` | Этапы цепочек копируют, перемещают и удаляют выбранные файлы |
-| `files.mount` | Выбранные папки подключаются внутрь запуска |
-| `settings.store` | Страница хранит значения пользователя |
-| `code.native` | Программы без контейнера и WebAssembly |
-| `environment.install` | Пакеты Python и команды `setup` |
-| `gpu` | Видеокарта |
-| `network` | Сеть у контейнеров, уведомления на внешние адреса |
-| `secrets.selected` | Параметры типа `secret` |
+| `tasks.submit`, `tasks.read`, `tasks.cancel` | A page runs the plugin's tools, reads and cancels its runs |
+| `files.read.selected` | A page reads selected files |
+| `files.write.outputs` | Tools save result files, a page saves files |
+| `files.manage` | Chain stages copy, move and delete selected files |
+| `files.mount` | Chosen folders are attached inside a run |
+| `settings.store` | A page keeps values of the user |
+| `code.native` | Programs without a container and WebAssembly |
+| `environment.install` | Python packages and `setup` commands |
+| `gpu` | Video card |
+| `network` | Network for containers, notifications to outside addresses |
+| `secrets.selected` | Parameters of the type `secret` |
 
-## Страницы и UI SDK
+## Pages and the UI SDK
 
-Страница — собранные HTML, CSS и JavaScript на любом фреймворке. Она работает в изолированном фрейме и общается с Орбитой только через `window.orbita`, который Main добавляет в каждую страницу сам. Типы — [`orbita-ui.d.ts`](../native/sdk/ui/orbita-ui.d.ts).
+A page is built HTML, CSS and JavaScript of any framework. It operates in an isolated frame and communicates with Orbita only through `window.orbita`, which Main adds to each page. The types are in [`orbita-ui.d.ts`](../native/sdk/ui/orbita-ui.d.ts).
 
 ```js
-const { files } = await orbita.ready;            // файл, если страницу открыли из его меню
+const { files } = await orbita.ready;            // a file if the page was opened from its menu
 const [video] = files.length ? files : await orbita.files.pick({ types: ['mp4', 'mkv'] });
 const run = await orbita.tools.run('bitrate', { source: video.id, step: 1 });
 const done = await orbita.runs.wait(run.id, (r) => (bar.value = r.progress ?? 0));
 const data = JSON.parse(await orbita.files.text(done.files[0].id));
 ```
 
-| Группа | Вызовы |
+| Group | Calls |
 |---|---|
-| `files` | `pick` (с `multiple: true` — до 100 файлов), `upload` (с компьютера), `granted`, `forget`, `info`, `list`, `read`, `text`, `url` (для `<img>`, `<video>`, с диапазонами), `save`, `download` |
-| `tools` | `run`, `runMany` (до 100 запусков с одним подтверждением), `requirements` (какие программы нужны и на скольких устройствах они есть) |
+| `files` | `pick` (up to 100 files with `multiple: true`), `upload` (from the computer), `granted`, `forget`, `info`, `list`, `read`, `text`, `url` (for `<img>`, `<video>`, with ranges), `save`, `download` |
+| `tools` | `run`, `runMany` (up to 100 runs with one confirmation), `requirements` (which programs are required and how many devices have them) |
 | `runs` | `get`, `list`, `log`, `watch`, `wait`, `cancel` |
 | `store` | `get`, `set`, `remove`, `keys` |
-| `ui` | `toast`, `confirm`, `openTool` (обычная форма), `openDialog`, `closeDialog`, `openRequirements` (программы и их установка), `autoHeight`, `resize`, `scrollTo` |
+| `ui` | `toast`, `confirm`, `openTool` (the ordinary form), `openDialog`, `closeDialog`, `openRequirements` (programs and their installation), `autoHeight`, `resize`, `scrollTo` |
 
-Ошибка вызова — `OrbitaError` с полями `code` и `fields`.
+A failed call throws `OrbitaError` with the fields `code` and `fields`.
 
-`files.upload`, `files.pick` с `multiple`, `files.granted`, `files.forget`, `tools.runMany`, `tools.requirements`, продолжение `runs.list`, `ui.openRequirements`, `ui.autoHeight` и `ui.scrollTo` появились в Орбите 1.12: укажите `requires.orbita: ">=1.12.0"`.
+`files.upload`, `files.pick` with `multiple`, `files.granted`, `files.forget`, `tools.runMany`, `tools.requirements`, the continuation of `runs.list`, `ui.openRequirements`, `ui.autoHeight` and `ui.scrollTo` appeared in Orbita 1.12: set `requires.orbita: ">=1.12.0"`.
 
 ```js
-orbita.ui.autoHeight();                          // фрейм следует за высотой содержимого
+orbita.ui.autoHeight();                          // the frame follows the height of the contents
 const lacking = (await orbita.tools.requirements()).filter((x) => !x.found);
 if (lacking.length) await orbita.ui.openRequirements(lacking[0].tool);
 const files = await orbita.files.upload({ types: ['mkv', 'mp4'], multiple: true });
 
 const started = await orbita.tools.runMany(files.map((f) => ({ tool: 'encode', params: { source: f.id }, name: f.name })));
-const refused = started.filter((x) => x.error);  // остальные уже в очереди
+const refused = started.filter((x) => x.error);  // the others are already queued
 
 const page = await orbita.runs.list({ limit: 100 });
 const older = await orbita.runs.list({ limit: 100, before: page.at(-1) });
 ```
 
-**Доступ к файлам.** Выбранный файл доступен до закрытия страницы. В окне выбора пользователь может отметить «Сохранить доступ после закрытия страницы»: тогда файл или папка доступны и дальше, а `files.granted()` возвращает их список. Отозвать доступ можно в карточке плагина или вызовом `files.forget(ids)`. Удаление плагина и смена источника отзывают всё. Если файл перезаписан, его нужно выбрать снова: доступ даётся к версии. Папка от этого не зависит.
+**Access to files.** A selected file is available until the page is closed. In the file window, the user can select "Retain access after the page is closed": the file or folder then remains available, and `files.granted()` returns the list. Access can be taken back on the plugin card or with `files.forget(ids)`. Removing the plugin or changing its source takes back everything. If a file is overwritten, it must be selected again: access is granted to a version. A folder does not depend on this.
 
-**Язык.** `look.locale` — язык браузера пользователя, например `ru` или `en-US`. Сама панель на русском.
+**Language.** `look.locale` is the language of the panel with the user's region, for example `ru-RU` or `en-US`. The names and texts of a plugin are shown as its author wrote them.
 
-**Что учесть при сборке**
+**What to consider when building**
 
-- Подключайте скрипты и стили файлами с относительными путями. Встроенные `<script>`, `eval`, загрузка с CDN, `fetch` и WebSocket запрещены политикой страницы. В Vite укажите `base: './'`.
-- Отправка `<form>` запрещена: обрабатывайте нажатие кнопки (`type="button"`), а не событие `submit`.
-- С `ui.autoHeight()` не задавайте высоту в `vh`: фрейм подстраивается под страницу, а не наоборот.
-- `localStorage`, cookies и IndexedDB недоступны: используйте `orbita.store`.
-- Цвета темы приходят в переменных `--orbita-text`, `--orbita-surface`, `--orbita-accent` и других; `data-theme` на `<html>` — `light` или `dark`. Смену темы сообщает `orbita.on('look', …)`.
-- Из пакета отдаются только веб-файлы: HTML, CSS, JS, JSON, картинки, шрифты, медиа, WASM. Скрипты и шаблоны инструментов странице недоступны.
-- Секрет страница передать не может: откройте форму инструмента через `ui.openTool`.
-- После обновления, выключения или смены прав открытые страницы закрываются с предложением открыть заново.
+- Load scripts and styles as files with relative paths. Inline `<script>`, `eval`, loading from a CDN, `fetch` and WebSocket are forbidden by the policy of the page. In Vite set `base: './'`.
+- Submitting a `<form>` is forbidden: handle a button click (`type="button"`), not the `submit` event.
+- With `ui.autoHeight()` do not set heights in `vh`: the frame adjusts to the page, not the other way round.
+- `localStorage`, cookies and IndexedDB are unavailable: use `orbita.store`.
+- Theme colours are provided in the variables `--orbita-text`, `--orbita-surface`, `--orbita-accent` and others; `data-theme` on `<html>` is `light` or `dark`. `orbita.on('look', …)` reports a change of theme.
+- Only web files are served from the package: HTML, CSS, JS, JSON, images, fonts, media, WASM. Scripts and templates of tools are not available to a page.
+- A page cannot pass a secret: open the form of the tool with `ui.openTool`.
+- After an update, disabling or a change of permissions open pages are closed with an offer to open them again.
 
-Пределы: 20 вызовов в секунду, 30 запусков в минуту (`runMany` — отдельно, до 100 за вызов), сообщение до 512 КиБ, чтение до 1 МиБ за вызов, сохранение до 16 МиБ.
+Limits: 20 calls a second, 30 runs a minute (`runMany` separately, up to 100 per call), a message of up to 512 KiB, reading up to 1 MiB per call, saving up to 16 MiB.
 
-## Разработка и отладка
+## Development and debugging
 
 ```sh
-cluster plugin dev resize -files примеры     # страницы в браузере, Main не нужен
-cluster plugin dev resize -install           # и установка каждого изменения на Main
+cluster plugin dev resize -files samples     # pages in a browser, Main is not needed
+cluster plugin dev resize -install           # and installs every change on Main
 ```
 
-Команда проверяет пакет при каждом сохранении и заново открывает страницу. Ошибки `plugin.yaml` и шаблонов показываются над ней. SDK, политика безопасности и разрешения — те же, что в Орбите, а Main заменён заглушкой:
+The command checks the package at each save and opens the page again. Errors in `plugin.yaml` and templates are shown above it. The SDK, the security policy and the permissions are the same as in Orbita, and Main is replaced with a stub:
 
-- **Файлы** берутся из папки `-files`. Загруженные и сохранённые страницей лежат во временной папке до остановки команды.
-- **Запуски условные:** программы не выполняются. Результат описывает `runs.json` в папке `-files`; без него запуск через 2 секунды успешно завершается без файлов.
+- **Files** are taken from the `-files` folder. What the page uploads and saves is in a temporary folder until the command stops.
+- **Runs are simulated:** programs are not run. The result is described by `runs.json` in the `-files` folder; without it a run succeeds in 2 seconds with no files.
 
 ```json
 {
   "bitrate": { "seconds": 5, "files": ["bitrate.json"] },
-  "encode": { "seconds": 1, "error": "Нет места на диске" }
+  "encode": { "seconds": 1, "error": "No space left on the disk" }
 }
 ```
 
-С `-install` настоящие инструменты проверяются на Main (`-server`, `CLUSTER_ADMIN_TOKEN`). Согласие спрашивается один раз и снова при новых разрешениях. Каждая такая версия заменяет предыдущую из разработки, если на той нет незавершённых задач; обычные версии остаются. Используйте отдельный Main: код из папки сразу выполняется на его устройствах. Готовый стенд с Main, базой и двумя агентами в контейнерах — [`native/examples/dev-stand`](../native/examples/dev-stand).
+With `-install` real tools are tested on Main (`-server`, `CLUSTER_ADMIN_TOKEN`). Consent is requested once and again for new permissions. Each such version replaces the previous one from development if that has no unfinished tasks; ordinary versions remain. Use a separate Main: code from the folder runs on its devices immediately. A ready stand with Main, a database and two agents in containers is [`native/examples/dev-stand`](../native/examples/dev-stand).
 
-## Публикация
+## Publishing
 
-1. Положите плагин в корень репозитория или в папку: `https://github.com/you/repo/tree/main/plugins/resize`.
-2. Увеличьте `version`, выполните `cluster plugin check`.
-3. Создайте релиз с тегом `v1.1.0`. По релизам и тегам SemVer пользователи узнают об обновлении; текст релиза показывается как описание.
+1. Place the plugin in the root of a repository or in a folder: `https://github.com/you/repo/tree/main/plugins/resize`.
+2. Raise `version` and run `cluster plugin check`.
+3. Create a release with the tag `v1.1.0`. Users learn about updates from SemVer releases and tags; the text of the release is shown as the description.
 
-Совет: не меняйте содержимое без смены номера версии. Орбита отличит такие пакеты по SHA-256 и предупредит пользователя.
+The contents should not be modified without a change of the version number. Orbita distinguishes such packages by SHA-256 and warns the user.
 
-## Командная строка и API
+## Command line and API
 
 ```sh
 cluster plugin list | show ID | updates ID | verify ID
 cluster plugin preview SOURCE
 cluster plugin install SOURCE [-ref v1.2.0] [-path plugins/x] [-connection ID] [-yes]
 cluster plugin update ID | rollback ID 1.0.0 | enable ID | disable ID | reinstall ID
-cluster plugin settings ID -p NAME=VALUE   # меняет названные, остальные сохраняет; NAME= — по умолчанию
+cluster plugin settings ID -p NAME=VALUE   # changes the named ones, keeps the rest; NAME= is the default
 cluster plugin remove ID [-data]
 cluster plugin pack FOLDER [-o FILE.zip]
 cluster plugin dev FOLDER [-files DIR] [-port N] [-install]
 ```
 
-API — тот же `POST /work` с ключом администратора или пользователя. Ошибки приходят в общем формате: код 400 с текстом, код 422 со списком `Errors`.
+The API is the same `POST /work` with an administrator or user key. Errors are returned in the common format: code 400 with a text, code 422 with a list `Errors`.
 
-| `Action` | Поля |
+| `Action` | Fields |
 |---|---|
 | `plugins`, `plugin` | `ID` |
-| `plugin-refs`, `plugin-preview` | `Plugin.Source`: `Repo`, `Ref`, `RefKind`, `Path`, `Connection`; для архива `Plugin.Module` — ответ `POST /work/program` |
-| `plugin-install` | `Plugin`: `Token`, `Hash`, `Permissions` из просмотра; `OtherSource`. Повтор запроса безопасен |
+| `plugin-refs`, `plugin-preview` | `Plugin.Source`: `Repo`, `Ref`, `RefKind`, `Path`, `Connection`; for an archive `Plugin.Module` is the answer of `POST /work/program` |
+| `plugin-install` | `Plugin`: `Token`, `Hash`, `Permissions` from the preview; `OtherSource`. The request can be repeated safely |
 | `plugin-enable`, `plugin-disable`, `plugin-uses`, `plugin-check`, `plugin-verify`, `plugin-reinstall` | `ID` |
-| `plugin-rollback` | `ID`, `Version` — номер `N` из списка версий |
-| `plugin-settings` | `ID`, `Plugin`: `Settings`, `AutoCheck`, `AutoUpdate`, `Previews`. `Settings` заменяет весь набор: неназванные поля возвращаются к значениям по умолчанию. С `Merge: true` они сохраняются |
-| `plugin-access` | `ID` и `Plugin.Changed`: `{"ПОЛЬЗОВАТЕЛЬ": {"run:frame": true, "view": false}}` — меняет только названные права; либо `Plugin.Access`: `{"ПОЛЬЗОВАТЕЛЬ": ["run:frame"], "*": ["run"]}` — заменяет весь список |
-| `plugin-given`, `plugin-forget` | `ID`; для отзыва `Plugin.Files` — ID файлов и `folder:ПУТЬ`, без списка отзывается всё. Только свои файлы |
+| `plugin-rollback` | `ID`, `Version` is the number `N` from the list of versions |
+| `plugin-settings` | `ID`, `Plugin`: `Settings`, `AutoCheck`, `AutoUpdate`, `Previews`. `Settings` replaces the whole set: fields not named return to their defaults. With `Merge: true` they are kept |
+| `plugin-access` | `ID` and `Plugin.Changed`: `{"USER": {"run:frame": true, "view": false}}` changes only the named permissions; or `Plugin.Access`: `{"USER": ["run:frame"], "*": ["run"]}` replaces the whole list |
+| `plugin-given`, `plugin-forget` | `ID`; to take back, `Plugin.Files` has file IDs and `folder:PATH`, without the list everything is taken back. Applies only to the user's own files |
 | `plugin-tool-install`, `plugin-tool-remove` | `ID`, `Plugin`: `Tool`, `Device`, `Hash` |
 | `plugin-remove`, `plugin-purge` | `ID`, `Plugin.Data` |
 
@@ -389,24 +391,24 @@ for p in cluster.work("plugins"):
 cluster.run("template:dev.orbita.media-demo:squares", {"numbers": "3 4"}, wait=True)
 ```
 
-## Безопасность
+## Security
 
-| Что выполняется | Изоляция |
+| What runs | Isolation |
 |---|---|
-| WebAssembly | Нет доступа к файлам устройства и сети |
-| Контейнер | Без прав в системе (`cap-drop ALL`, `no-new-privileges`), корень и пакет только для чтения, сеть отключена без разрешения `network`, сокет Docker не передаётся |
-| Программа | **Изоляции нет.** Код работает с правами агента: видит сеть и файлы устройства. Нужны разрешение `code.native` и доверенное устройство |
-| Страница | Фрейм без origin: нет доступа к панели, ключу, cookies, хранилищу браузера и сети. Каждый вызов Main проверяет дважды: по правам пользователя и по разрешениям плагина |
+| WebAssembly | No access to the files of the device and the network |
+| Container | No rights in the system (`cap-drop ALL`, `no-new-privileges`), the root and the package are read only, the network is off without the permission `network`, the Docker socket is not passed |
+| Program | **No isolation.** The code operates with the privileges of the agent and has access to the network and the files of the device. It requires the permission `code.native` and a trusted device |
+| Page | A frame without an origin: no access to the panel, the key, cookies, browser storage and the network. Main checks each call twice: by the user's permissions and by those of the plugin |
 
-- Разрешения ограничивают страницы, контейнеры, доступ к хранилищу и секретам. Нативной программе они не помешают обратиться к сети или прочитать диск устройства, поэтому решает доверие к автору.
-- Ключи GitHub зашифрованы на Main ключом администратора и отправляются только GitHub.
-- Установка, обновление, доступ, запуск и удаление записываются в журнал.
+- Permissions restrict pages, containers, access to the storage and to secrets. They do not stop a native program from using the network or reading the disk of the device; therefore, what matters is trust in the author.
+- GitHub keys are encrypted on Main with the administrator key and are sent only to GitHub.
+- Installing, updating, access, runs and removal are written to the activity log.
 
-### Ограничения
+### Limitations
 
-- Версии самих пакетов Python закреплены, версии их зависимостей — нет, если вы не перечислили их явно.
-- Политика браузера не управляет WebRTC, поэтому SDK отключает его в странице до запуска её скриптов.
-- Панель, открытая по IP-адресу (кроме 127.0.0.1), не может ограничить страницу папкой плагина: ей видны адреса того же Main, но без ключа. Для чужих плагинов открывайте панель по имени.
-- Device Flow GitHub для командной строки не поддерживается: подключение создаётся в панели, а CLI использует его через `-connection`.
-- GitHub Enterprise Server не поддерживается.
-- Возврат на Орбиту 1.10.1 и старше удалит сведения о плагинах при первом сохранении, а оставшиеся задачи плагинов выполнятся без их ограничений. Перед возвратом сделайте резервную копию, завершите или отмените эти задачи.
+- The versions of the Python packages themselves are pinned, whereas those of their dependencies are not, unless listed explicitly.
+- The browser policy does not control WebRTC; therefore, the SDK turns it off in the page before its scripts start.
+- A panel opened by an IP address (except 127.0.0.1) cannot confine a page to the plugin's folder: addresses of the same Main are visible to it, but without a key. For plugins of others open the panel by a name.
+- GitHub Device Flow is not supported for the command line: a connection is created in the panel, and the CLI uses it with `-connection`.
+- GitHub Enterprise Server is not supported.
+- Reverting to Orbita 1.10.1 or earlier deletes the records of plugins at the first write, and remaining plugin tasks would run without their restrictions. Before reverting create a backup and finish or cancel these tasks.

@@ -279,7 +279,7 @@ func (q *queue) importURL(a fsRequest, viewer *string, now time.Time) (any, erro
 	if replicas == 0 {
 		replicas = q.folderReplicas(owner, name)
 	}
-	t := Task{Kind: "fetch", Name: "Загрузка " + name, Input: a.Name, Resources: Resources{1, 128}, Timeout: 86400, Retries: 2,
+	t := Task{Kind: "fetch", Name: own("Загрузка " + name), Input: a.Name, Resources: Resources{1, 128}, Timeout: 86400, Retries: 2,
 		Owner: owner, Shared: owner != "", Root: name, Priority: 5}
 	db := q.database
 	j := Job{Task: t, ID: rand.Text(), Created: now.Unix(), State: "pending", Index: replicas} // Index carries the copies

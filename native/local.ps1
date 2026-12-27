@@ -24,18 +24,20 @@ if (!$hasMain) {
         throw 'Restore main.env from the original Orbita installation. Generating a different administrator key could make saved credentials unreadable.'
     }
     $secret=New-OrbitaKey
-    "CLUSTER_ADMIN_TOKEN=$secret" | Set-Content -Encoding ascii -Path main.env
+    # Notifications and folders Main makes are in the language of Windows.
+    $lang=if((Get-UICulture).TwoLetterISOLanguageName -eq 'ru'){'ru'}else{'en'}
+    "CLUSTER_ADMIN_TOKEN=$secret","ORBITA_LANG=$lang" | Set-Content -Encoding ascii -Path main.env
 }
 $secret=((Get-Content -LiteralPath main.env | Where-Object { $_ -like 'CLUSTER_ADMIN_TOKEN=*' }) -split '=',2)[1]
 if (!$secret) {throw 'Check main.env'}
 if (Select-String -Quiet -LiteralPath main.env -Pattern '^ORBITA_DATABASE_URL=.+') {
     throw 'main.env already points to a database. Start Main directly to use that PostgreSQL connection. Local Compose manages its own database.'
 }
-$image=docker image ls --quiet local/cluster-node:1.12.2
+$image=docker image ls --quiet local/cluster-node:1.13.0
 if (!$image) {
     docker load -i bin/cluster-amd64.tar
     if ($LASTEXITCODE) {throw 'Image import failed'}
-    if (!(docker image ls --quiet local/cluster-node:1.12.2)) {throw 'Expected the Orbita 1.12.2 image. Check bin/cluster-amd64.tar.'}
+    if (!(docker image ls --quiet local/cluster-node:1.13.0)) {throw 'Expected the Orbita 1.13.0 image. Check bin/cluster-amd64.tar.'}
 }
 if (!$hasPostgres) {
     if ($volumes -contains 'orbita_pgdata' -or (Test-Path -LiteralPath 'database.env')) {
@@ -73,7 +75,7 @@ do {
         break
     } catch {
         if ($_.Exception.Response -and [int]$_.Exception.Response.StatusCode -eq 404) {
-            throw 'The server on port 18080 has no Orbita 1.12.2 health endpoint. Check the running Main version.'
+            throw 'The server on port 18080 has no Orbita 1.13.0 health endpoint. Check the running Main version.'
         }
         if ([DateTime]::UtcNow -ge $deadline) {
             throw 'Main unavailable. Check docker logs orbita-main for migration status and verify main.env and the local port.'
@@ -81,8 +83,8 @@ do {
         Start-Sleep -Seconds 1
     }
 } while ($true)
-if ($health.Version -cne '1.12.2' -or $health.Database -cne 'PostgreSQL') {
-    throw 'Expected Orbita 1.12.2 with PostgreSQL on port 18080. Verify the running image and database configuration.'
+if ($health.Version -cne '1.13.0' -or $health.Database -cne 'PostgreSQL') {
+    throw 'Expected Orbita 1.13.0 with PostgreSQL on port 18080. Verify the running image and database configuration.'
 }
 if (!$hasWorker) {
     # Only provisioning a new worker needs an authenticated request.
@@ -111,5 +113,5 @@ if (!$hasWorker) {
 }
 $worker=docker @compose ps --status running --quiet agent
 if ($LASTEXITCODE -or !$worker) {throw 'Docker-PC is not running. Check the agent logs and local.env.'}
-Write-Output "Orbita 1.12.2 (PostgreSQL): $url"
+Write-Output "Orbita 1.13.0 (PostgreSQL): $url"
 Write-Output 'Docker-PC container is running. Check Devices in the panel to verify the connection.'

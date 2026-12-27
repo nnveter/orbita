@@ -1,12 +1,14 @@
-# Участие в разработке Орбиты
+# Contributing to Orbita
 
-## Сообщить о проблеме
+[Русская версия](CONTRIBUTING.ru.md)
 
-Проверьте [существующие задачи](https://github.com/nnveter/orbita/issues). Для новой ошибки укажите версию из `cluster version`, ОС, способ установки и минимальные шаги на тестовых данных. Если проблема связана с доступом к чужим данным, ключами или выполнением кода, воспользуйтесь [закрытым каналом](SECURITY.md).
+## Reporting a problem
 
-## Проверить изменения
+Review the [existing issues](https://github.com/nnveter/orbita/issues). For a new bug specify the version from `cluster version`, the OS, the way of installation and the smallest steps on test data. If the problem concerns access to other people's data, keys or running code, use the [private channel](SECURITY.md). Issues and pull requests are welcome in English and Russian.
 
-Исходники находятся в [native](native/). Для Main и агента нужен Go 1.26.12. Веб-панель встраивается в программу, отдельная сборка JavaScript не требуется.
+## Checking changes
+
+The source is in [native](native/). Main and the agent require Go 1.26.12. The web panel is built into the program, JavaScript requires no separate build.
 
 ```sh
 cd native
@@ -16,22 +18,35 @@ go test -count=1 ./...
 go build -trimpath -o bin/cluster .
 ```
 
-Для успешной проверки `gofmt -l .` должен вывести пустой список. В Windows используйте для сборки путь `bin/cluster.exe`.
+`gofmt -l .` must print an empty list. On Windows build to `bin/cluster.exe`.
 
-| Если меняете | Дополнительные проверки из каталога `native` |
+| Object of the change | More checks from the `native` folder |
 | --- | --- |
-| Панель | Выполните `node --check web/app.js` для каждого изменённого файла JS, подставляя его путь. Проверьте узкое и широкое окно браузера. |
-| Браузерный агент | С установленным Node.js запустите `go test -count=1 -v -run '^TestExtensionCompute$' .`. Тест передаёт скрипту эталонный вывод нативного агента для сравнения. |
-| SDK | Запустите `python -B -m unittest discover -s sdk`. |
-| Хранение состояния | Укажите в `ORBITA_TEST_DATABASE_URL` отдельную тестовую базу и выполните `go test -count=1 -run '(?i)postgres' .`. Тесты создают и удаляют схемы. |
-| Агент и контейнеры | Для интеграционных тестов Docker задайте `ORBITA_DOCKER_TEST=1` в тестовом окружении и повторите тесты Go. |
+| Any text | Add its translation, see [below](#texts-and-translations). |
+| The panel | Run `node --check web/app.js` for each changed JS file with its own path. Verify a narrow and a wide browser window. |
+| The browser agent | With Node.js installed run `go test -count=1 -v -run '^TestExtensionCompute$' .`. The test supplies the script with the reference output of the native agent to compare. |
+| The SDK | Run `python -B -m unittest discover -s sdk`. |
+| How the state is stored | Set `ORBITA_TEST_DATABASE_URL` to a separate test database and run `go test -count=1 -run '(?i)postgres' .`. The tests create and delete schemas. |
+| The agent and containers | For Docker integration tests, set `ORBITA_DOCKER_TEST=1` in a test environment and repeat the Go tests. |
 
-[Полная сборка](native/README.md#141-сборка-и-тесты) · [Карта исходников](native/README.md#142-структура-исходников) · [Проверки CI](.github/workflows/ci.yml)
+[Full build](native/README.md#141-building-and-tests) · [Map of the source](native/README.md#142-structure-of-the-source) · [CI checks](.github/workflows/ci.yml)
 
-## Подготовить pull request
+## Texts and translations
 
-Опишите задачу, что изменилось и как проверить результат. Для исправления ошибки добавьте тест, который воспроизводит её. Отметьте изменения формата данных, настроек и порядка обновления. Если меняется интерфейс, приложите снимок на демонстрационных данных.
+The texts in the code are Russian, and each is the key of its translation in `native/lang/en.json`. No wrapping is required. After changing a text run:
 
-Перед отправкой просмотрите `git diff --cached` и `git status --short`. Исключите локальное состояние, сгенерированные установщики, пароли и [другие чувствительные данные](SECURITY.md).
+```sh
+ORBITA_LANG_UPDATE=en go test -run TestTranslations .
+```
 
-В `main` изменения попадают только через pull request с успешной проверкой **CI passed**. Если меняется только документация, тесты и сборка пропускаются. Новый коммит в pull request отменяет предыдущий запуск.
+New texts appear in `lang/en.json` with an empty translation, and unused ones are removed. Fill in the empty ones and run the command again: it also creates `install.en.sh` anew. CI does not accept missing translations. A new language is added with the same command, see [Translations](native/README.md#144-translations).
+
+The documents exist in pairs: `README.md` is in English, `README.ru.md` in Russian. Change both.
+
+## Preparing a pull request
+
+Describe the problem, what has changed and how to check it. For a bug fix add a test that reproduces it. Note changes of the data format, settings and the way to update. If the interface changes, attach a screenshot with demo data.
+
+Before submission, review `git diff --cached` and `git status --short`. Leave out local state, generated installers, passwords and [other sensitive data](SECURITY.md).
+
+Changes are accepted into `main` only through a pull request with a successful **CI passed** check. If only documents change, tests and builds are skipped. A new commit in a pull request cancels the previous run.

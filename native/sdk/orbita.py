@@ -4,6 +4,7 @@ import base64
 import inspect
 import io
 import json
+import locale
 import math
 import os
 import re
@@ -199,13 +200,15 @@ class Cluster:
             raise ValueError("Expected HTTPS origin or loopback HTTP")
         self.token = token or os.environ['CLUSTER_ADMIN_TOKEN']
         self.http = request.build_opener(NoRedirect)
+        # Main answers in this language; agents and stored texts do not change.
+        self.lang = (os.getenv('ORBITA_LANG') or locale.getlocale()[0] or 'en')[:2].lower()
 
     def _send(self, path, body, retry):
         raw = isinstance(body, bytes)
         data = body if raw else json.dumps(body, ensure_ascii=False).encode()
         for attempt in range(4 if retry else 1):
             req = request.Request(self.base + '/' + path, data=data,
-                                  headers={'Authorization': 'Bearer ' + self.token,
+                                  headers={'Authorization': 'Bearer ' + self.token, 'Accept-Language': self.lang,
                                            'Content-Type': 'application/octet-stream' if raw else 'application/json'})
             try:
                 with self.http.open(req, timeout=300 if path.startswith('work') else 30) as resp:
@@ -369,7 +372,8 @@ class Cluster:
             return self.work('log-file', retry=True, ID=job, Part=part)['Text']
         body = json.dumps(dict(Action='log-file', ID=job, Part=part, Format='text')).encode()
         req = request.Request(self.base + '/work', data=body,
-                              headers={'Authorization': 'Bearer ' + self.token, 'Content-Type': 'application/json'})
+                              headers={'Authorization': 'Bearer ' + self.token, 'Accept-Language': self.lang,
+                                       'Content-Type': 'application/json'})
         with self.http.open(req, timeout=3600) as resp:
             if resp.headers.get('Content-Type', '').startswith('application/json'):  # an older Main
                 _write_whole(to, io.BytesIO(json.load(resp)['Text'].encode()))

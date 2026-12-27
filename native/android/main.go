@@ -10,15 +10,18 @@ package main
 
 import (
 	"archive/zip"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -68,8 +71,11 @@ func build(agent, abi, out string) error {
 		"--min-sdk-version", minSDK, "--target-sdk-version", "28", "--version-name", name, "--version-code", strconv.Itoa(code), "-o", at("base.apk"), at("res.zip")); err != nil {
 		return err
 	}
+	if err := writeWords(at("gen/org/orbita/agent/Words.java")); err != nil {
+		return err
+	}
 	sources, _ := filepath.Glob("android/app/java/org/orbita/agent/*.java")
-	args := append([]string{"-encoding", "UTF-8", "-Xlint:-options", "--release", "11", "-classpath", platform, "-d", at("classes"), at("gen/org/orbita/agent/R.java")}, sources...)
+	args := append([]string{"-encoding", "UTF-8", "-Xlint:-options", "--release", "11", "-classpath", platform, "-d", at("classes"), at("gen/org/orbita/agent/R.java"), at("gen/org/orbita/agent/Words.java")}, sources...)
 	if err := run("javac", args...); err != nil {
 		return err
 	}
@@ -98,6 +104,35 @@ func build(agent, abi, out string) error {
 	}
 	log.Printf("%s: %s (%d), %s", out, name, code, abi)
 	return nil
+}
+
+// writeWords makes the class with the translations of lang/*.json.
+func writeWords(to string) error {
+	files, err := filepath.Glob("lang/*.json")
+	if err != nil {
+		return err
+	}
+	var b strings.Builder
+	b.WriteString("package org.orbita.agent;\n\nfinal class Words {\n    static String[] of(String lang) {\n        switch (lang) {\n")
+	for _, f := range files {
+		data, err := os.ReadFile(f)
+		if err != nil {
+			return err
+		}
+		var c struct {
+			Android map[string]string `json:"android"`
+		}
+		if err := json.Unmarshal(data, &c); err != nil {
+			return fmt.Errorf("%s: %w", f, err)
+		}
+		fmt.Fprintf(&b, "            case %q: return new String[] {\n", strings.TrimSuffix(filepath.Base(f), ".json"))
+		for _, k := range slices.Sorted(maps.Keys(c.Android)) {
+			fmt.Fprintf(&b, "                %s, %s,\n", strconv.QuoteToASCII(k), strconv.QuoteToASCII(c.Android[k]))
+		}
+		b.WriteString("            };\n")
+	}
+	b.WriteString("            default: return null;\n        }\n    }\n}\n")
+	return os.WriteFile(to, []byte(b.String()), 0o600)
 }
 
 func findSDK() (string, error) {

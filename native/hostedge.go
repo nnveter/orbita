@@ -15,6 +15,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"html"
+	"io"
 	"log"
 	"net/http"
 	"net/netip"
@@ -212,8 +213,8 @@ func (q *queue) gatePassed(w http.ResponseWriter, r *http.Request, id, prefix, p
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusUnauthorized)
-	fmt.Fprintf(w, `<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><meta name="robots" content="noindex"><title>Вход</title><style>:root{color-scheme:light dark}body{font:16px/1.5 system-ui,sans-serif;max-width:22rem;margin:18vh auto;padding:0 20px}h1{font-size:22px}input,button{font:inherit;padding:10px 12px;border-radius:8px;border:1px solid #8888;width:100%%;box-sizing:border-box;margin-top:10px}button{background:#3d3bf3;color:#fff;border:0}.bad{color:#d33}</style><h1>Сайт закрыт паролем</h1>%s<form method="post" action="%s"><label>Пароль<input type="password" name="password" autocomplete="current-password" autofocus required></label><button>Войти</button></form>`,
-		msg, html.EscapeString("?"+v.Encode()))
+	io.WriteString(w, phrase(r, fmt.Sprintf(`<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><meta name="robots" content="noindex"><title>Вход</title><style>:root{color-scheme:light dark}body{font:16px/1.5 system-ui,sans-serif;max-width:22rem;margin:18vh auto;padding:0 20px}h1{font-size:22px}input,button{font:inherit;padding:10px 12px;border-radius:8px;border:1px solid #8888;width:100%%;box-sizing:border-box;margin-top:10px}button{background:#3d3bf3;color:#fff;border:0}.bad{color:#d33}</style><h1>Сайт закрыт паролем</h1>%s<form method="post" action="%s"><label>Пароль<input type="password" name="password" autocomplete="current-password" autofocus required></label><button>Войти</button></form>`,
+		msg, html.EscapeString("?"+v.Encode()))))
 	return false
 }
 
@@ -273,12 +274,12 @@ func (q *queue) edge(w http.ResponseWriter, r *http.Request, e *Edge, project, p
 	}
 	addr := remoteAddr(r)
 	if len(e.Allow) > 0 && !allowedAddr(e.Allow, addr) {
-		page(w, http.StatusForbidden, "Доступ ограничен", "Владелец разрешил вход только с определённых адресов.")
+		page(w, r, http.StatusForbidden, "Доступ ограничен", "Владелец разрешил вход только с определённых адресов.")
 		return false
 	}
 	if e.RPM > 0 && rateExceeded(project, addr, e.RPM, time.Now()) {
 		w.Header().Set("Retry-After", "60")
-		page(w, http.StatusTooManyRequests, "Слишком много запросов", "Повторите через минуту.")
+		page(w, r, http.StatusTooManyRequests, "Слишком много запросов", "Повторите через минуту.")
 		return false
 	}
 	if e.Maintenance && !preview {
@@ -287,7 +288,7 @@ func (q *queue) edge(w http.ResponseWriter, r *http.Request, e *Edge, project, p
 		if notice == "" {
 			notice = "Проводятся технические работы."
 		}
-		page(w, http.StatusServiceUnavailable, "Идут технические работы", html.EscapeString(notice))
+		page(w, r, http.StatusServiceUnavailable, "Идут технические работы", html.EscapeString(notice))
 		return false
 	}
 	if (e.Protect == "all" || e.Protect == "preview" && preview) && !q.gatePassed(w, r, project, prefix, e.Password) {
@@ -295,7 +296,7 @@ func (q *queue) edge(w http.ResponseWriter, r *http.Request, e *Edge, project, p
 	}
 	if e.MaxBody > 0 {
 		if r.ContentLength > int64(e.MaxBody)<<20 {
-			page(w, http.StatusRequestEntityTooLarge, "Слишком большой запрос", fmt.Sprintf("Допускается не более %d МиБ.", e.MaxBody))
+			page(w, r, http.StatusRequestEntityTooLarge, "Слишком большой запрос", fmt.Sprintf("Допускается не более %d МиБ.", e.MaxBody))
 			return false
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, int64(e.MaxBody)<<20)
@@ -464,6 +465,7 @@ func (q *queue) tell(p Project, event, text, link string) {
 	if p.Notify == "" {
 		return
 	}
+	text = catalogs()[clusterLang()].text(text)
 	msg := p.Name + ": " + text
 	if link != "" {
 		msg += "\n" + link

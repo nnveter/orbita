@@ -1,22 +1,24 @@
-# Безопасность Орбиты
+# Security of Orbita
 
-## Как сообщить об уязвимости
+[Русская версия](SECURITY.ru.md)
 
-Если на [вкладке Security](https://github.com/nnveter/orbita/security) доступна кнопка **Report a vulnerability**, отправьте закрытый отчёт через неё. Если кнопки нет, [откройте задачу](https://github.com/nnveter/orbita/issues/new) с просьбой указать закрытый канал связи. В публичной задаче достаточно такой просьбы. Подробности и файлы передавайте только в закрытом канале.
+## Reporting a vulnerability
 
-В закрытом отчёте укажите версию Орбиты, ОС, способ установки, затронутый компонент, необходимые права и возможные последствия. Опишите наблюдаемое поведение на тестовых данных. Удалите действующие секреты даже из закрытого отчёта.
+If the [Security tab](https://github.com/nnveter/orbita/security) has the **Report a vulnerability** button, send a private report with it. Otherwise, [open an issue](https://github.com/nnveter/orbita/issues/new) and request a private channel. In the public issue this request is sufficient. Send details and files only through the private channel.
 
-## Что исключить из отчётов и снимков экрана
+In the private report specify the version of Orbita, the OS, the way of installation, the affected component, the rights required and the possible consequences. Describe the behaviour observed on test data. Remove live secrets even from a private report.
 
-- Ключи администратора, пользователей и устройств, токены API, GitHub и S3, заголовки авторизации, коды TOTP и восстановления.
-- Ссылки-приглашения, QR-коды, команды подключения, установщики и архивы браузерного агента. Они могут содержать ключ устройства.
-- Файлы `*.env`, `jobs.json` и сопутствующие файлы, дампы PostgreSQL и резервные копии из панели. В состоянии Main хранится ключ шифрования хранилища.
-- Содержимое пользовательских файлов, реальные адреса узлов и персональные данные в журналах.
+## What to leave out of reports and screenshots
 
-Если в общий доступ попал токен, отзовите его и проверьте журнал действий. Отзыв общего токена отключит все связанные с ним устройства. Перед сменой ключа администратора сохраните защищённую копию текущей конфигурации и учтите, какие сохранённые данные зависят от ключа.
+- Keys of administrators, users and devices, API, GitHub and S3 tokens, authorisation headers, TOTP and recovery codes.
+- Invitation links, QR codes, connection commands, installers and archives of the browser agent. They may hold a device key.
+- `*.env` files, `jobs.json` and the files next to it, PostgreSQL dumps and backups from the panel. The state of Main contains the encryption key of the storage.
+- Contents of user files, real addresses of nodes and personal data in logs.
 
-## Границы доверия
+If a token has become public, revoke it and check the activity log. Revoking a shared token disconnects all devices that use it. Before the administrator key is changed, save a protected copy of the current configuration and consider which stored data depends on the key.
 
-Администратор Main имеет доступ к данным кластера. Агент получает данные, необходимые для работы, и запускает программы с правами своей учётной записи. Задачи с секретами получают только устройства с отметкой доверия, но их владелец и сама программа могут прочитать значения. Утверждение шаблона разрешает выполнять его код пользователям без права на собственный код. Проверяйте, кому доступны устройства, роли, резервные копии и запуск кода. Для подключения через интернет используйте HTTPS.
+## Boundaries of trust
 
-[Модель доступа и разрешения](native/README.md#11-безопасность) · [Роли](native/README.md#71-роли-и-права) · [Резервное копирование](native/README.md#102-резервное-копирование)
+The administrator of Main has access to the data of the cluster. An agent receives the data it requires for work and runs programs with the rights of its account. Tasks with secrets are provided only to devices marked as trusted, but the owner of the device and the program itself can read the values. Approval of a template permits users without the right to execute custom code to run its code. Verify who has access to devices, roles, backups and running code. Use HTTPS to connect over the internet.
+
+[Access model and permissions](native/README.md#11-security) · [Roles](native/README.md#71-roles-and-permissions) · [Backups](native/README.md#102-backups)

@@ -35,7 +35,7 @@ func background() error {
 		cmd.Env = append(os.Environ(), detachedEnv+"=keeper")
 		cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: flags | extra}
 		if err = cmd.Start(); err == nil {
-			fmt.Println("Агент работает в фоне. Журнал:", agentFile(exe, "agent.log"))
+			say("Агент работает в фоне. Журнал:", agentFile(exe, "agent.log"))
 			return cmd.Process.Release()
 		}
 	}
