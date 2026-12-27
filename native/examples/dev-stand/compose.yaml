@@ -3,7 +3,7 @@
 name: orbita-dev
 
 x-orbita: &orbita
-  image: ${ORBITA_IMAGE:-local/cluster-node:1.12.1}
+  image: ${ORBITA_IMAGE:-local/cluster-node:1.12.2}
   pull_policy: missing
 
 x-agent: &agent

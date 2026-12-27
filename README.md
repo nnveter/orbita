@@ -1,7 +1,7 @@
 # Орбита
 
 [![CI](https://github.com/nnveter/orbita/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/nnveter/orbita/actions/workflows/ci.yml)
-[**Скачать v1.12.1**](https://github.com/nnveter/orbita/releases/tag/v1.12.1) · [Быстрый старт](#быстрый-старт) · [Скриншоты](#скриншоты) · [Руководство](native/README.md) · [Безопасность](SECURITY.md)
+[**Скачать v1.12.2**](https://github.com/nnveter/orbita/releases/tag/v1.12.2) · [Быстрый старт](#быстрый-старт) · [Скриншоты](#скриншоты) · [Руководство](native/README.md) · [Безопасность](SECURITY.md)
 
 Орбита объединяет ваши компьютеры в кластер для вычислений, хранения файлов и хостинга. Например, можно разделить большой CSV по строкам, обработать части параллельно на нескольких машинах и собрать общий отчёт. Управлять кластером можно из браузера, командной строки или Python.
 
@@ -15,11 +15,11 @@
 
 ## Быстрый старт
 
-Скачайте [orbita-1.12.1-amd64.zip](https://github.com/nnveter/orbita/releases/download/v1.12.1/orbita-1.12.1-amd64.zip) и [контрольную сумму SHA-256](https://github.com/nnveter/orbita/releases/download/v1.12.1/orbita-1.12.1-amd64.zip.sha256). Для запуска достаточно одного компьютера. В клоне Git и архивах **Source code** нет готовых программ и образа Docker. Для них нужна [сборка](#сборка-из-исходников).
+Скачайте [orbita-1.12.2-amd64.zip](https://github.com/nnveter/orbita/releases/download/v1.12.2/orbita-1.12.2-amd64.zip) и [контрольную сумму SHA-256](https://github.com/nnveter/orbita/releases/download/v1.12.2/orbita-1.12.2-amd64.zip.sha256). Для запуска достаточно одного компьютера. В клоне Git и архивах **Source code** нет готовых программ и образа Docker. Для них нужна [сборка](#сборка-из-исходников).
 
 ### Windows x64 с Docker Desktop
 
-1. Запустите Docker Desktop в режиме Linux-контейнеров. В PowerShell выполните `Get-FileHash .\orbita-1.12.1-amd64.zip -Algorithm SHA256` и сравните хеш с первым полем файла `.sha256`.
+1. Запустите Docker Desktop в режиме Linux-контейнеров. В PowerShell выполните `Get-FileHash .\orbita-1.12.2-amd64.zip -Algorithm SHA256` и сравните хеш с первым полем файла `.sha256`.
 2. Распакуйте ZIP в отдельную папку и запустите `start.cmd`. Сценарий поднимет PostgreSQL 17, Main и агента `Docker-PC` с 1 CPU и 512 МиБ памяти. При первом запуске Docker скачает `postgres:17-alpine`, если образа ещё нет.
 3. Откройте <http://127.0.0.1:18080>. Введите значение `CLUSTER_ADMIN_TOKEN` из файла `main.env` рядом со `start.cmd`. Сохраните резервную копию в разделе **Настройки → Система**.
 4. Выберите **Новая задача → Проверить кластер → Быстрая → Запустить**. В разделе **Задачи** откройте завершённую проверку. Результат должен быть близок к **3,14159**.
@@ -31,9 +31,9 @@
 Из папки с обоими загруженными файлами выполните команды по очереди. После проверки суммы и распаковки просмотрите план установки.
 
 ```bash
-sha256sum -c orbita-1.12.1-amd64.zip.sha256
-unzip orbita-1.12.1-amd64.zip -d orbita-1.12.1
-cd orbita-1.12.1
+sha256sum -c orbita-1.12.2-amd64.zip.sha256
+unzip orbita-1.12.2-amd64.zip -d orbita-1.12.2
+cd orbita-1.12.2
 sudo bash install.sh --dry-run
 ```
 
@@ -67,7 +67,7 @@ sudo bash install.sh --dry-run
 <details>
 <summary><strong>Сеть</strong> — шлюзы, резервные Main и обмен между устройствами</summary>
 
-![Схема: посетители приходят через два шлюза, main1 управляет, main2 и main3 в резерве, шесть устройств обмениваются файлами](docs/screenshots/network.png)
+![Схема: посетители приходят через два шлюза, main-1 управляет, main-2 в резерве; от каждого устройства показан путь, которым оно отдаёт файлы: напрямую, через ретранслятор или через Main](docs/screenshots/network.png)
 
 </details>
 
