@@ -94,6 +94,8 @@ kbd {
   overflow: hidden;
   clip-path: inset(50%);
   white-space: nowrap;
+  /* Takes no place: at the edge of a table it would make the table scroll. */
+  margin: -1px;
 }
 .muted {
   color: var(--muted);
@@ -5130,6 +5132,7 @@ button.pickRow {
 }
 .planDevs {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 6px;
   margin: 4px 0 0;
   padding: 0;
@@ -8040,6 +8043,11 @@ a.ownerTag {
 }
 .fname > b {
   min-width: 0;
+  overflow-wrap: anywhere;
+}
+/* A long name folds beside its icon (18px and a gap), not under it. */
+.fname > svg + b {
+  max-width: calc(100% - 26px);
 }
 /* A run: the graph is as high as its stages, nothing stands empty. */
 #runCanvas {
@@ -10025,4 +10033,72 @@ html:has(.netScheme.big) {
 }
 .langPick.named[hidden] {
   display: none;
+}
+
+/* The list of tasks fits its page at every width: long words fold, and with
+   little room the columns come closer. */
+@container (width >= 720px) {
+  table.jobs.full td {
+    overflow-wrap: anywhere;
+    & .sub {
+      max-width: 220px;
+      white-space: normal;
+    }
+  }
+}
+@container (720px <= width < 960px) {
+  table.jobs.full {
+    & :is(th, td):not(:first-child) {
+      padding-inline: 6px;
+    }
+    & .task {
+      min-width: 160px;
+    }
+    & td .sub {
+      max-width: 130px;
+    }
+    & td[data-label='Устройство:'] {
+      max-width: 130px;
+    }
+    & td[data-label='Ресурсы:'] {
+      min-width: 96px;
+    }
+    & td[data-label='Создана:'] {
+      white-space: normal;
+    }
+  }
+}
+@container (720px <= width < 780px) {
+  table.jobs.full {
+    & .task {
+      min-width: 130px;
+      gap: 8px;
+    }
+    & td[data-label='Устройство:'] {
+      max-width: 110px;
+    }
+    & td[data-label='Ресурсы:'] {
+      min-width: 84px;
+    }
+    & td .sub {
+      max-width: 110px;
+    }
+    & .progress {
+      width: 100px;
+    }
+  }
+}
+/* Shares of versions: on a phone their figures stand in two columns. */
+@container (width < 720px) {
+  table.shares tbody tr {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  }
+}
+/* Copies of a part stand one under another when they do not fit in a line. */
+@container (width < 480px) {
+  table.files.chunks td:last-child:not(:first-child) {
+    width: auto;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
 }
