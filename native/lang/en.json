@@ -2344,7 +2344,7 @@
   "Приоритет": "Priority",
   "Приоритет (−10…10)": "Priority (−10…10)",
   "Приоритет и повторы при ошибках": "Priority and retries",
-  "Приостановить": "Suspension",
+  "Приостановить": "Suspend",
   "Приостановить выдачу частей": "Suspend allocation of parts",
   "Приостановить назначение задач": "Suspend task assignment",
   "Приостановить назначение задач; текущие будут завершены": "Suspend task assignment; current tasks will be completed",

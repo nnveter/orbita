@@ -1792,7 +1792,7 @@ details.more {
   }
   .start li {
     grid-template-columns: auto 1fr;
-    & > button {
+    & > :is(button, .button) {
       grid-column: 2;
       justify-self: start;
     }
