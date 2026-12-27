@@ -57,7 +57,7 @@ final class Link {
     }
 
     private static IllegalArgumentException bad() {
-        return new IllegalArgumentException("Это не ссылка подключения. Скопируйте её целиком в панели Орбиты.");
+        return new IllegalArgumentException(Texts.t("Это не ссылка подключения. Скопируйте её целиком в панели Орбиты."));
     }
 
     private static String ownName() {
@@ -101,14 +101,14 @@ final class Link {
 
     String allowed() {
         List<String> a = new ArrayList<>();
-        if (code) a.add("запускать программы и скрипты");
-        if (hosting) a.add("размещать сайты");
-        return a.isEmpty() ? "только встроенные расчёты и модули WebAssembly" : String.join(", ", a);
+        if (code) a.add(Texts.t("запускать программы и скрипты"));
+        if (hosting) a.add(Texts.t("размещать сайты"));
+        return a.isEmpty() ? Texts.t("только встроенные расчёты и модули WebAssembly") : String.join(", ", a);
     }
 
     String limits() {
-        return (cpu.equals("max") ? "все процессоры" : "процессоров: " + cpu) + ", "
-                + (mib.equals("max") ? "вся память, кроме запаса" : String.format(Locale.ROOT, "память %s МиБ", mib));
+        return (cpu.equals("max") ? Texts.t("все процессоры") : Texts.t("процессоров:") + " " + cpu) + ", "
+                + (mib.equals("max") ? Texts.t("вся память, кроме запаса") : String.format(Locale.ROOT, Texts.t("память %s МиБ"), mib));
     }
 
     /** The command line of the agent; the key goes through the environment. */

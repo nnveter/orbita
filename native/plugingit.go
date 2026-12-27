@@ -846,11 +846,11 @@ func (q *queue) gitHubPage(w http.ResponseWriter, r *http.Request) {
 			to = gitHubWeb() + "/organizations/" + f.org + "/settings/apps/new"
 		}
 		h.Set("Content-Type", "text/html; charset=utf-8")
-		fmt.Fprintf(w, `<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><meta name="color-scheme" content="light dark"><title>Подключение GitHub</title>
+		io.WriteString(w, phrase(r, fmt.Sprintf(`<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><meta name="color-scheme" content="light dark"><title>Подключение GitHub</title>
 <style>:root{color-scheme:light dark}body{font:16px/1.5 system-ui;max-width:28rem;margin:15vh auto;padding:0 1.25rem;background:light-dark(#f4f5f7,#0d0f13);color:light-dark(#15171c,#e8eaef)}main{padding:1.5rem;border:1px solid light-dark(#e4e6ea,#232731);border-radius:14px;background:light-dark(#fff,#14171d)}h1{margin:0;font-size:1.4rem}form{display:flex;flex-wrap:wrap;gap:.5rem 1rem;align-items:center}button{font:inherit;font-weight:600;min-height:44px;padding:0 1.1rem;border:0;border-radius:8px;background:light-dark(#3d3bf3,#8f8dff);color:light-dark(#fff,#0d0f13);cursor:pointer}a{color:light-dark(#3d3bf3,#8f8dff);padding:.6rem 0}:focus-visible{outline:2px solid light-dark(#3d3bf3,#8f8dff);outline-offset:2px}</style>
 <main><h1>Подключение GitHub</h1><p>Требуется предварительный вход в GitHub в этом браузере.</p>
 <form method="post" action="%s"><input type="hidden" name="manifest" value="%s"><button autofocus>Перейти в GitHub</button><a href="/#plugins/github">Отмена</a></form></main></html>`,
-			html.EscapeString(to+"?state="+url.QueryEscape(v.Get("state"))), html.EscapeString(string(b)))
+			html.EscapeString(to+"?state="+url.QueryEscape(v.Get("state"))), html.EscapeString(string(b)))))
 	case "/github/callback":
 		state, code := v.Get("state"), v.Get("code")
 		if !flowText.MatchString(state) || !flowText.MatchString(code) {

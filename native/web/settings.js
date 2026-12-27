@@ -36,7 +36,7 @@ const securityRows = (sec) =>
   setRow(
     'Двухфакторная аутентификация',
     sec.TwoFactor
-      ? `Включён ${new Date(sec.Since * 1000).toLocaleDateString('ru-RU')}. Резервных кодов осталось: ${sec.RecoveryLeft}.`
+      ? `Включён ${new Date(sec.Since * 1000).toLocaleDateString(LOCALE)}. Резервных кодов осталось: ${sec.RecoveryLeft}.`
       : 'Помимо ключа требуется код из приложения-аутентификатора. Для API, WebDAV и командной строки используются токены доступа.',
     sec.TwoFactor
       ? `<span class="btnRow"><span class="badgeState ok">включён</span><button type="button" data-tfa-codes>Новые резервные коды</button><button type="button" class="danger" data-tfa-off>Отключить</button></span>`
@@ -44,7 +44,7 @@ const securityRows = (sec) =>
   ) +
     `<div class="setRow tokRow"><div class="setText"><label>Токены доступа</label><small>Заменяют ключ в командной строке, скриптах, Prometheus и WebDAV при включённом входе с кодом.</small></div><div class="setControl"><button type="button" data-tok-new>${icon('plus', 16)}Создать токен</button></div>${
       sec.Tokens?.length
-        ? `<ul class="tokList">${sec.Tokens.map((t) => `<li>${icon('key', 16)}<b>${esc(t.Name)}</b><span class="muted">создан ${new Date(t.Created * 1000).toLocaleDateString('ru-RU')}</span><button type="button" class="ghost danger" data-tok-del="${esc(t.ID)}" data-name="${esc(t.Name)}">Отозвать</button></li>`).join('')}</ul>`
+        ? `<ul class="tokList">${sec.Tokens.map((t) => `<li>${icon('key', 16)}<b>${esc(t.Name)}</b><span class="muted">создан ${new Date(t.Created * 1000).toLocaleDateString(LOCALE)}</span><button type="button" class="ghost danger" data-tok-del="${esc(t.ID)}" data-name="${esc(t.Name)}">Отозвать</button></li>`).join('')}</ul>`
         : ''
     }</div>` +
     setRow(

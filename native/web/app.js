@@ -179,12 +179,15 @@ const showTab = (bar) => {
   const t = bar?.querySelector('[aria-selected=true], [aria-pressed=true]');
   if (t) bar.scrollLeft = t.offsetLeft - bar.offsetLeft - (bar.clientWidth - t.offsetWidth) / 2;
 };
-const nf = (n, d = 1) => Number(n || 0).toLocaleString('ru-RU', { maximumFractionDigits: d });
+const nf = (n, d = 1) => Number(n || 0).toLocaleString(LOCALE, { maximumFractionDigits: d });
 const mib = (m) => (m >= 1024 ? nf(m / 1024) + ' ГиБ' : nf(m, 0) + ' МиБ');
 const gib = (m) => (m >= 1 << 20 ? nf(m / (1 << 20)) + ' ТиБ' : m >= 1024 ? nf(m / 1024, 0) + ' ГиБ' : nf(m, 0) + ' МиБ');
 // Disk the scheduler can still hand out: budget minus held, never above what is free.
 const diskFree = (n) => Math.max(0, Math.min((n.DiskMiB || 0) - (n.DiskHeld || 0), n.FreeDiskMiB || 0));
+// Forms are given as Russian has them; a language with two uses one and many.
+const plurals = new Intl.PluralRules(LANG);
 const plural = (n, one, few, many) => {
+  if (LANG !== 'ru') return { one, few }[plurals.select(Math.abs(n))] ?? many;
   const a = Math.abs(n) % 100,
     b = a % 10;
   return a > 10 && a < 20 ? many : b === 1 ? one : b > 1 && b < 5 ? few : many;
@@ -211,9 +214,9 @@ const ago = (t) => {
   if (s < 45) return 'только что';
   if (s < 3600) return Math.round(s / 60) + ' мин назад';
   if (s < 86400) return Math.round(s / 3600) + ' ч назад';
-  return new Date(t * 1000).toLocaleDateString('ru-RU', { day: 'numeric', month: 'short' });
+  return new Date(t * 1000).toLocaleDateString(LOCALE, { day: 'numeric', month: 'short' });
 };
-const stamp = (t) => (t ? new Date(t * 1000).toLocaleString('ru-RU', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', second: '2-digit' }) : '—');
+const stamp = (t) => (t ? new Date(t * 1000).toLocaleString(LOCALE, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', second: '2-digit' }) : '—');
 // A stage is called by its own name; that of its chain stands beside it.
 const chainOf = (j) => (j.Chain ? (data.Chains || []).find((c) => c.ID === j.Chain)?.Name || '' : '');
 const stageName = (j) => {
@@ -267,6 +270,17 @@ addEventListener('storage', (e) => {
   }
 });
 paintThemeButton();
+
+/* Language: Main sends the panel translated, so a new choice opens it anew. */
+for (const box of document.querySelectorAll('.langPick')) {
+  const list = box.querySelector('select');
+  box.hidden = LANGUAGES.length < 2;
+  list.replaceChildren(...LANGUAGES.map(([id, name]) => Object.assign(new Option(name, id, id === LANG, id === LANG), { lang: id })));
+  list.onchange = () => {
+    document.cookie = `orbita_lang=${list.value}; path=/; max-age=31536000; samesite=lax${location.protocol === 'https:' ? '; secure' : ''}`;
+    location.reload();
+  };
+}
 
 /* Dialogs: light dismiss and animated exit everywhere. */
 let displayTransitions;
@@ -1031,7 +1045,7 @@ function showHover() {
   const i = Math.max(0, Math.min(h.length - 1, Math.round(hover.f * (historyLen - 1)) - start));
   const p = h[i];
   const s = series[hover.key];
-  el.querySelector('.note').textContent = new Date(p.T * 1000).toLocaleTimeString('ru-RU') + ', ' + s.fmt(s.pick(p));
+  el.querySelector('.note').textContent = new Date(p.T * 1000).toLocaleTimeString(LOCALE) + ', ' + s.fmt(s.pick(p));
   const x = ((start + i) / (historyLen - 1)) * 240;
   el.querySelector('.probe')?.remove();
   el.querySelector('svg').insertAdjacentHTML('beforeend', `<line class="probe" x1="${x}" x2="${x}" y1="0" y2="44" vector-effect="non-scaling-stroke"/>`);
@@ -1276,7 +1290,7 @@ function deviceResources(n) {
 const untilText = (t) => {
   const d = new Date(t * 1000);
   const today = d.toDateString() === new Date().toDateString();
-  return 'до ' + d.toLocaleString('ru-RU', today ? { hour: '2-digit', minute: '2-digit' } : { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+  return 'до ' + d.toLocaleString(LOCALE, today ? { hour: '2-digit', minute: '2-digit' } : { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
 };
 const storeOf = (name) => (data.Storage?.Devices || []).find((d) => d.Name === name);
 function storeState(d) {
@@ -1972,7 +1986,7 @@ function pairingCommands(o, key) {
   const local = location.protocol === 'http:';
   const base = local ? 'http://127.0.0.1:' + location.port : location.origin;
   const encode = (x) => btoa(String.fromCharCode(...new TextEncoder().encode(JSON.stringify(x)))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-  const choice = { Server: base, Name: o.name, Shared: !!o.shared, CPU: o.max || o.cpu === 'max' ? 0 : o.cpu, MiB: o.max ? 0 : o.mem, GPU: !!o.gpu, Code: !!o.code, Hosting: !!o.host, Docker: !!o.docker, Port: o.port || 0, Work: o.work || '' };
+  const choice = { Server: base, Name: o.name, Shared: !!o.shared, CPU: o.max || o.cpu === 'max' ? 0 : o.cpu, MiB: o.max ? 0 : o.mem, GPU: !!o.gpu, Code: !!o.code, Hosting: !!o.host, Docker: !!o.docker, Port: o.port || 0, Work: o.work || '', Lang: LANG };
   // A Main in Docker on this computer shares its network with the agent; one
   // that runs on the computer itself is reached through host.docker.internal.
   const near = local ? ({ Local: data.InDocker ? 'main' : 'host', Peer: +location.port || 80 }) : {};

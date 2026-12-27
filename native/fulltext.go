@@ -47,7 +47,7 @@ func fullPath(root, j Job) string {
 			file = fmt.Sprintf("part-%04d-%.6s.txt", j.Index, j.ID)
 		}
 	}
-	return fixStorePath(fullFolder + "/" + strings.TrimSpace(name+" "+root.ID) + "/" + file)
+	return fixStorePath(own(fullFolder) + "/" + strings.TrimSpace(name+" "+root.ID) + "/" + file)
 }
 
 /* Agent */
@@ -180,9 +180,9 @@ func (q *queue) checkFull(r *Result, j Job) {
 
 // fullOf is the task a file of the folder of whole outputs belongs to.
 func fullOf(name string) string {
-	rest, ok := strings.CutPrefix(name, fullFolder+"/")
-	dir, _, ok2 := strings.Cut(rest, "/")
-	if !ok || !ok2 {
+	_, rest, _ := strings.Cut(name, "/")
+	dir, _, ok := strings.Cut(rest, "/")
+	if !ok || !inOwnFolder(name, fullFolder) {
 		return ""
 	}
 	return dir[strings.LastIndexByte(dir, ' ')+1:]
@@ -193,7 +193,7 @@ func fullOf(name string) string {
 func (q *queue) pruneFull(now time.Time) {
 	old := map[string]bool{}
 	for i := range q.Files {
-		if f := &q.Files[i]; strings.HasPrefix(f.Name, fullFolder+"/") && now.Unix()-f.Created > 600 && fullOf(f.Name) != "" {
+		if f := &q.Files[i]; now.Unix()-f.Created > 600 && fullOf(f.Name) != "" {
 			old[f.ID] = true
 		}
 	}

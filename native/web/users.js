@@ -177,7 +177,7 @@ function renderUsers() {
     ? `<div class="users">${ts
         .map(
           (t) => `<article class="user${t.Suspended ? ' off' : ''}">
-<header><div class="who"><b><i class="dot ${t.Suspended ? 'paused' : 'idle'}"></i>${esc(t.Name)}</b><small>${t.Suspended ? 'Приостановлен' : 'Активен'}, зарегистрирован ${new Date(t.Created * 1000).toLocaleDateString('ru-RU')}${t.TwoFactor ? ', <span class="okText">вход с кодом</span>' : (t.Roles || []).length ? ', <span class="warnText">вход без кода</span>' : ''}</small></div><div class="chipsRow">${roleChips(t.Roles)}${accessChips(t.Quota)}</div>
+<header><div class="who"><b><i class="dot ${t.Suspended ? 'paused' : 'idle'}"></i>${esc(t.Name)}</b><small>${t.Suspended ? 'Приостановлен' : 'Активен'}, зарегистрирован ${new Date(t.Created * 1000).toLocaleDateString(LOCALE)}${t.TwoFactor ? ', <span class="okText">вход с кодом</span>' : (t.Roles || []).length ? ', <span class="warnText">вход без кода</span>' : ''}</small></div><div class="chipsRow">${roleChips(t.Roles)}${accessChips(t.Quota)}</div>
 <div class="ops">${userOps(t)}</div></header>
 ${usageMeters(t.Quota, t.Usage)}
 </article>`,
@@ -190,7 +190,7 @@ ${usageMeters(t.Quota, t.Usage)}
     ? `<div class="hostlist">${inv
         .map(
           (i) => `<div class="hostrow">
-  <div class="who"><b><span>${esc(i.Note || 'Без описания')}</span></b><small>Использовано ${i.Uses} из ${i.MaxUses}, действует до ${new Date(i.Expires * 1000).toLocaleDateString('ru-RU')}</small></div>
+  <div class="who"><b><span>${esc(i.Note || 'Без описания')}</span></b><small>Использовано ${i.Uses} из ${i.MaxUses}, действует до ${new Date(i.Expires * 1000).toLocaleDateString(LOCALE)}</small></div>
   <div class="chipsRow">${roleChips(i.Roles)}${accessChips(i.Quota)}<span class="muted">${[i.Quota.Access.some((x) => x === 'hosting' || x === 'compute') ? i.Quota.CPU < 0 && i.Quota.MiB < 0 ? 'ресурсы не ограничены' : `${lim(i.Quota.CPU)} CPU, ${lim(i.Quota.MiB, mib)}` : '', i.Quota.Access.includes('storage') ? `файлы ${lim(i.Quota.StorageMiB, gib)}` : ''].filter(Boolean).join(', ')}</span></div>
   <div class="ops"><button class="ghost danger" data-invite-revoke="${i.ID}">Отозвать</button></div>
 </div>`,

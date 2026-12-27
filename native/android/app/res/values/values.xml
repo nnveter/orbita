@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app">Орбита</string>
+    <string name="app">Orbita</string>
     <color name="paper">#f4f5f7</color>
     <color name="surface">#ffffff</color>
     <color name="ink">#15171c</color>

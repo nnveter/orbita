@@ -48,16 +48,16 @@ public final class MainActivity extends Activity {
         try {
             l = Link.parse(text);
         } catch (IllegalArgumentException e) {
-            new AlertDialog.Builder(this).setTitle("Не получилось подключить").setMessage(e.getMessage()).setPositiveButton("Понятно", null).show();
+            new AlertDialog.Builder(this).setTitle(Texts.t("Не получилось подключить")).setMessage(e.getMessage()).setPositiveButton(Texts.t("Понятно"), null).show();
             return;
         }
         Link old = Link.load(this);
-        String replaced = old == null ? "" : "\n\nПрежнее подключение (" + Uri.parse(old.server).getHost() + ") будет заменено.";
-        new AlertDialog.Builder(this).setTitle("Подключить телефон?")
-                .setMessage("Кластер: " + l.server + "\nИмя устройства: " + l.name + "\nОтдаём: " + l.limits() + "\nРазрешено: " + l.allowed()
-                        + "\n\nПодключайтесь только к кластеру, которому доверяете." + replaced)
-                .setNegativeButton("Отмена", null)
-                .setPositiveButton("Подключить", (d, w) -> {
+        String replaced = old == null ? "" : "\n\n" + Texts.t("Прежнее подключение (") + Uri.parse(old.server).getHost() + Texts.t(") будет заменено.");
+        new AlertDialog.Builder(this).setTitle(Texts.t("Подключить телефон?"))
+                .setMessage(Texts.t("Кластер:") + " " + l.server + "\n" + Texts.t("Имя устройства:") + " " + l.name + "\n" + Texts.t("Отдаём:") + " " + l.limits() + "\n" + Texts.t("Разрешено:") + " " + l.allowed()
+                        + "\n\n" + Texts.t("Подключайтесь только к кластеру, которому доверяете.") + replaced)
+                .setNegativeButton(Texts.t("Отмена"), null)
+                .setPositiveButton(Texts.t("Подключить"), (d, w) -> {
                     l.save(this);
                     AgentService.start(this);
                     draw();
@@ -71,7 +71,7 @@ public final class MainActivity extends Activity {
         page.setPadding(dp(20), dp(24), dp(20), dp(24));
         status = journal = null;
         power = null;
-        text("Орбита", 26, R.color.ink, 0).setTypeface(null, Typeface.BOLD);
+        text(Texts.t("Орбита"), 26, R.color.ink, 0).setTypeface(null, Typeface.BOLD);
         Link l = Link.load(this);
         if (l == null) drawConnect();
         else drawAgent(l);
@@ -83,40 +83,40 @@ public final class MainActivity extends Activity {
     }
 
     private void drawConnect() {
-        text("Телефон ещё не подключён к кластеру.", 16, R.color.ink, 8);
-        text("В панели Орбиты нажмите «Подключить устройство», выберите Android и отсканируйте QR-код камерой телефона. На открывшейся странице нажмите «Подключить».", 14, R.color.muted, 8);
-        text("Или вставьте ссылку подключения:", 14, R.color.ink, 24);
+        text(Texts.t("Телефон ещё не подключён к кластеру."), 16, R.color.ink, 8);
+        text(Texts.t("В панели Орбиты нажмите «Подключить устройство», выберите Android и отсканируйте QR-код камерой телефона. На открывшейся странице нажмите «Подключить»."), 14, R.color.muted, 8);
+        text(Texts.t("Или вставьте ссылку подключения:"), 14, R.color.ink, 24);
         EditText e = new EditText(this);
         e.setHint("https://…/connect#…");
         e.setSingleLine(true);
         e.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_URI);
         add(e, 4);
-        button("Подключить", true, v -> connect(e.getText().toString()));
+        button(Texts.t("Подключить"), true, v -> connect(e.getText().toString()));
     }
 
     private void drawAgent(Link l) {
         status = text("", 16, R.color.ink, 8);
         status.setTypeface(null, Typeface.BOLD);
-        text(l.name + "\n" + l.server + "\nОтдаём: " + l.limits() + "\nРазрешено: " + l.allowed(), 14, R.color.muted, 8);
+        text(l.name + "\n" + l.server + "\n" + Texts.t("Отдаём:") + " " + l.limits() + "\n" + Texts.t("Разрешено:") + " " + l.allowed(), 14, R.color.muted, 8);
         power = button("", true, v -> {
             if (AgentService.wanted(this)) AgentService.stop(this);
             else AgentService.start(this);
             refresh();
         });
         if (!unrestricted()) {
-            text("Android экономит заряд и может остановить агент в фоне.", 14, R.color.warn, 20);
-            button("Разрешить работу в фоне", false, v -> askBattery());
+            text(Texts.t("Android экономит заряд и может остановить агент в фоне."), 14, R.color.warn, 20);
+            button(Texts.t("Разрешить работу в фоне"), false, v -> askBattery());
         }
-        text("Журнал", 14, R.color.ink, 24).setTypeface(null, Typeface.BOLD);
+        text(Texts.t("Журнал"), 14, R.color.ink, 24).setTypeface(null, Typeface.BOLD);
         journal = text("", 11, R.color.muted, 8);
         journal.setTypeface(Typeface.MONOSPACE);
         journal.setTextIsSelectable(true);
         journal.setPadding(dp(12), dp(12), dp(12), dp(12));
         journal.setBackground(box(R.color.surface, true));
-        button("Отключить от кластера", false, v -> new AlertDialog.Builder(this).setTitle("Отключить телефон?")
-                .setMessage("Агент остановится, ключ удалится с телефона. Чтобы ключ нельзя было использовать снова, отзовите его в панели.")
-                .setNegativeButton("Отмена", null)
-                .setPositiveButton("Отключить", (d, w) -> {
+        button(Texts.t("Отключить от кластера"), false, v -> new AlertDialog.Builder(this).setTitle(Texts.t("Отключить телефон?"))
+                .setMessage(Texts.t("Агент остановится, ключ удалится с телефона. Чтобы ключ нельзя было использовать снова, отзовите его в панели."))
+                .setNegativeButton(Texts.t("Отмена"), null)
+                .setPositiveButton(Texts.t("Отключить"), (d, w) -> {
                     AgentService.stop(this);
                     Link.forget(this);
                     draw();
@@ -130,9 +130,9 @@ public final class MainActivity extends Activity {
         status.setText(AgentService.text(s));
         status.setTextColor(getColor(s == AgentService.State.ONLINE ? R.color.ok : s == AgentService.State.DENIED || s == AgentService.State.FAILED ? R.color.bad
                 : s == AgentService.State.OFFLINE ? R.color.warn : R.color.muted));
-        power.setText(on ? "Остановить" : "Запустить");
+        power.setText(on ? Texts.t("Остановить") : Texts.t("Запустить"));
         String j = AgentService.journal();
-        if (j.isEmpty()) j = "Пока пусто";
+        if (j.isEmpty()) j = Texts.t("Пока пусто");
         // Replacing the same text would drop the selection.
         if (!j.contentEquals(journal.getText())) journal.setText(j);
     }

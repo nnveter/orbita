@@ -1,12 +1,14 @@
 ---
-name: Предложение
-about: Предложить улучшение для конкретного сценария
+name: Suggestion
+about: Suggest an improvement for a particular case
 ---
 
-**Какую задачу хотите решить**
+<!-- English and Russian are welcome. -->
 
-**Как решаете её сейчас и что мешает**
+**What you want to achieve**
 
-**Какой результат ожидаете**
+**How you do it now and what gets in the way**
 
-<!-- Для примеров используйте вымышленные имена и тестовые данные. -->
+**What result you expect**
+
+<!-- Use made-up names and test data in examples. -->

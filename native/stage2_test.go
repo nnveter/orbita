@@ -370,7 +370,7 @@ func TestParametersCannotReplaceCode(t *testing.T) {
 func TestBuiltinTemplates(t *testing.T) {
 	q, url := newMain(t)
 	list := builtinTemplates()
-	if len(list) != 10 {
+	if len(list) != 10*len(languages()) {
 		t.Fatal("templates:", len(list))
 	}
 	plain := addUser(t, q, "plain", false)
@@ -386,7 +386,7 @@ func TestBuiltinTemplates(t *testing.T) {
 		if err != nil {
 			t.Error(b.ID, err)
 		}
-		if (b.ID == builtinID+"github") != h.open {
+		if strings.HasPrefix(b.ID, builtinID+"github") != h.open {
 			t.Error(b.ID, "open")
 		}
 	}

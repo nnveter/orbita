@@ -1,24 +1,24 @@
 ---
-name: Ошибка
-about: Описать воспроизводимую проблему в Орбите
+name: Bug
+about: Describe a problem in Orbita that can be reproduced
 ---
 
-<!-- Для уязвимостей используйте SECURITY.md. Удалите ключи, QR-коды, адреса и данные пользователей. -->
+<!-- English and Russian are welcome. For vulnerabilities use SECURITY.md. Remove keys, QR codes, addresses and user data. -->
 
-**Что произошло и чего ожидали**
+**What happened and what you expected**
 
-**Как воспроизвести на тестовых данных**
+**How to reproduce it on test data**
 
 1.
 2.
 
-**Окружение**
+**Environment**
 
-- Версии Main и агента (`cluster version`)
-- ОС и архитектура
-- Способ запуска (Docker, systemd, вручную, приложение или расширение)
-- Браузер и версия, если проблема в панели
+- Versions of Main and the agent (`cluster version`)
+- OS and architecture
+- How it is started (Docker, systemd, by hand, app or extension)
+- Browser and version, if the problem is in the panel
 
-**Фрагмент журнала или снимок экрана без секретов**
+**A piece of the log or a screenshot without secrets**
 
-<!-- Не прикладывайте *.env, jobs.json, установщики устройств, дампы или резервные копии. -->
+<!-- Do not attach *.env, jobs.json, device installers, dumps or backups. -->

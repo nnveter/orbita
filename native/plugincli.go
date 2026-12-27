@@ -96,9 +96,9 @@ func pluginCLI(args []string) {
 			}
 			p.close()
 			fail(copyTo(p.file, to, 0o644))
-			fmt.Println("\nАрхив:", to)
+			say("\nАрхив:", to)
 		} else {
-			fmt.Println("\nПакет исправен")
+			say("\nПакет исправен")
 		}
 		return
 	}
@@ -131,16 +131,16 @@ func pluginCLI(args []string) {
 		var p pluginPreview
 		do("plugin-preview", r, 0, &p)
 		printPlugin(p.pluginFacts, p.Hash, p.Size, p.Files, p.Warnings)
-		fmt.Println("Источник:", p.Source.title(), p.Source.Ref, p.Source.SHA)
+		say("Источник:", p.Source.title(), p.Source.Ref, p.Source.SHA)
 		if ch := p.Change; ch != nil {
-			fmt.Printf("Установлена версия %s\n", ch.From)
+			sayf("Установлена версия %s\n", ch.From)
 			if len(ch.Permissions) > 0 {
-				fmt.Println("НОВЫЕ разрешения:", strings.Join(ch.Permissions, ", "))
+				say("НОВЫЕ разрешения:", strings.Join(ch.Permissions, ", "))
 			}
-			fmt.Printf("Файлы: добавлено %d, изменено %d, удалено %d\n", len(ch.Added), len(ch.Changed), len(ch.Removed))
+			sayf("Файлы: добавлено %d, изменено %d, удалено %d\n", len(ch.Added), len(ch.Changed), len(ch.Removed))
 		}
 		if p.OtherSource != "" {
-			fmt.Println("ВНИМАНИЕ: установленный плагин получен из другого источника:", p.OtherSource)
+			say("ВНИМАНИЕ: установленный плагин получен из другого источника:", p.OtherSource)
 		}
 		if p.Problem != "" {
 			log.Fatal("Установка невозможна: ", p.Problem)
@@ -150,7 +150,7 @@ func pluginCLI(args []string) {
 			return
 		}
 		if !*yes {
-			fmt.Print("\nУстановить и разрешить перечисленное? [y/N] ")
+			sayText("\nУстановить и разрешить перечисленное? [y/N] ")
 			line, _ := bufio.NewReader(os.Stdin).ReadString('\n')
 			if !slices.Contains([]string{"y", "yes", "д", "да"}, strings.ToLower(strings.TrimSpace(line))) {
 				do("plugin-cancel", pluginRequest{Token: p.Token}, 0, nil)
@@ -159,7 +159,7 @@ func pluginCLI(args []string) {
 		}
 		var out struct{ ID, Version string }
 		do("plugin-install", pluginRequest{Token: p.Token, Hash: p.Hash, Permissions: p.Manifest.Permissions, OtherSource: *other}, 0, &out)
-		fmt.Println("Установлен", out.ID, out.Version)
+		say("Установлен", out.ID, out.Version)
 	}
 	switch cmd {
 	case "list":
@@ -175,9 +175,9 @@ func pluginCLI(args []string) {
 			case p.Disabled:
 				state = "выключен"
 			}
-			fmt.Printf("%s %s\n  %s, %s\n", p.ID, p.Version, p.Name, state)
+			sayf("%s %s\n  %s, %s\n", p.ID, p.Version, p.Name, state)
 			if p.Available != nil {
-				fmt.Println("  доступна версия", orText(p.Available.Version, p.Available.Ref))
+				say("  доступна версия", orText(p.Available.Version, p.Available.Ref))
 			}
 			for _, t := range p.Tools {
 				fmt.Printf("  template:%s  %s\n", t.ID, t.Name)
@@ -196,19 +196,19 @@ func pluginCLI(args []string) {
 			}
 		}
 		do("plugin", pluginRequest{}, 0, &d)
-		fmt.Printf("%s %s (%s)\n%s\nРазрешения: %s\n", d.Name, d.Version, d.ID, d.Description, orText(strings.Join(d.Permissions, ", "), "нет"))
+		sayf("%s %s (%s)\n%s\nРазрешения: %s\n", d.Name, d.Version, d.ID, d.Description, orText(strings.Join(d.Permissions, ", "), "нет"))
 		for _, t := range d.Tools {
 			fmt.Printf("  template:%s  %s\n", t.ID, t.Name)
 		}
 		for _, n := range d.Needs {
-			fmt.Printf("  требуется %s; есть на устройствах: %d, нет: %d\n", n.Want, len(n.Have), len(n.Lack))
+			sayf("  требуется %s; есть на устройствах: %d, нет: %d\n", n.Want, len(n.Have), len(n.Lack))
 		}
 		for _, v := range d.Versions {
 			mark := " "
 			if v.Current {
 				mark = "*"
 			}
-			fmt.Printf("%s %d  %s  %s  %s\n", mark, v.N, v.Version, v.Hash[:12], time.Unix(v.Installed, 0).Format("02.01.2006 15:04"))
+			fmt.Printf("%s %d  %s  %s  %s\n", mark, v.N, v.Version, v.Hash[:12], time.Unix(v.Installed, 0).Format(dateLayout()))
 		}
 	case "preview", "install":
 		need(1)
@@ -239,7 +239,7 @@ func pluginCLI(args []string) {
 			var got struct{ Available *PluginRelease }
 			do("plugin-check", pluginRequest{}, 0, &got)
 			if got.Available == nil {
-				fmt.Println("Установлена последняя версия")
+				say("Установлена последняя версия")
 				return
 			}
 			src.RefKind, src.Ref = got.Available.RefKind, got.Available.Ref
@@ -252,14 +252,14 @@ func pluginCLI(args []string) {
 		var got struct{ Available *PluginRelease }
 		do("plugin-check", pluginRequest{}, 0, &got)
 		if a := got.Available; a == nil {
-			fmt.Println("Установлена последняя версия")
+			say("Установлена последняя версия")
 		} else {
-			fmt.Println("Доступна версия", orText(a.Version, a.Ref), a.URL)
+			say("Доступна версия", orText(a.Version, a.Ref), a.URL)
 			if a.Problem != "" {
-				fmt.Println("Установка невозможна:", a.Problem)
+				say("Установка невозможна:", a.Problem)
 			}
 			if len(a.Permissions) > 0 {
-				fmt.Println("Новые разрешения:", strings.Join(a.Permissions, ", "))
+				say("Новые разрешения:", strings.Join(a.Permissions, ", "))
 			}
 		}
 	case "enable", "disable", "reinstall":
@@ -271,11 +271,11 @@ func pluginCLI(args []string) {
 			}
 			do("plugin-uses", pluginRequest{}, 0, &got)
 			for _, x := range got.Uses {
-				fmt.Printf("  использует %s: %s\n", x.Kind, orText(x.Name, x.ID))
+				sayf("  использует %s: %s\n", x.Kind, orText(x.Name, x.ID))
 			}
 		}
 		do("plugin-"+cmd, pluginRequest{}, 0, nil)
-		fmt.Println("Готово")
+		say("Готово")
 	case "verify":
 		need(1)
 		var got struct {
@@ -286,7 +286,7 @@ func pluginCLI(args []string) {
 		if !got.OK {
 			log.Fatal("Пакет повреждён или недоступен: ", got.Error)
 		}
-		fmt.Println("Пакет исправен")
+		say("Пакет исправен")
 	case "rollback":
 		need(2)
 		var d struct {
@@ -307,15 +307,15 @@ func pluginCLI(args []string) {
 			log.Fatal("Такой версии нет: смотрите cluster plugin show ", pos[0])
 		}
 		do("plugin-rollback", pluginRequest{}, n, nil)
-		fmt.Println("Готово")
+		say("Готово")
 	case "settings":
 		need(1)
 		do("plugin-settings", pluginRequest{Settings: params, Merge: true}, 0, nil)
-		fmt.Println("Готово")
+		say("Готово")
 	case "remove":
 		need(1)
 		do("plugin-remove", pluginRequest{Data: *data}, 0, nil)
-		fmt.Println("Плагин удалён. Задачи и файлы сохранены")
+		say("Плагин удалён. Задачи и файлы сохранены")
 	default:
 		log.Fatal(pluginUsage)
 	}
@@ -402,27 +402,27 @@ func (p *pluginPackage) compress(to string) error {
 
 func printPlugin(f pluginFacts, hash string, size int64, files int, warnings []string) {
 	m := f.Manifest
-	fmt.Printf("%s %s (%s)\n%s\nАвтор: %s, лицензия: %s\nSHA-256 %s, файлов %d, %d КиБ\n", m.Name, m.Version, m.ID, m.Description, m.Author, m.License, hash, files, (size+1023)>>10)
+	sayf("%s %s (%s)\n%s\nАвтор: %s, лицензия: %s\nSHA-256 %s, файлов %d, %d КиБ\n", m.Name, m.Version, m.ID, m.Description, m.Author, m.License, hash, files, (size+1023)>>10)
 	for _, t := range f.Tools {
-		fmt.Printf("  %s: %s, %s\n", t.Tool, t.Name, map[string]string{"native": "программа без изоляции", "container": "контейнер", "wasm": "WebAssembly", "profile": "программа устройства", "builtin": "без собственного кода"}[t.Isolation])
+		sayf("  %s: %s, %s\n", t.Tool, t.Name, map[string]string{"native": "программа без изоляции", "container": "контейнер", "wasm": "WebAssembly", "profile": "программа устройства", "builtin": "без собственного кода"}[t.Isolation])
 	}
 	for _, p := range m.UI {
-		fmt.Printf("  страница %s: %s\n", p.ID, p.Name)
+		sayf("  страница %s: %s\n", p.ID, p.Name)
 	}
-	fmt.Println("Разрешения:", orText(strings.Join(m.Permissions, ", "), "нет"))
+	say("Разрешения:", orText(strings.Join(m.Permissions, ", "), "нет"))
 	for _, n := range f.Needs {
-		fmt.Println("Требуется на устройстве:", n.Want)
+		say("Требуется на устройстве:", n.Want)
 	}
 	if len(f.Images) > 0 {
-		fmt.Println("Образы:", strings.Join(f.Images, ", "))
+		say("Образы:", strings.Join(f.Images, ", "))
 	}
 	if len(f.Packages) > 0 {
-		fmt.Println("Пакеты Python:", strings.Join(f.Packages, ", "))
+		say("Пакеты Python:", strings.Join(f.Packages, ", "))
 	}
 	for _, x := range f.Setup {
-		fmt.Println("Подготовка окружения:", x)
+		say("Подготовка окружения:", x)
 	}
 	for _, w := range warnings {
-		fmt.Println("Внимание:", w)
+		say("Внимание:", w)
 	}
 }

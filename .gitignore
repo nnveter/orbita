@@ -2,6 +2,7 @@
 *.zip.sha256
 *.png
 !/docs/screenshots/*.png
+!/docs/screenshots/*/*.png
 .playwright-mcp/
 .ui-tools/
 debug.log

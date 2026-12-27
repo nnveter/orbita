@@ -345,7 +345,7 @@ func (q *queue) setDBSecret(db *database, d *ManagedDB, host string, now time.Ti
 	for slices.ContainsFunc(db.Secrets, func(s Secret) bool { return s.Owner == d.Owner && s.Name == name }) {
 		name += "-1"
 	}
-	s := Secret{ID: rand.Text(), Name: name, Owner: d.Owner, Value: value, Note: "Адрес базы " + d.Name + ", обновляется сам", Version: 1, Created: now.Unix(), Updated: now.Unix()}
+	s := Secret{ID: rand.Text(), Name: name, Owner: d.Owner, Value: value, Note: own("Адрес базы " + d.Name + ", обновляется сам"), Version: 1, Created: now.Unix(), Updated: now.Unix()}
 	db.Secrets = append(db.Secrets, s)
 	d.Secret = s.ID
 }
@@ -882,7 +882,7 @@ func (q *queue) keepAgent(w http.ResponseWriter, r *http.Request, what, device, 
 		}
 		now := time.Now()
 		q.Lock()
-		name := uniqueName(q.Files, item.Owner, path.Join(backupFolder, item.Name, now.Format("2006-01-02 15-04-05")+ext))
+		name := uniqueName(q.Files, item.Owner, path.Join(own(backupFolder), item.Name, now.Format("2006-01-02 15-04-05")+ext))
 		copies, limit := q.folderReplicas(item.Owner, name), q.storageLimit(item.Owner)
 		q.Unlock()
 		f, err := q.upload(r.Context(), r.Body, StoredFile{ID: randomID(), Name: name, Owner: item.Owner, Replicas: max(2, copies), Created: now.Unix()}, 0, limit)
@@ -955,7 +955,7 @@ func (q *queue) finishKeep(id, op, failed, file string, size int64, now time.Tim
 	switch done.Kind {
 	case "backup":
 		f := q.storedFile(file)
-		if f == nil || f.Owner != k.Owner || !under(f.Name, backupFolder) {
+		if f == nil || f.Owner != k.Owner || !inOwnFolder(f.Name, backupFolder) {
 			k.Error = "Копия не создана: файл не найден в хранилище"
 			break
 		}

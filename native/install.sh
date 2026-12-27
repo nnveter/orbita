@@ -17,6 +17,21 @@
 
 set -Eeuo pipefail
 umask 077
+# This file speaks Russian, install.en.sh is made from it (native/i18n.go).
+# --lang or ORBITA_LANG choose, else the locale of the one who runs it.
+SPEAK=${ORBITA_LANG:-${LC_ALL:-${LC_MESSAGES:-${LANG:-en}}}}
+for ((i = 1; i <= $#; i++)); do
+	if [ "${!i}" = --lang ]; then j=$((i + 1)); SPEAK=${!j:-en}; fi
+done
+case "$SPEAK" in ru*) SPEAK=ru ;; *) SPEAK=en ;; esac
+case "$(basename "${BASH_SOURCE[0]}")" in
+install.sh)
+	other=$(dirname "${BASH_SOURCE[0]}")/install.$SPEAK.sh
+	if [ "$SPEAK" != ru ] && [ -f "$other" ]; then exec bash "$other" "$@"; fi
+	SPEAK=ru
+	;;
+*) SPEAK=en ;;
+esac
 # Tools must answer in English for the checks below. Without a UTF-8 locale
 # bash compares bytes, so patterns must not hold Cyrillic in [brackets].
 # With pipefail "| grep -q" may fail on a match: send the output to /dev/null.
@@ -54,6 +69,7 @@ usage() {
   --agent yes|no       запускать ли агент на этом сервере
   --email ADDR         адрес для Let's Encrypt (certbot)
   --name NAME          название кластера в панели
+  --lang ru|en         язык установщика и нового кластера
   --uninstall          удалить то, что добавил установщик (данные остаются)
   --purge              вместе с --uninstall удалить и данные
 EOF
@@ -77,6 +93,7 @@ while [ $# -gt 0 ]; do
 	--name) need "$@"; CLUSTER_NAME=$2; shift ;;
 	--uninstall) UNINSTALL=1 ;;
 	--purge) PURGE=1 ;;
+	--lang) need "$@"; shift ;;
 	-h | --help) usage; exit 0 ;;
 	*) echo "Неизвестный параметр: $1" >&2; usage; exit 2 ;;
 	esac
@@ -800,7 +817,7 @@ if [ ! -f "$ETC/main.env" ]; then
 	else
 		key=$("$OPT/cluster" key)
 		[ "${#key}" -ge 32 ] || fail "не удалось создать ключ"
-		printf 'CLUSTER_ADMIN_TOKEN=%s\n' "$key" >"$ETC/main.env"
+		printf 'CLUSTER_ADMIN_TOKEN=%s\nORBITA_LANG=%s\n' "$key" "$SPEAK" >"$ETC/main.env"
 		chmod 600 "$ETC/main.env"
 		good "Ключ администратора создан"
 	fi

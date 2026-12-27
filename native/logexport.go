@@ -44,6 +44,7 @@ type logExport struct {
 	keep func(logSource, logLine) bool
 	name string // of the file
 	text bool   // plain text instead of {"Text": …}
+	to   *catalog
 }
 
 // exportLine is a line with all that its place depends on: the lines of equal
@@ -161,9 +162,13 @@ func (x *logExport) format(s *logSource, l *logLine) []byte {
 		b = append(append(b, ' '), s.Stage...)
 	}
 	if s.Part > 0 {
-		b = fmt.Appendf(b, " часть %d", s.Part)
+		b = append(append(b, ' '), x.to.text(fmt.Sprintf("часть %d", s.Part))...)
 	}
-	return fmt.Appendf(b, " попытка %d %s %s | %s\n", s.Attempt, s.Worker, l.S, l.M)
+	m := l.M
+	if l.S == "sys" {
+		m = x.to.text(m)
+	}
+	return fmt.Appendf(b, " %s %s %s | %s\n", x.to.text(fmt.Sprintf("попытка %d", s.Attempt)), s.Worker, l.S, m)
 }
 
 // read calls line for every wanted line of a source. A log that is gone has
@@ -337,6 +342,7 @@ func (m *exportMerge) next() (exportLine, error) {
 /* Sending */
 
 func (x *logExport) serve(w http.ResponseWriter, r *http.Request) {
+	x.to = catalogOf(w)
 	ctx, rc := r.Context(), http.NewResponseController(w)
 	rc.SetReadDeadline(time.Time{}) // it would end the request while the log is sorted
 	select {

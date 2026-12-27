@@ -794,7 +794,7 @@ function pageLook() {
     colors[name] = getComputedStyle(probe).color;
   }
   probe.remove();
-  return { theme: rendered(), locale: navigator.language || 'ru', colors };
+  return { theme: rendered(), locale: LOCALE, colors };
 }
 const frames = new Set();
 const relook = () => frames.forEach((f) => f.look());

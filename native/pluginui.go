@@ -890,7 +890,7 @@ func (q *queue) pageCall(s *uiSession, m PluginManifest, r pluginRequest, now ti
 		return map[string]any{"data": base64.StdEncoding.EncodeToString(b), "offset": a.Offset, "size": f.Size}, nil
 	case "files.save":
 		name := cleanFile(a.Name)
-		folder := "Плагины/" + strings.ReplaceAll(clipName(m.Name, 60), "/", "-")
+		folder := own("Плагины") + "/" + strings.ReplaceAll(clipName(m.Name, 60), "/", "-")
 		if s.user != "" {
 			if t := q.tenant(s.user); t == nil || !t.can(accessStorage) {
 				return nil, errNoPerm

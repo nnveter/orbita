@@ -83,7 +83,7 @@ type tesTask struct {
 func tesError(w http.ResponseWriter, code int, msg string) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(code)
-	json.NewEncoder(w).Encode(map[string]any{"msg": msg, "status_code": code})
+	writeJSON(w, map[string]any{"msg": msg, "status_code": code})
 }
 
 var exitStatus = regexp.MustCompile(`exit status (\d+)`)

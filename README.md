@@ -1,34 +1,39 @@
-# Орбита
+# Orbita
 
 [![CI](https://github.com/nnveter/orbita/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/nnveter/orbita/actions/workflows/ci.yml)
-[**Скачать v1.12.2**](https://github.com/nnveter/orbita/releases/tag/v1.12.2) · [Быстрый старт](#быстрый-старт) · [Скриншоты](#скриншоты) · [Руководство](native/README.md) · [Безопасность](SECURITY.md)
+[**Download v1.12.2**](https://github.com/nnveter/orbita/releases/tag/v1.12.2) · [Quick start](#quick-start) · [Screenshots](#screenshots) · [Guide](native/README.md) · [Security](SECURITY.md) · [Русский](README.ru.md)
 
-Орбита объединяет ваши компьютеры в кластер для вычислений, хранения файлов и хостинга. Например, можно разделить большой CSV по строкам, обработать части параллельно на нескольких машинах и собрать общий отчёт. Управлять кластером можно из браузера, командной строки или Python.
+Orbita combines computers into a cluster for computing, file storage and hosting. For example, a large CSV can be split by lines, its parts processed on several machines in parallel, and a single report assembled. The cluster is controlled from a browser, the command line or Python.
 
-![В панели Орбиты агенты рассчитывают число π. Из 128 частей готова 31, ещё 8 выполняются](docs/screenshots/jobs.png)
+![In the Orbita panel agents are computing π. The task shows how many of its parts are done and how many are running](docs/screenshots/en/jobs.png)
 
-Управляющий узел **Main** раздаёт работу, ведёт каталог файлов и направляет запросы к сайтам. **Агенты** сами подключаются к Main, поэтому могут работать за NAT без входящих портов. Обе роли и веб-панель входят в один исполняемый файл на Go.
+The control node, **Main**, distributes work, keeps the catalogue of files and routes requests to sites. **Agents** connect to Main themselves; therefore, they can work behind NAT without incoming ports. Both roles and the web panel are contained in a single executable written in Go. The panel, messages and commands are available in English and Russian.
 
-Версия 1.11 добавляет [плагины](docs/plugins.md): сторонние инструменты и страницы устанавливаются из GitHub или ZIP. Версия 1.10 ускоряет большие кластеры: очередь из сотен тысяч частей, папки с миллионом файлов и длинные журналы, а длину частей видео [выбирает сама](native/README.md#414-распределённая-обработка-видео). В версии 1.9.1 бакеты S3 [подключаются папками](native/README.md#хранилища-s3), а один видеофайл [обрабатывают сразу несколько устройств](native/README.md#414-распределённая-обработка-видео). Main хранит состояние только в PostgreSQL. В версии 1.9 появились [шаблоны, цепочки задач](native/README.md#4-распределённые-вычисления) и описание работы в YAML, [выбор видеокарт](native/README.md#42-выполнение-программ) NVIDIA, AMD, Intel и Apple, синхронизация папок, управляемые базы данных и постепенная публикация сайтов.
+- **[Computing](native/README.md#4-distributed-computing).** Scripts, programs, containers and WASI modules, [templates and chains of tasks](native/README.md#49-templates-and-parameters), descriptions in YAML, [NVIDIA, AMD, Intel and Apple video cards](native/README.md#42-running-programs). [Several devices can transcode one video file](native/README.md#414-distributed-video-processing).
+- **[Storage](native/README.md#5-distributed-storage).** Encrypted copies of files on different computers, folder synchronisation, [S3 buckets as folders](native/README.md#s3-storages).
+- **[Hosting](native/README.md#6-hosting-sites-and-apps).** Sites and applications from GitHub, an archive or an image, gradual releases, managed databases.
+- **[Plugins](docs/plugins.md).** Tools and pages of other developers from GitHub or ZIP.
 
-Устройства могут [обмениваться файлами напрямую](native/README.md#обмен-между-агентами), минуя Main. Любое устройство с публичным адресом [становится шлюзом](native/README.md#27-резервный-main-и-шлюзы) по одной кнопке: сайты открываются через него и продолжают работать, пока Main недоступен. При отказе активного Main управление принимает резервный. Эти режимы экспериментальные и по умолчанию выключены.
+Queues of hundreds of thousands of parts, folders with a million files and long logs are processed without loss of performance. Main keeps its state in PostgreSQL.
 
-## Быстрый старт
+Devices can [exchange files directly](native/README.md#exchange-between-agents), bypassing Main. Any device with a public address [can be designated as a gateway](native/README.md#27-standby-main-and-gateways) with a single button: sites are served through it and remain available while Main is unavailable. If the active Main fails, a standby Main assumes control. These modes are experimental and disabled by default.
 
-Скачайте [orbita-1.12.2-amd64.zip](https://github.com/nnveter/orbita/releases/download/v1.12.2/orbita-1.12.2-amd64.zip) и [контрольную сумму SHA-256](https://github.com/nnveter/orbita/releases/download/v1.12.2/orbita-1.12.2-amd64.zip.sha256). Для запуска достаточно одного компьютера. В клоне Git и архивах **Source code** нет готовых программ и образа Docker. Для них нужна [сборка](#сборка-из-исходников).
+## Quick start
 
-### Windows x64 с Docker Desktop
+Download [orbita-1.12.2-amd64.zip](https://github.com/nnveter/orbita/releases/download/v1.12.2/orbita-1.12.2-amd64.zip) and its [SHA-256 checksum](https://github.com/nnveter/orbita/releases/download/v1.12.2/orbita-1.12.2-amd64.zip.sha256). A single computer is sufficient to begin. A Git clone and the **Source code** archives have no prebuilt programs or Docker image: they must be [built](#building-from-source).
 
-1. Запустите Docker Desktop в режиме Linux-контейнеров. В PowerShell выполните `Get-FileHash .\orbita-1.12.2-amd64.zip -Algorithm SHA256` и сравните хеш с первым полем файла `.sha256`.
-2. Распакуйте ZIP в отдельную папку и запустите `start.cmd`. Сценарий поднимет PostgreSQL 17, Main и агента `Docker-PC` с 1 CPU и 512 МиБ памяти. При первом запуске Docker скачает `postgres:17-alpine`, если образа ещё нет.
-3. Откройте <http://127.0.0.1:18080>. Введите значение `CLUSTER_ADMIN_TOKEN` из файла `main.env` рядом со `start.cmd`. Сохраните резервную копию в разделе **Настройки → Система**.
-4. Выберите **Новая задача → Проверить кластер → Быстрая → Запустить**. В разделе **Задачи** откройте завершённую проверку. Результат должен быть близок к **3,14159**.
+### Windows x64 with Docker Desktop
 
-Чтобы подключить сам компьютер вторым агентом, нажмите **Подключить устройство**, выберите Windows и выполните показанную команду в cmd или PowerShell. Для остановки контейнеров используйте `stop.cmd`. Сохраните файлы `*.env` и тома Docker для следующего запуска.
+1. Start Docker Desktop in the Linux containers mode. In PowerShell run `Get-FileHash .\orbita-1.12.2-amd64.zip -Algorithm SHA256` and compare the hash with the first field of the `.sha256` file.
+2. Unpack the ZIP to a separate folder and run `start.cmd`. The script starts PostgreSQL 17, Main and the agent `Docker-PC` with 1 CPU and 512 MiB of memory. At the first start, Docker downloads `postgres:17-alpine` if the image is not yet present.
+3. Open <http://127.0.0.1:18080>. Enter the value of `CLUSTER_ADMIN_TOKEN` from the file `main.env` next to `start.cmd`. Save a backup in **Settings → System**.
+4. Select **New task → Check the cluster → Quick → Run**. Open the completed check in **Tasks**. The result should be approximately **3.14159**.
 
-### Сервер Linux x86-64
+To connect the computer itself as a second agent, click **Connect a device**, select Windows and run the command shown in cmd or PowerShell. Use `stop.cmd` to stop the containers. Keep the `*.env` files and the Docker volumes for the next start.
 
-Из папки с обоими загруженными файлами выполните команды по очереди. После проверки суммы и распаковки просмотрите план установки.
+### Linux x86-64 server
+
+From the folder with both downloaded files run the commands one by one. After checking the sum and unpacking, review the installation plan.
 
 ```bash
 sha256sum -c orbita-1.12.2-amd64.zip.sha256
@@ -37,79 +42,79 @@ cd orbita-1.12.2
 sudo bash install.sh --dry-run
 ```
 
-Если план подходит, выполните `sudo bash install.sh`. Мастер поддерживает Docker Compose v2 и systemd. Для доступа с других компьютеров настройте домен и HTTPS. Ключ администратора хранится в `/etc/orbita/main.env`. Подключите агента при установке или через **Подключить устройство** в панели.
+If the plan is acceptable, run `sudo bash install.sh`. The wizard supports Docker Compose v2 and systemd. For access from other computers, a domain and HTTPS must be configured. The administrator key is kept in `/etc/orbita/main.env`. Connect an agent during the installation or with **Connect a device** in the panel.
 
-[Установка на сервере](native/README.md#23-main-на-сервере) · [Подключение устройств](native/README.md#24-подключение-устройств) · [Обновление и миграция](native/README.md#26-postgresql-и-переход-с-json)
+[Installation on a server](native/README.md#23-main-on-a-server) · [Connecting devices](native/README.md#24-connecting-devices) · [Updating and migration](native/README.md#26-postgresql-and-moving-from-json)
 
-## Возможности
+## Features
 
-| Раздел | Что можно сделать |
+| Section | Capabilities |
 | --- | --- |
-| [Вычисления](native/README.md#4-распределённые-вычисления) | Запускать скрипты, программы, контейнеры и WASI. Перебирать параметры, обрабатывать файлы по частям, объединять результаты. Собирать цепочки с условиями, запускать по расписанию и событиям, сохранять шаблоны, описывать работу в YAML, продолжать с контрольной точки, сравнивать запуски. Делить работу на части собственной программой и перекодировать один видеофайл силами нескольких устройств. |
-| [Плагины](docs/plugins.md) | Добавлять сторонние инструменты и страницы из GitHub или ZIP, писать свои без пересборки Орбиты. |
-| [Устройства](native/README.md#25-параметры-устройств) | Подключать одной командой, выделять CPU, память, диск и видеопамять, управлять группами и метками. Доступны агенты Windows, Linux, macOS, Android, Docker и расширение Chromium. |
-| [Хранилище](native/README.md#5-распределённое-хранилище) | Размещать зашифрованные части файлов на разных компьютерах, восстанавливать копии, подключать внешние бакеты. Синхронизировать папки, задавать правила хранения и площадки. Работать с файлами через панель, S3 API и WebDAV. |
-| [Хостинг](native/README.md#6-хостинг-сайтов-и-приложений) | Публиковать проекты из GitHub, архива или образа, подключать домены, проверять предварительные версии, публиковать постепенно с автоматическим возвратом. Запускать PostgreSQL, MySQL и Redis с резервными копиями, импортировать Docker Compose. |
-| [Пользователи](native/README.md#7-пользователи-и-лимиты) | Приглашать участников, назначать роли и квоты, включать двухэтапный вход с TOTP и выпускать токены для автоматизации. |
-| [Интеграции](native/README.md#8-программные-интерфейсы) | Использовать CLI, Python SDK, HTTP API, поддерживаемые операции GA4GH TES 1.1, метрики Prometheus и уведомления CloudEvents. |
+| [Computing](native/README.md#4-distributed-computing) | Run scripts, programs, containers and WASI. Sweep parameters, process files in parts, merge results. Build chains with conditions, run on a schedule and on events, save templates, describe work in YAML, continue from a checkpoint, compare runs. Divide work with a custom program and transcode one video file on several devices. |
+| [Plugins](docs/plugins.md) | Add third-party tools and pages from GitHub or ZIP and develop plugins without rebuilding Orbita. |
+| [Devices](native/README.md#25-device-settings) | Connect with one command, set aside CPU, memory, disk and video memory, manage groups and labels. There are agents for Windows, Linux, macOS, Android, Docker and a Chromium extension. |
+| [Storage](native/README.md#5-distributed-storage) | Keep encrypted parts of files on different computers, restore copies, connect external buckets. Synchronise folders, define retention rules and locations. Work with files through the panel, the S3 API and WebDAV. |
+| [Hosting](native/README.md#6-hosting-sites-and-apps) | Publish projects from GitHub, an archive or an image, connect domains, check preview versions, release gradually with automatic rollback. Run PostgreSQL, MySQL and Redis with backups, import Docker Compose. |
+| [Users](native/README.md#7-users-and-limits) | Invite people, assign roles and quotas, enable two-step sign-in with TOTP and issue tokens for automation. |
+| [Integrations](native/README.md#8-programming-interfaces) | Use the CLI, Python SDK, HTTP API, supported GA4GH TES 1.1 operations, Prometheus metrics and CloudEvents notifications. |
 
-## Скриншоты
+## Screenshots
 
-На снимках демонстрационные стенды с локальными агентами, веб-панель в светлой и тёмной темах.
+The screenshots show demo clusters with local agents.
 
 <details>
-<summary><strong>Устройства</strong> — нагрузка, ресурсы и возможности</summary>
+<summary><strong>Devices</strong>: load, resources and capabilities</summary>
 
-![Два из трёх агентов выполняют расчёт: занятые ядра, память, диск и возможности каждого устройства](docs/screenshots/devices.png)
+![Agents run a computation: busy cores, memory, disk and capabilities of each device](docs/screenshots/en/devices.png)
 
 </details>
 
 <details>
-<summary><strong>Сеть</strong> — шлюзы, резервные Main и обмен между устройствами</summary>
+<summary><strong>Network</strong>: control, visitors and exchange between devices</summary>
 
-![Схема: посетители приходят через два шлюза, main-1 управляет, main-2 в резерве; от каждого устройства показан путь, которым оно отдаёт файлы: напрямую, через ретранслятор или через Main](docs/screenshots/network.png)
-
-</details>
-
-<details>
-<summary><strong>Новая задача</strong> — выбор сценария и готовые примеры</summary>
-
-![Новая задача: быстрый запуск с шестью сценариями, вкладки шаблонов, конструктора и конфигурации](docs/screenshots/task.png)
+![A diagram: visitors of sites, Main, the devices and the way each of them sends files](docs/screenshots/en/network.png)
 
 </details>
 
 <details>
-<summary><strong>Хранилище</strong> — файлы и количество копий</summary>
+<summary><strong>New task</strong>: choosing a scenario and complete examples</summary>
 
-![Таблица с CSV, скриптом Python и модулем WASI, для каждого файла показаны две копии](docs/screenshots/storage.png)
-
-</details>
-
-<details>
-<summary><strong>Хостинг</strong> — версии работающего сайта</summary>
-
-![Страница версий локального сайта atlas-docs после загрузки архива](docs/screenshots/hosting.png)
+![New task: a quick start with six scenarios, tabs for templates, the builder and the configuration](docs/screenshots/en/task.png)
 
 </details>
 
 <details>
-<summary><strong>Мобильный браузер</strong> — прогресс расчёта</summary>
+<summary><strong>Storage</strong>: files and the number of copies</summary>
 
-<img src="docs/screenshots/mobile.png" width="320" alt="Мобильная веб-панель с прогрессом расчёта числа π и готовым перебором параметров">
+![A table of files, the number of copies is shown for each](docs/screenshots/en/storage.png)
 
 </details>
 
-## Что важно знать
+<details>
+<summary><strong>Hosting</strong>: versions of a running site</summary>
 
-- **Распределение работы.** Каждый запуск должен помещаться на одном устройстве. Память компьютеров не суммируется. Для параллельной обработки нужны независимые части, файлы или наборы параметров.
-- **Доверие.** Загруженные программы и сборки выполняются с правами агента. Разрешайте запуск кода, хостинг и доступ к Docker только на подходящих для этого узлах. Установщики устройств и QR-коды содержат ключ доступа.
-- **Данные.** Main хранит состояние, ключ шифрования, журналы и результаты, а при нехватке устройств может временно хранить зашифрованные части файлов. Резервная копия из панели содержит ключ и каталог. Сами данные на устройствах и в бакетах сохраняйте отдельно.
+![The versions page of the local site atlas-docs after an archive was uploaded](docs/screenshots/en/hosting.png)
 
-[Резервное копирование](native/README.md#102-резервное-копирование) · [Модель доступа](native/README.md#11-безопасность) · [Ограничения](native/README.md#12-ограничения)
+</details>
 
-## Сборка из исходников
+<details>
+<summary><strong>Mobile browser</strong>: progress of a computation</summary>
 
-Для сборки Main и агента под текущую ОС нужен Go 1.26.12. Веб-панель встраивается при компиляции.
+<img src="docs/screenshots/en/mobile.png" width="320" alt="The mobile web panel with the progress of computing π">
+
+</details>
+
+## Good to know
+
+- **Distribution of work.** Each run must fit on one device. The memory of computers does not add up. Parallel processing requires independent parts, files or sets of parameters.
+- **Trust.** Uploaded programs and builds run with the rights of the agent. Code execution, hosting and access to Docker should be permitted only on suitable nodes. Device installers and QR codes hold an access key.
+- **Data.** Main keeps the state, the encryption key, logs and results, and when devices are short, encrypted parts of files temporarily. A backup from the panel contains the key and the catalogue. Back up the data itself on devices and in buckets separately.
+
+[Backups](native/README.md#102-backups) · [Access model](native/README.md#11-security) · [Limitations](native/README.md#12-limitations)
+
+## Building from source
+
+Building Main and an agent for the current operating system requires Go 1.26.12. The web panel is built in at compile time.
 
 ```bash
 git clone https://github.com/nnveter/orbita.git
@@ -119,12 +124,12 @@ go build -trimpath -o bin/cluster .
 ./bin/cluster version
 ```
 
-В Windows для сборки одной программы укажите `-o bin/cluster.exe`. Для полного комплекта с образом Docker запустите из `native` команду `powershell.exe -NoProfile -File .\build.ps1`, затем `.\start.cmd`. Для сборки APK дополнительно нужны Android SDK и JDK.
+On Windows use `-o bin/cluster.exe` to build one program. For the full bundle with the Docker image run `powershell.exe -NoProfile -File .\build.ps1` from `native`, then `.\start.cmd`. The APK also requires the Android SDK and a JDK.
 
-[Структура исходников](native/README.md#142-структура-исходников) · [Примеры](native/examples/) · [Тесты и участие в разработке](CONTRIBUTING.md) · [Сообщить об ошибке](https://github.com/nnveter/orbita/issues/new/choose)
+[Structure of the source](native/README.md#142-structure-of-the-source) · [Examples](native/examples/) · [Tests and contributing](CONTRIBUTING.md) · [Translations](native/README.md#144-translations) · [Report a bug](https://github.com/nnveter/orbita/issues/new/choose)
 
-## Лицензия
+## Licence
 
-Орбита распространяется по [лицензии MIT](LICENSE). © 2026 nnveter.
+Orbita is distributed under the [MIT licence](LICENSE). © 2026 nnveter.
 
-[Лицензии сторонних компонентов](native/README.md#143-сторонние-компоненты) находятся в каталоге `native`.
+[Licences of third-party components](native/README.md#143-third-party-components) are in the `native` folder.

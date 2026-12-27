@@ -218,7 +218,7 @@ func (q *queue) events(w http.ResponseWriter, r *http.Request, user string) {
 		out = zip
 	}
 	send := func(b []byte) error {
-		if _, err := fmt.Fprintf(out, "data: %s\n\n", b); err != nil {
+		if _, err := fmt.Fprintf(out, "data: %s\n\n", catalogOf(w).json(b)); err != nil {
 			return err
 		}
 		if zip != nil {

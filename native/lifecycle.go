@@ -158,7 +158,7 @@ func (q *queue) lifePlan(r LifeRule, now time.Time) []lifeItem {
 		if r.Do != "delete" && to != "" && to != r.Folder && under(f.Name, to) {
 			continue // where the rule itself puts files
 		}
-		if under(f.Name, checkpointFolder) && !under(r.Folder, checkpointFolder) {
+		if inOwnFolder(f.Name, checkpointFolder) && !inOwnFolder(r.Folder, checkpointFolder) {
 			continue
 		}
 		// A copied file keeps the date of its contents, so the later of the

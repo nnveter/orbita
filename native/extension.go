@@ -11,6 +11,7 @@ import (
 	"io/fs"
 	"net/http"
 	"net/url"
+	"path"
 	"strconv"
 	"strings"
 )
@@ -50,7 +51,7 @@ func (s *server) serveExtension(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Некорректные параметры расширения", http.StatusBadRequest)
 		return
 	}
-	data, err := extensionArchive(c, u)
+	data, err := extensionArchive(c, u, langOf(r))
 	if err != nil {
 		writeReply(w, nil, err)
 		return
@@ -60,7 +61,7 @@ func (s *server) serveExtension(w http.ResponseWriter, r *http.Request) {
 	w.Write(data)
 }
 
-func extensionArchive(c extensionConfig, u *url.URL) ([]byte, error) {
+func extensionArchive(c extensionConfig, u *url.URL, lang string) ([]byte, error) {
 	var buf bytes.Buffer
 	zw := zip.NewWriter(&buf)
 	add := func(name string, data []byte) error {
@@ -78,6 +79,9 @@ func extensionArchive(c extensionConfig, u *url.URL) ([]byte, error) {
 		data, err := fs.ReadFile(extensionFiles, "extension/"+f.Name())
 		if err != nil {
 			return nil, err
+		}
+		if ext := path.Ext(f.Name()); ext != ".png" && ext != ".css" {
+			data = scriptIn(lang, f.Name(), data)
 		}
 		if f.Name() == "manifest.json" {
 			var m map[string]any

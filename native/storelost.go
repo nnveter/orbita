@@ -128,7 +128,7 @@ func (q *queue) writeZip(w http.ResponseWriter, files []zipEntry) {
 	}
 	if len(away) > 0 {
 		note := fmt.Sprintf("В архив не вошли файлы, данные которых сейчас недоступны (%d):\r\n\r\n%s\r\n", len(away), strings.Join(away, "\r\n"))
-		add(&zip.FileHeader{Name: "НЕ ВОШЛИ В АРХИВ.txt", Method: zip.Store}, strings.NewReader(note))
+		add(&zip.FileHeader{Name: catalogOf(w).text("НЕ ВОШЛИ В АРХИВ.txt"), Method: zip.Store}, strings.NewReader(catalogOf(w).text(note)))
 	}
 	for _, e := range files {
 		func() {

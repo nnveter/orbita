@@ -1,11 +1,11 @@
-## Что изменилось и зачем
+## What has changed and why
 
-<!-- Если есть связанная задача, добавьте ссылку. -->
+<!-- English and Russian are welcome. Link the related issue if there is one. -->
 
-## Как проверено
+## How it was checked
 
-<!-- Команды, результат, снимки интерфейса на тестовых данных. Отметьте пропущенные проверки. -->
+<!-- Commands, results, screenshots with test data. Note the checks you skipped. New texts need a translation, see CONTRIBUTING.md. -->
 
-## Совместимость и обновление
+## Compatibility and updating
 
-<!-- Если изменились настройки, API или хранимые данные, опишите переход и возможность отката. -->
+<!-- If settings, the API or stored data have changed, describe the move and whether one can go back. -->

@@ -25,7 +25,7 @@ type watchState struct {
 func (q *queue) tellCluster(event, text string) {
 	name := q.Settings.Name
 	if name == "" {
-		name = "Орбита"
+		name = own("Орбита")
 	}
 	q.tell(Project{Name: name, Notify: q.Settings.Notify}, event, text, q.Settings.PublicURL)
 }

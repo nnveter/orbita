@@ -116,7 +116,7 @@ function renderHosting() {
   put($('hostBody'), hostTab === 'devices' ? devicesTab(h) : hostTab === 'data' ? keepTab() : projectsTab(h));
 }
 
-const num = (x) => (Math.round(x * 10) / 10).toLocaleString('ru-RU');
+const num = (x) => (Math.round(x * 10) / 10).toLocaleString(LOCALE);
 function scaleText(p, s) {
   const lo = p.Replicas || 1,
     hi = Math.max(lo, p.MaxReplicas || lo);

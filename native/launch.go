@@ -580,8 +580,8 @@ func (l *launch) taskRequest(q *queue, s TaskSpec, at string, n *yaml.Node, now 
 	}
 	if l.trial != nil {
 		t.Trial, t.Notify, t.After, t.Priority = true, "", nil, max(t.Priority, 1)
-		t.Name = clipName(t.Name, 100) + " (проба)"
-		t.OutputDir = "Пробные запуски/" + strings.ReplaceAll(clipName(t.Name, 60), "/", "-")
+		t.Name = clipName(t.Name, 100) + own(" (проба)")
+		t.OutputDir = own("Пробные запуски") + "/" + strings.ReplaceAll(clipName(t.Name, 60), "/", "-")
 		if t.Kind == "program" || t.Kind == "image" {
 			t.Env = withEnv(t.Env, "CLUSTER_TRIAL", "1")
 		}

@@ -1105,7 +1105,7 @@ async function loadCompare(box) {
   paintCompare(box);
 }
 const metricOf = (r, m) => (m === 'time' ? r.Seconds || null : (r.Metrics?.[m] ?? null));
-const short = (v) => (v == null ? '—' : typeof v === 'number' ? (Math.abs(v) >= 1000 || Number.isInteger(v) ? nf(v, 2) : Number(v.toPrecision(4)).toLocaleString('ru-RU', { maximumSignificantDigits: 4 })) : v);
+const short = (v) => (v == null ? '—' : typeof v === 'number' ? (Math.abs(v) >= 1000 || Number.isInteger(v) ? nf(v, 2) : Number(v.toPrecision(4)).toLocaleString(LOCALE, { maximumSignificantDigits: 4 })) : v);
 function paintCompare(box) {
   const { d, metric } = cmp;
   const every = [...d.Params.map((p) => ['p:' + p, p]), ...d.Metrics.map((m) => ['m:' + m, m]), ['time', 'Время'], ['wait', 'Ожидание'], ['cpu', 'CPU·с'], ['mem', 'Память'], ['worker', 'Устройство'], ['version', 'Версия']];
@@ -1121,7 +1121,7 @@ function paintCompare(box) {
         y = get(b, cmp.sort);
       if (x == null || x === '') return 1;
       if (y == null || y === '') return -1;
-      const n = !isNaN(+x) && !isNaN(+y) ? +x - +y : String(x).localeCompare(String(y), 'ru', { numeric: true });
+      const n = !isNaN(+x) && !isNaN(+y) ? +x - +y : String(x).localeCompare(String(y), LOCALE, { numeric: true });
       return cmp.desc ? -n : n;
     });
   const best = d.Rows.find((r) => r.Best);
@@ -1302,7 +1302,7 @@ async function loadJobLogs() {
   const many = parts.length > 1 || stages.length > 1;
   put(
     box,
-    d.Lines.map((x) => `<div class="ll ${x.s}"><time title="${new Date(x.t).toLocaleString('ru-RU')}">${new Date(x.t).toLocaleTimeString('ru-RU')}</time>${many ? `<i title="${esc(x.worker || '')}">${esc(x.stage || '')}${x.part ? ' №' + x.part : ''}</i>` : ''}<span>${esc(x.m)}</span></div>`).join('') || '<p class="quiet">Строки отсутствуют.</p>',
+    d.Lines.map((x) => `<div class="ll ${x.s}"><time title="${new Date(x.t).toLocaleString(LOCALE)}">${new Date(x.t).toLocaleTimeString(LOCALE)}</time>${many ? `<i title="${esc(x.worker || '')}">${esc(x.stage || '')}${x.part ? ' №' + x.part : ''}</i>` : ''}<span>${esc(x.m)}</span></div>`).join('') || '<p class="quiet">Строки отсутствуют.</p>',
   );
   if (end) box.scrollTop = box.scrollHeight;
   $('logNote').textContent = d.Unread ? `Показаны журналы последних запусков, пропущено более ранних: ${nf(d.Unread, 0)}. Выберите часть или скачайте полный журнал.` : d.More ? 'Показаны последние 2000 строк. Полный журнал можно скачать.' : '';

@@ -52,6 +52,8 @@ type installOptions struct {
 	// container of that name, and orbita-main must never be it.
 	// It is the name the panel shows in the command that removes it.
 	Container string `json:",omitempty"`
+	// Lang is the language of the panel the command was copied from.
+	Lang string `json:",omitempty"`
 }
 
 var containerPattern = regexp.MustCompile(`^orbita-agent-[a-z0-9_.-]{1,80}$`)
@@ -115,13 +117,13 @@ func quoted(list []string, quote func(string) string, sep string) string {
 }
 
 // installScript fills in one of the scripts.
-func installScript(kind, key string, o installOptions) (string, error) {
+func installScript(kind, key, lang string, o installOptions) (string, error) {
 	file := map[string]string{"install.sh": "install.sh", "install.ps1": "install.ps1", "install-docker.sh": "docker.sh", "install-docker.ps1": "docker.ps1"}[kind]
 	b, err := installerFiles.ReadFile("installers/" + file)
 	if err != nil {
 		return "", err
 	}
-	text := strings.ReplaceAll(string(b), "\r\n", "\n")
+	text := string(scriptIn(lang, file, []byte(strings.ReplaceAll(string(b), "\r\n", "\n"))))
 	quote := shQuote
 	if strings.HasSuffix(kind, ".ps1") {
 		quote = psQuote
@@ -145,6 +147,7 @@ func installScript(kind, key string, o installOptions) (string, error) {
 		if o.Work != "" {
 			a = append(a, "-work-dir", strings.TrimRight(o.Work, `\`))
 		}
+		run = scriptIn(lang, "run.cmd", run)
 		// The file sits in a literal here-string of the script.
 		body := strings.NewReplacer("@KEY@", key, "@ARGS@", quoted(a, cmdQuote, " ")).Replace(strings.ReplaceAll(string(run), "\r\n", "\n"))
 		fill = append(fill, "@CMD@", strings.TrimSpace(body))
@@ -230,6 +233,12 @@ func (s *server) serveInstaller(w http.ResponseWriter, r *http.Request, kind str
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
+	lang := langOf(r)
+	if slices.Contains(languages(), o.Lang) {
+		if lang = o.Lang; catalogs()[lang] != nil {
+			w = &langWriter{ResponseWriter: w, to: catalogs()[lang]}
+		}
+	}
 	allowed := false
 	if len(key) >= 32 && len(key) <= 256 && !strings.ContainsFunc(key, func(r rune) bool {
 		return !(r < 128 && (unicode.IsLetter(r) || unicode.IsDigit(r) || r == '-' || r == '_'))
@@ -242,7 +251,7 @@ func (s *server) serveInstaller(w http.ResponseWriter, r *http.Request, kind str
 		http.Error(w, "Ключ устройства не принят: он отозван или скопирован не полностью", http.StatusUnauthorized)
 		return
 	}
-	text, err := installScript(kind, key, o)
+	text, err := installScript(kind, key, lang, o)
 	if err != nil {
 		writeReply(w, nil, err)
 		return

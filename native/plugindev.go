@@ -339,9 +339,9 @@ func pluginDev(folder, files string, port int, main *runClient, yes bool) error 
 		<-ctx.Done()
 		l.Close()
 	}()
-	fmt.Println("Страницы плагина: http://" + d.host)
+	say("Страницы плагина: http://" + d.host)
 	if files == "" {
-		fmt.Println("Файлов нет: укажите папку с примерами, -files ПАПКА")
+		say("Файлов нет: укажите папку с примерами, -files ПАПКА")
 	}
 	agreed := []string(nil)
 	step := func() {
@@ -405,14 +405,14 @@ func devInstall(c *runClient, p *pluginPackage, agreed []string, yes bool) ([]st
 	fresh := slices.DeleteFunc(slices.Clone(p.m.Permissions), func(x string) bool { return slices.Contains(agreed, x) })
 	if agreed == nil || len(fresh) > 0 {
 		if agreed == nil {
-			fmt.Printf("Изменения папки будут устанавливаться на %s без отдельных вопросов.\n", c.base)
+			sayf("Изменения папки будут устанавливаться на %s без отдельных вопросов.\n", c.base)
 			if v.OtherSource != "" {
-				fmt.Println("ВНИМАНИЕ: установленный плагин получен из другого источника:", v.OtherSource)
+				say("ВНИМАНИЕ: установленный плагин получен из другого источника:", v.OtherSource)
 			}
 		}
-		fmt.Println("Разрешения:", orText(strings.Join(fresh, ", "), "нет"))
+		say("Разрешения:", orText(strings.Join(fresh, ", "), "нет"))
 		if !yes {
-			fmt.Print("Продолжить? [y/N] ")
+			sayText("Продолжить? [y/N] ")
 			line, _ := bufio.NewReader(os.Stdin).ReadString('\n')
 			if !slices.Contains([]string{"y", "yes", "д", "да"}, strings.ToLower(strings.TrimSpace(line))) {
 				cancel()
@@ -425,6 +425,6 @@ func devInstall(c *runClient, p *pluginPackage, agreed []string, yes bool) ([]st
 		cancel()
 		return agreed, err
 	}
-	fmt.Println("Установлен", out.ID, out.Version)
+	say("Установлен", out.ID, out.Version)
 	return append(append([]string{}, agreed...), fresh...), nil
 }

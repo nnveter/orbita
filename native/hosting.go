@@ -1020,7 +1020,8 @@ func dialRoute(ctx context.Context, rt route) (net.Conn, error) {
 	}
 }
 
-func page(w http.ResponseWriter, code int, title, text string) {
+func page(w http.ResponseWriter, r *http.Request, code int, title, text string) {
+	title, text = phrase(r, title), phrase(r, text)
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(code)
@@ -1090,7 +1091,7 @@ func (q *queue) proxy(w http.ResponseWriter, r *http.Request, id, prefix string)
 	}
 	q.Unlock()
 	if s == nil {
-		page(w, http.StatusNotFound, "Сервис не найден", "Проверьте адрес. Возможно, сервис удалили или переименовали.")
+		page(w, r, http.StatusNotFound, "Сервис не найден", "Проверьте адрес. Возможно, сервис удалили или переименовали.")
 		return
 	}
 	if waking {
@@ -1102,7 +1103,7 @@ func (q *queue) proxy(w http.ResponseWriter, r *http.Request, id, prefix string)
 		if stopped {
 			msg = "Владелец остановил этот сервис."
 		}
-		page(w, http.StatusServiceUnavailable, "Сервис недоступен", msg)
+		page(w, r, http.StatusServiceUnavailable, "Сервис недоступен", msg)
 		return
 	}
 	var conn net.Conn
@@ -1116,7 +1117,7 @@ func (q *queue) proxy(w http.ResponseWriter, r *http.Request, id, prefix string)
 	}
 	if conn == nil {
 		q.failed(id)
-		page(w, http.StatusBadGateway, "Сервис не отвечает", "Ни одна копия сервиса не ответила. Попробуйте ещё раз через минуту.")
+		page(w, r, http.StatusBadGateway, "Сервис не отвечает", "Ни одна копия сервиса не ответила. Попробуйте ещё раз через минуту.")
 		return
 	}
 	once := conn
@@ -1170,7 +1171,7 @@ func (q *queue) proxy(w http.ResponseWriter, r *http.Request, id, prefix string)
 		},
 		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, err error) {
 			q.failed(id)
-			page(w, http.StatusBadGateway, "Сервис не отвечает", "Копия сервиса оборвала соединение. Попробуйте ещё раз.")
+			page(w, r, http.StatusBadGateway, "Сервис не отвечает", "Копия сервиса оборвала соединение. Попробуйте ещё раз.")
 		},
 	}
 	q.Lock()

@@ -364,7 +364,7 @@ ${may('storage.files') ? '<button class="danger" data-flost>Удалить не�
 }
 // holderState describes a device or bucket taken out of service.
 function holderState(drain, maint, until, stored, bucket = false, extra = 0) {
-  if (maint) return `; <b class="warnText">обслуживание${until ? ' до ' + new Date(until * 1000).toLocaleString('ru-RU', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : ', без срока, данные остаются на месте'}</b>`;
+  if (maint) return `; <b class="warnText">обслуживание${until ? ' до ' + new Date(until * 1000).toLocaleString(LOCALE, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : ', без срока, данные остаются на месте'}</b>`;
   if (drain) return `; <b class="warnText">${stored ? `очищается, осталось ${gib(stored)}` : extra ? `удаляются остатки, ${gib(extra)}` : bucket ? 'очищено, допускается удаление' : 'очищено, допускается отключение устройства'}</b>`;
   return '';
 }
@@ -553,7 +553,7 @@ ${use('s3tStore', 'Хранилище кластера', 'Бакет прини�
     $('s3tEveryRow').hidden = !read;
     $('s3tChunks').hidden = !store;
     $('s3tRead').setCustomValidity(read || write || store ? '' : 'Выберите хотя бы одно назначение');
-    $('s3tHint').textContent = `Для открытого бакета ключ не требуется. Права ключа: ${[read && 'просмотр списка и чтение объектов', (write || store) && 'запись', (write && $('s3tReplace').checked) || store ? 'удаление' : ''].filter(Boolean).join(', ') || 'назначение не выбрано'}. ${write || store ? 'Перед сохранением Main проверяет эти права.' : 'Перед сохранением Main проверяет чтение; запись в бакет не выполняется.'}`;
+    $('s3tHint').textContent = `Для открытого бакета ключ не требуется. Права ключа: ${[read && 'просмотр списка и чтение объектов', (write || store) && /* a right, not an entry: another key */ '\u0437апись', (write && $('s3tReplace').checked) || store ? 'удаление' : ''].filter(Boolean).join(', ') || 'назначение не выбрано'}. ${write || store ? 'Перед сохранением Main проверяет эти права.' : 'Перед сохранением Main проверяет чтение; запись в бакет не выполняется.'}`;
   };
   $('modal').querySelector('form').addEventListener('change', show);
   show();

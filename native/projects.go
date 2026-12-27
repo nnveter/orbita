@@ -926,7 +926,7 @@ func (q *queue) runDeployment(id string) {
 	if art == "" {
 		art = "."
 	}
-	t := Task{Kind: "build", Name: "Сборка " + proj.Name, Module: d.Code, File: "source.zip", Command: script, Root: proj.Root,
+	t := Task{Kind: "build", Name: own("Сборка " + proj.Name), Module: d.Code, File: "source.zip", Command: script, Root: proj.Root,
 		ArtifactDir: art, Deploy: d.ID, OS: proj.OS, Shared: proj.Owner != "", BuildEnv: env,
 		Resources: Resources{CPU: 1, MiB: proj.BuildMiB}, Timeout: 1800, Retries: 1, DiskMiB: 2048}
 	if q.roomFor(1) != nil {

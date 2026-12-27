@@ -22,7 +22,8 @@ box.sessionStorage = box.localStorage;
 box.window = box.self = box.globalThis = box;
 vm.createContext(box);
 const dir = process.argv[2];
-let code = '';
+// What theme.js, left out here, tells the others.
+let code = "const LANG = 'ru', LOCALE = 'ru-RU', LANGUAGES = [];\n";
 for (const [, f] of fs.readFileSync(path.join(dir, 'index.html'), 'utf8').matchAll(/<script (?:defer )?src="\/([\w-]+\.js)"/g)) if (f !== 'theme.js') code += fs.readFileSync(path.join(dir, f), 'utf8') + '\n';
 const docs = JSON.parse(fs.readFileSync(0, 'utf8'));
 code += `

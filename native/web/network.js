@@ -725,7 +725,7 @@ function mapScene() {
   const way = (n) => (peerState(n)?.closed ? 'shut' : givesBy(n) === 'direct' ? 'open' : 'none');
   const group = (n) => (n.Replicas ? 'site' : exchange ? way(n) : 'none');
   const order = ['site', 'open', 'shut', 'none'];
-  const nodes = data.Nodes.toSorted((a, b) => order.indexOf(group(a)) - order.indexOf(group(b)) || a.Name.localeCompare(b.Name, 'ru', { numeric: true }));
+  const nodes = data.Nodes.toSorted((a, b) => order.indexOf(group(a)) - order.indexOf(group(b)) || a.Name.localeCompare(b.Name, LOCALE, { numeric: true }));
   const shown = nodes.slice(0, mapMost);
   const doors = gates.filter((g) => !g.Lost && sitesOf(g)).map((g) => 'gate:' + g.Name);
   if (!gates.some((g) => !g.Lost)) edge('users', leadID, 'site', 'visit');

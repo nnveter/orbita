@@ -422,7 +422,7 @@ func (q *queue) newChain(l *launch, also func(*database, []string), now time.Tim
 		name = l.spec.Name
 	}
 	if name == "" {
-		name = "Цепочка"
+		name = own("Цепочка")
 	}
 	c := ChainRun{ID: rand.Text(), Name: clipName(name, 120), Owner: l.owner, Text: string(text), Doc: l.doc, Author: l.author, Template: l.template, Version: l.version, Params: l.params,
 		Approved: l.approved, Modules: modulesOf(l.node), Event: l.event, Lineage: l.lineage, State: "running", Created: now.Unix(), Started: now.Unix(), Notify: l.spec.Notify, Project: l.project}
@@ -1037,9 +1037,9 @@ func (q *queue) beginStage(chainID, stageID string) error {
 		q.Unlock()
 		return err
 	}
-	folder := path.Join("Цепочки", strings.ReplaceAll(clipName(run.Name, 60), "/", "-"), run.ID[:8], stageID)
+	folder := path.Join(own("Цепочки"), strings.ReplaceAll(clipName(run.Name, 60), "/", "-"), run.ID[:8], stageID)
 	if attempt > 1 {
-		folder += fmt.Sprintf(" (попытка %d)", attempt)
+		folder += own(fmt.Sprintf(" (попытка %d)", attempt))
 	}
 	finish := func(f func(*StageRun)) error {
 		now := time.Now().Unix()

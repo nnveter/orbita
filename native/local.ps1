@@ -24,7 +24,9 @@ if (!$hasMain) {
         throw 'Restore main.env from the original Orbita installation. Generating a different administrator key could make saved credentials unreadable.'
     }
     $secret=New-OrbitaKey
-    "CLUSTER_ADMIN_TOKEN=$secret" | Set-Content -Encoding ascii -Path main.env
+    # Notifications and folders Main makes are in the language of Windows.
+    $lang=if((Get-UICulture).TwoLetterISOLanguageName -eq 'ru'){'ru'}else{'en'}
+    "CLUSTER_ADMIN_TOKEN=$secret","ORBITA_LANG=$lang" | Set-Content -Encoding ascii -Path main.env
 }
 $secret=((Get-Content -LiteralPath main.env | Where-Object { $_ -like 'CLUSTER_ADMIN_TOKEN=*' }) -split '=',2)[1]
 if (!$secret) {throw 'Check main.env'}
