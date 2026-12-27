@@ -13,6 +13,9 @@ func TestMain(m *testing.M) {
 	}
 	workRoot = dir
 	applyLimits = false
+	// Tests compare texts with those in the code, whatever the language of the
+	// computer they run on.
+	os.Setenv("ORBITA_LANG", sourceLang)
 	code := m.Run()
 	os.RemoveAll(dir)
 	os.Exit(code)
