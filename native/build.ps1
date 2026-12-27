@@ -29,8 +29,8 @@ if ($LASTEXITCODE) {
     Write-Warning 'No bin/orbita.apk: the panel will offer only Termux for Android'
 }
 $env:GOOS="linux"; $env:GOARCH="amd64"
-docker build -t local/cluster-node:1.13.0 .
+docker build -t local/cluster-node:1.13.1 .
 if ($LASTEXITCODE) {throw 'Docker build failed'}
-docker image save -o bin/cluster-amd64.tar local/cluster-node:1.13.0
+docker image save -o bin/cluster-amd64.tar local/cluster-node:1.13.1
 if ($LASTEXITCODE) {throw 'Docker export failed'}
 
