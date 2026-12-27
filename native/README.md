@@ -2,7 +2,7 @@
 
 [Русская версия](README.ru.md)
 
-How to install and run Orbita. [Overview and screenshots](https://github.com/nnveter/orbita#screenshots) · [Prebuilt bundle v1.13.0](https://github.com/nnveter/orbita/releases/tag/v1.13.0)
+How to install and run Orbita. [Overview and screenshots](https://github.com/nnveter/orbita#screenshots) · [Prebuilt bundle v1.13.1](https://github.com/nnveter/orbita/releases/tag/v1.13.1)
 
 ## Contents
 
@@ -64,7 +64,7 @@ The panel, messages and commands are available in English and Russian, see [Lang
 
 ### 2.1. Requirements
 
-All commands of this guide are run from the folder with `install.sh` and `start.cmd`. In the [ZIP archive of the release](https://github.com/nnveter/orbita/releases/download/v1.13.0/orbita-1.13.0-amd64.zip) it is the root of the unpacked bundle. In a Git clone, it is the `native` folder, where [the bundle must first be built](#141-building-and-tests).
+All commands of this guide are run from the folder with `install.sh` and `start.cmd`. In the [ZIP archive of the release](https://github.com/nnveter/orbita/releases/download/v1.13.1/orbita-1.13.1-amd64.zip) it is the root of the unpacked bundle. In a Git clone, it is the `native` folder, where [the bundle must first be built](#141-building-and-tests).
 
 | Component | Requirements |
 |---|---|
@@ -73,7 +73,7 @@ All commands of this guide are run from the folder with `install.sh` and `start.
 | Agent | Windows x64, macOS (Apple Silicon and Intel), Linux x86-64 and ARM64, Android (64-bit; the application for Android 8 or newer, or Termux) or a Docker container. Custom code requires its runtimes (python, node and so on); a GPU requires the video card driver; container tasks and projects require Docker |
 | Building from source | Go 1.26.12; Docker to build the image; the Android SDK and a JDK for the Android application |
 
-The prebuilt bundle has `bin/cluster.exe` (Windows), `bin/cluster` (Linux), agents for macOS, Linux ARM64 and Android (`bin/cluster-*`), the Android application `bin/orbita.apk` and the Docker image `bin/cluster-amd64.tar` (`local/cluster-node:1.13.0`). The first start with Compose requires access to the image `postgres:17-alpine` or a local copy of it. The PostgreSQL image is downloaded separately.
+The prebuilt bundle has `bin/cluster.exe` (Windows), `bin/cluster` (Linux), agents for macOS, Linux ARM64 and Android (`bin/cluster-*`), the Android application `bin/orbita.apk` and the Docker image `bin/cluster-amd64.tar` (`local/cluster-node:1.13.1`). The first start with Compose requires access to the image `postgres:17-alpine` or a local copy of it. The PostgreSQL image is downloaded separately.
 
 ### 2.2. Local start on Windows
 
@@ -169,7 +169,7 @@ docker load -i bin/cluster-amd64.tar
 docker run -d --name orbita-worker --restart unless-stopped --cpus=8 --memory=16g --memory-swap=16g \
   --read-only --tmpfs /tmp:exec,size=2g -v orbita-worker-data:/data -v /etc/machine-id:/etc/host-machine-id:ro \
   --cap-drop=ALL --security-opt=no-new-privileges --env-file worker.env \
-  local/cluster-node:1.13.0 worker -server https://cluster.example.com -name Linux-PC -cpu 8 -memory-mib 16384
+  local/cluster-node:1.13.1 worker -server https://cluster.example.com -name Linux-PC -cpu 8 -memory-mib 16384
 ```
 
 If Main runs on the same computer without Docker, the agent container reaches it at `http://host.docker.internal:PORT`; unencrypted HTTP is allowed only for addresses of this computer (`127.0.0.1`, `localhost`, `host.docker.internal`).
@@ -200,31 +200,31 @@ The **Launch settings** button restores the command line options. The **User acc
 
 ### 2.6. PostgreSQL and moving from JSON
 
-**Updating from 1.7, 1.8, 1.9, 1.9.1, 1.10.0, 1.10.1, 1.11.0, 1.11.1, 1.12.0, 1.12.1 or 1.12.2 to 1.13.0**
+**Updating from 1.7, 1.8, 1.9, 1.9.1, 1.10.0, 1.10.1, 1.11.0, 1.11.1, 1.12.0, 1.12.1, 1.12.2 or 1.13.0 to 1.13.1**
 
 The format of PostgreSQL tables and storage files does not change, new sections are added to the state at the first write. Lists of result files are moved to a separate table `orbita_outputs`: after a return to an earlier version, the files remain in the storage but are not shown for tasks.
 
-1. Save a [backup](#102-backups) and the `*.env` files. Await the completion of active tasks. Verify the SHA-256 and unpack the [1.13.0 bundle](https://github.com/nnveter/orbita/releases/tag/v1.13.0) to a new folder.
+1. Save a [backup](#102-backups) and the `*.env` files. Await the completion of active tasks. Verify the SHA-256 and unpack the [1.13.1 bundle](https://github.com/nnveter/orbita/releases/tag/v1.13.1) to a new folder.
 2. **Linux with the installer.** From the new folder run `sudo bash install.sh --dry-run`, then `sudo bash install.sh` and confirm the update. Without a terminal: `sudo bash install.sh --yes --restart`.
-   **Linux, a service without PostgreSQL.** Main 1.13.0 operates only with a database. Create an empty one and add `--database-env FILE` to both commands, where the file has the single line `ORBITA_DATABASE_URL=postgresql://…`. The state is moved from `jobs.json`, the file itself remains in place.
+   **Linux, a service without PostgreSQL.** Main 1.13.1 operates only with a database. Create an empty one and add `--database-env FILE` to both commands, where the file has the single line `ORBITA_DATABASE_URL=postgresql://…`. The state is moved from `jobs.json`, the file itself remains in place.
    **Windows with Docker Desktop.** Copy all previous `*.env` files to the new folder, including `postgres.env` and `database.env`, keep the Compose volumes and run `start.cmd`.
 3. Verify the version of Main at `/healthz`, the connection of agents and the download of a test file. Agents with automatic updates are updated automatically when they are free of tasks.
 
-Earlier agents operate with Main 1.13.0; however, the accounting of space after a restart, the number of the storage folder and the reopening of the exchange port were corrected in the agent itself, and the agents should therefore also be updated. Those that run in containers are updated with the image. Tasks with new features (preparation, checkpoints, storage folders, several video cards, secrets) require agents 1.9, and the plan states this as the reason. New permissions are not enabled automatically: the owner sets trust, folders for synchronisation, rules and locations. An agent with the old flag `-gpu` offers one video card as before; `-gpus` adds the other cards and other manufacturers.
+Earlier agents operate with Main 1.13.1; however, the accounting of space after a restart, the number of the storage folder and the reopening of the exchange port were corrected in the agent itself, and the agents should therefore also be updated. Those that run in containers are updated with the image. Tasks with new features (preparation, checkpoints, storage folders, several video cards, secrets) require agents 1.9, and the plan states this as the reason. New permissions are not enabled automatically: the owner sets trust, folders for synchronisation, rules and locations. An agent with the old flag `-gpu` offers one video card as before; `-gpus` adds the other cards and other manufacturers.
 
-The Linux installer keeps the previous program, keys and state in `/var/backups/orbita`. If Main 1.13.0 does not start, it restores the previous version and the local agent, and the reason remains in `/var/log/orbita-install.log`. The installer does not replace a more recent version with an older bundle. It does not handle a Main in the `-ha` mode: update the controllers manually, the standby ones first and the current leader last.
+The Linux installer keeps the previous program, keys and state in `/var/backups/orbita`. If Main 1.13.1 does not start, it restores the previous version and the local agent, and the reason remains in `/var/log/orbita-install.log`. The installer does not replace a more recent version with an older bundle. It does not handle a Main in the `-ha` mode: update the controllers manually, the standby ones first and the current leader last.
 
-**Reverting to 1.12.0, 1.12.1 and 1.12.2.** The data format has not changed: stop Main 1.13.0 and start the previous one with the same database.
+**Reverting to 1.12.0, 1.12.1, 1.12.2 and 1.13.0.** The data format has not changed: stop Main 1.13.1 and start the previous one with the same database.
 
-**Reverting to 1.11.0 and 1.11.1.** Finish or cancel plugin tasks, stop Main 1.13.0 and start the previous one with the same database. It deletes the saved access of plugins to files and unfinished package installations, and plugins that use features of 1.12 (conditions in `environment.tools`, `params_file`, `variants`) will not work: the versions designed for 1.11 must be restored.
+**Reverting to 1.11.0 and 1.11.1.** Finish or cancel plugin tasks, stop Main 1.13.1 and start the previous one with the same database. It deletes the saved access of plugins to files and unfinished package installations, and plugins that use features of 1.12 (conditions in `environment.tools`, `params_file`, `variants`) will not work: the versions designed for 1.11 must be restored.
 
-**Reverting to 1.10.0 and 1.10.1.** Finish or cancel the tasks of [plugins](https://github.com/nnveter/orbita/blob/v1.13.0/docs/plugins.md): the earlier Main does not know their restrictions. Then stop Main 1.13.0 and start the previous one with the same database. The other data remains, but the records of installed plugins, their settings and GitHub connections are deleted at the first write.
+**Reverting to 1.10.0 and 1.10.1.** Finish or cancel the tasks of [plugins](https://github.com/nnveter/orbita/blob/v1.13.1/docs/plugins.md): the earlier Main does not know their restrictions. Then stop Main 1.13.1 and start the previous one with the same database. The other data remains, but the records of installed plugins, their settings and GitHub connections are deleted at the first write.
 
-**Reverting to 1.9.1.** The data format has not changed: stop Main 1.13.0 and start the previous one with the same database. Wait until video runs with automatic part length (`segment=0`) finish or set the length: 1.9.1 accepts values from 2 seconds.
+**Reverting to 1.9.1.** The data format has not changed: stop Main 1.13.1 and start the previous one with the same database. Wait until video runs with automatic part length (`segment=0`) finish or set the length: 1.9.1 accepts values from 2 seconds.
 
 **Reverting to 1.9.** Tasks, files, projects, secrets and users remain. The first write of 1.9 erases the limits from the "Limits" section, the numbers of storage folders and the records of parts of unfinished chains with splitting; therefore, await their completion. Before reverting, disconnect the S3 buckets shown as folders: 1.9 does not know about them, their files would remain in the list without contents, and the connection settings would be erased. 1.9 writes nothing to the buckets themselves, the objects in them remain.
 
-**Reverting to 1.8.** Stop Main 1.13.0 and start the previous one with the same state: tasks, files, projects and users remain. The first write of 1.8 erases what it does not know: templates, chains, secrets, rules, databases and disks, locations. Therefore, first save a backup from the panel, delete the schedules of templates and stop the containers of managed databases in the panel; their volumes remain on the device. To return to the more recent version with all data, restore that backup.
+**Reverting to 1.8.** Stop Main 1.13.1 and start the previous one with the same state: tasks, files, projects and users remain. The first write of 1.8 erases what it does not know: templates, chains, secrets, rules, databases and disks, locations. Therefore, first save a backup from the panel, delete the schedules of templates and stop the containers of managed databases in the panel; their volumes remain on the device. To return to the more recent version with all data, restore that backup.
 
 Update from 1.6 with this same bundle. No automatic reversion to it is provided. The database format changes when version 1.5 or earlier is updated: reversion requires a backup and an empty schema.
 
@@ -634,7 +634,7 @@ The agents shared the cores; separate computers were not measured. The analysis,
 
 Plugins add tools and pages of other developers from a GitHub repository or a ZIP archive: wrappers over programs, libraries and models, distributed processing, an interactive interface. A plugin tool is a template `PLUGIN:TOOL`, and it is therefore available in the task catalogue, chains, schedules, rules, the CLI and the API. The **Plugins** section installs, disables, updates and restores versions; programs without a container and WebAssembly run only on trusted devices.
 
-[Plugin guide](https://github.com/nnveter/orbita/blob/v1.13.0/docs/plugins.md): installation, private repositories, development of plugins, the UI SDK, permissions and limitations. An example is `examples/plugins/media-demo`.
+[Plugin guide](https://github.com/nnveter/orbita/blob/v1.13.1/docs/plugins.md): installation, private repositories, development of plugins, the UI SDK, permissions and limitations. An example is `examples/plugins/media-demo`.
 
 ## 5. Distributed storage
 
@@ -999,7 +999,7 @@ Simple functions of one integer argument (constants, addition, subtraction, mult
 | `POST /action` | Actions: `detail`, `why`, `cancel`, `hold`, `release`, `priority`, `repeat`, `repeat-failed`, `continue`, `delete`, `purge`, `schedule`, `schedule-preview`, `schedule-update`, `schedule-run`, `schedule-pause`, `schedule-resume`, `schedule-delete` and the administrator's actions with devices (`configure`, `pause`, `resume`, `issue`, `revoke`, `trust`, `untrust`, `device-rules`, `bench`, `group`), `cluster-settings`, `audit` |
 | `POST /plan` | Plan of a task in the `/submit` format without creating it: runs, devices, reasons for refusal |
 | `POST /work` | Descriptions and everything around them, field `Action`: `launch` (with `Check` or `Trial`), `relaunch`, `parse`, `format`, `export`, `module`, `git`, `schedule`; `templates`, `template`, `template-*`, `diff`; `chain`, `chain-*`; `secrets`, `secret-*`; `rules`, `rule-*`; `logs`, `log-file` (with `Format: "text"`, a stream of plain text), `log-link` (a link to download the log), `attempts`, `series`, `projects`, `compare`, `report`; `syncs`, `sync-*`; `life`, `life-*`. Errors in a description are returned with code 422 and a list `Errors` (`Line`, `Field`, `Text`) |
-| `POST /work`, `plugin-*` and `github-*` | [Plugins](https://github.com/nnveter/orbita/blob/v1.13.0/docs/plugins.md#command-line-and-api) and GitHub connections |
+| `POST /work`, `plugin-*` and `github-*` | [Plugins](https://github.com/nnveter/orbita/blob/v1.13.1/docs/plugins.md#command-line-and-api) and GitHub connections |
 | `POST /work/hook/ID` | Address of an event rule, authorised with the rule key, repeats are cut off by `Idempotency-Key` |
 | `POST /hosting/keep`, `/hosting/compose` | Databases, disks and backups; plan and publication of a Compose file |
 | `POST /download` | The full result of a task |
@@ -1149,7 +1149,7 @@ Alerts are also sent without Prometheus: in **Settings → Notifications**, spec
 - **Code on devices.** Uploaded code, builds, images and projects run with the rights of the agent. Enable `-allow-code`, `-allow-hosting` and `-allow-docker` only on trusted devices; access to Docker is equal to administrator rights on the host. Open to users those devices where the agent runs in a container or under a separate account.
 - **Secrets of tasks and projects** are encrypted on Main with the storage key and are sent only to trusted devices for the time of a run. Replacing values in the log is an additional safeguard: a program can print a secret in a changed form.
 - **Templates.** Approval of a version permits users without the right to execute custom code to run its code. Verify the code and the devices before approving.
-- **Plugins.** Installing a plugin confirms particular contents by SHA-256 and its permissions. Pages of plugins work in a frame without an origin and network, containers without rights in the system. Programs without a container are executed with the privileges of the agent and only on trusted devices; only plugins of trusted authors should therefore be installed. [More](https://github.com/nnveter/orbita/blob/v1.13.0/docs/plugins.md#security)
+- **Plugins.** Installing a plugin confirms particular contents by SHA-256 and its permissions. Pages of plugins work in a frame without an origin and network, containers without rights in the system. Programs without a container are executed with the privileges of the agent and only on trusted devices; only plugins of trusted authors should therefore be installed. [More](https://github.com/nnveter/orbita/blob/v1.13.1/docs/plugins.md#security)
 - **Isolation of users.** A user without roles has access only to their own tasks, projects and files; their tasks and data are placed only on devices with "User access" enabled. Users' projects at `/s/name/` receive the header `Content-Security-Policy: sandbox`; for full isolation, `ORBITA_HOSTING_DOMAIN` is recommended.
 - **Transport.** Agents require HTTPS; HTTP is allowed only for addresses of this computer. GitHub tokens are stored encrypted; a webhook is checked by its HMAC signature.
 - **Proxy.** Paths of agents: `/poll`, `/module`, `/input`, `/config`, `/agent/*`, `/hosting/sync`, `/hosting/tunnel`, `/hosting/code`, `/hosting/artifact`, `/hosting/buildlog`, `/storage/tunnel`, `/storage/blob`, `/storage/output`, `/mesh/*`. Paths of users: `/`, files of the panel, `/s/*`, `/hosting/*`, `/status`, `/events`, `/submit`, `/action`, `/download`, `/storage/*`, `/ga4gh/tes/v1/*` and project addresses. Other paths (including `/metrics`) can be restricted to a list of administrative addresses.
@@ -1183,7 +1183,7 @@ Values marked "can be changed" are in **Settings → Limits**.
 - Hosting takes HTTP and WebSocket. Databases and other TCP services are not published outside. No private network exists between applications.
 - The storage catalogue is attached as a file system only on Linux with FUSE, on other systems files are copied before and after the run.
 - Android: containers, databases and the video card are not available; the "power" and "Wi-Fi" conditions require an updated Orbita application and do not work in Termux. The browser extension runs only WebAssembly, text search and the computation of π.
-- A plugin: an archive of up to 64 MiB, up to 256 MiB unpacked, up to 5000 files. Other limitations are in the [guide](https://github.com/nnveter/orbita/blob/v1.13.0/docs/plugins.md#limitations).
+- A plugin: an archive of up to 64 MiB, up to 256 MiB unpacked, up to 5000 files. Other limitations are in the [guide](https://github.com/nnveter/orbita/blob/v1.13.1/docs/plugins.md#limitations).
 - A GitHub rule polls the branch once a minute.
 - Traffic statistics are kept for 24 hours.
 - On Windows resources of programs are limited by a Job Object, in Docker by options of the container; a native program on Linux without a container is itself responsible for keeping to its resources.
@@ -1226,7 +1226,7 @@ For PostgreSQL integration tests specify the address of a separate test database
 **Releasing a version.** GitHub Actions builds and publishes a release ([release.yml](https://github.com/nnveter/orbita/blob/main/.github/workflows/release.yml)):
 
 1. Change the version in `queue.go`, in the image tags `local/cluster-node` and in the guides, describe the changes in `docs/releases/vVERSION.md` and merge everything into `main`.
-2. Assign a tag to this commit and push it: `git tag v1.13.0 && git push origin v1.13.0`.
+2. Assign a tag to this commit and push it: `git tag v1.13.1 && git push origin v1.13.1`.
 
 Then all CI checks run, the programs, the Android application, the Docker image and a ZIP with a checksum are built, and the release appears. If the tag does not match the version, is not on `main` or has no description, the release stops. The Android signing key is in the secret `ANDROID_KEYSTORE_BASE64` of the environment `release`, available only to tags `v*`. A manual run builds a trial bundle with a temporary key and publishes nothing.
 
