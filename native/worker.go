@@ -102,6 +102,9 @@ func run(a *agent) {
 		toolbox.look(30 * time.Minute)
 		node.Tools, node.ToolsAt = toolbox.report()
 		node.ToolNotes = toolbox.noted()
+		if node.Code {
+			node.Managers = readyManagers()
+		}
 		node.Senses = readSenses()
 		if a.benchDue && len(active) == 0 {
 			a.benchDue = false

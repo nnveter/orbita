@@ -19,9 +19,21 @@ declare global {
     on(event: 'close', listener: () => void): () => void;
     readonly files: {
       /** The person chooses in a dialog of Orbita. Empty when they did not.
+       *  `multiple`: up to 100 files; folders are chosen one at a time.
        *  Permission files.read.selected. */
-      pick(options?: { title?: string; types?: string[]; folder?: boolean }): Promise<OrbitaFile[]>;
+      pick(options?: { title?: string; types?: string[]; folder?: boolean; multiple?: boolean }): Promise<OrbitaFile[]>;
+      /** The person chooses or drops files of their computer in a dialog of
+       *  Orbita. They go to "Плагины/NAME OF THE PLUGIN/Загрузки"; resolves when
+       *  all are stored, without those the person cancelled. Needs orbita >=1.12.0
+       *  and the permission files.read.selected. */
+      upload(options?: { title?: string; types?: string[]; multiple?: boolean }): Promise<OrbitaFile[]>;
       info(ids: string | string[]): Promise<OrbitaFile[]>;
+      /** Files and folders the person has left to the plugin for later pages, by
+       *  a mark in the dialogs of `pick` and `upload`. Without those that are
+       *  gone or replaced. Needs orbita >=1.12.0. */
+      granted(): Promise<OrbitaFile[]>;
+      /** Gives them back. Needs orbita >=1.12.0. */
+      forget(ids: string | string[]): Promise<true>;
       /** Files of a chosen folder, up to 1000. */
       list(folder: string): Promise<{ files: OrbitaFile[]; more: boolean }>;
       /** Up to 1 MiB from an offset. */
@@ -38,11 +50,20 @@ declare global {
       /** Starts a tool of this plugin. Files in params must have been chosen or
        *  made by the plugin. Permission tasks.submit. */
       run(tool: string, params?: Record<string, unknown>, options?: { name?: string; requestId?: string }): Promise<{ id: string; kind: 'task' | 'chain' }>;
+      /** Starts up to 100 runs after one question to the person, beside the 30
+       *  runs a minute. A run that could not start is `{ error }` in its place.
+       *  Needs orbita >=1.12.0. */
+      runMany(items: { tool: string; params?: Record<string, unknown>; name?: string; requestId?: string }[]): Promise<({ id: string; kind: 'task' | 'chain'; error?: undefined } | { error: OrbitaError })[]>;
+      /** Programs the tools need and on how many devices they are. Needs orbita
+       *  >=1.12.0 and the permission tasks.submit. */
+      requirements(): Promise<OrbitaRequirement[]>;
     };
     /** Runs of this plugin started by this person. Permission tasks.read. */
     readonly runs: {
       get(id: string): Promise<OrbitaRun>;
-      list(): Promise<OrbitaRun[]>;
+      /** The newest first. For the next ones pass the last run as `before`; the
+       *  limit is 50 by default and 200 at most (orbita >=1.12.0). */
+      list(options?: { before?: OrbitaRun | null; limit?: number }): Promise<OrbitaRun[]>;
       log(id: string): Promise<{ lines: { time: number; stream: 'out' | 'err' | 'sys'; text: string }[]; more: boolean }>;
       /** Permission tasks.cancel. */
       cancel(id: string): Promise<true>;
@@ -65,8 +86,18 @@ declare global {
       /** Opens another page of the plugin in a dialog; resolves with its result. */
       openDialog<T = unknown>(page: string, data?: unknown): Promise<T | null>;
       closeDialog(result?: unknown): Promise<true>;
+      /** Shows the programs with their devices; an administrator can install
+       *  them there. With `tool` only that program. Resolves when it is closed.
+       *  Needs orbita >=1.12.0. */
+      openRequirements(tool?: string): Promise<true>;
       /** Height of the frame in pixels, 200 to 20000. */
       resize(height: number): Promise<true>;
+      /** Keeps the frame as tall as the page; returns how to stop. Do not size
+       *  the page itself in vh. Needs orbita >=1.12.0. */
+      autoHeight(): () => void;
+      /** Scrolls the panel to a height of the page, in pixels from its top.
+       *  Needs orbita >=1.12.0. */
+      scrollTo(y?: number): Promise<true>;
     };
   }
 
@@ -87,9 +118,29 @@ declare global {
   }
   interface OrbitaLook {
     theme: 'light' | 'dark';
+    /** Language of the browser, e.g. "ru" or "en-US". */
     locale: string;
     /** Also set as CSS variables: --orbita-text, --orbita-surface, … */
     colors: Record<'text' | 'muted' | 'surface' | 'background' | 'line' | 'well' | 'accent' | 'accent-text' | 'accent-soft' | 'ok' | 'warn' | 'bad', string>;
+  }
+  interface OrbitaRequirement {
+    /** The name as in environment.tools and what is wanted, e.g. "ffmpeg>=5". */
+    tool: string;
+    title: string;
+    want: string;
+    homepage?: string;
+    /** Only what `purpose` names needs it. */
+    optional: boolean;
+    purpose?: string;
+    /** Devices the person may use, and those of them that have it. */
+    devices: number;
+    found: number;
+    /** Devices the plugin offers a file for; those installing it; those that failed. */
+    installable: number;
+    preparing: number;
+    failed: number;
+    /** The person may agree to an installation. */
+    canInstall: boolean;
   }
   interface OrbitaFile {
     /** ID of a file, or "folder:PATH". */
@@ -119,7 +170,11 @@ declare global {
     files?: OrbitaFile[];
     created: number;
     finished?: number;
+    /** Of a group. `step`, `message` and `metrics` above are then of its running
+     *  parts: the most common step, the first message, sums of the numbers. */
     parts?: { total: number; done: number; running: number; failed: number };
+    /** Up to 50 parts running now (orbita >=1.12.0). */
+    live?: { part: string; progress?: number; step?: string; message?: string; metrics?: Record<string, number> }[];
     stages?: { id: string; name?: string; state: string; error?: string }[];
   }
   interface OrbitaError extends Error {

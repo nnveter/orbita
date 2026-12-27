@@ -22,6 +22,9 @@ import (
 
 const pluginUsage = `cluster plugin check FOLDER|FILE.zip        check a package here, without Main
 cluster plugin pack FOLDER [-o FILE.zip]   make the archive of a plugin
+cluster plugin dev FOLDER [-files DIR]     open its pages here, with files of DIR
+                                           and made-up runs, and follow changes
+cluster plugin dev FOLDER -install         also install every change on Main
 cluster plugin list                        installed plugins
 cluster plugin show ID                     tools, permissions, versions, devices
 cluster plugin preview SOURCE              what installing would mean
@@ -40,6 +43,7 @@ SOURCE is owner/repo, an address of github.com, FILE.zip or a FOLDER.
   -path FOLDER     folder of the plugin in the repository
   -connection ID   access to a private repository, from the panel
   -yes             agree to the permissions shown
+  -port N          port of cluster plugin dev (default: any free one)
   -other-source    allow another source than the plugin came from
 
 Tools run like templates: cluster run template:PLUGIN:TOOL -p NAME=VALUE.
@@ -61,6 +65,9 @@ func pluginCLI(args []string) {
 	yes := f.Bool("yes", false, "agree to the permissions")
 	other := f.Bool("other-source", false, "allow another source")
 	data := f.Bool("data", false, "with settings and data")
+	dataDir := f.String("files", "", "")
+	port := f.Int("port", 0, "port of plugin dev")
+	toMain := f.Bool("install", false, "plugin dev: install changes on Main")
 	output := f.String("o", "", "file for the archive")
 	params := paramFlags{}
 	f.Var(params, "p", "setting name=value")
@@ -99,7 +106,17 @@ func pluginCLI(args []string) {
 	if err != nil || u.Scheme != "https" && !(u.Scheme == "http" && localHost(u.Hostname())) {
 		log.Fatal("use https://host, or http:// only for this computer")
 	}
+	if cmd == "dev" && !*toMain {
+		need(1)
+		fail(pluginDev(pos[0], *dataDir, *port, nil, false))
+		return
+	}
 	c := runClient{u.String(), token("ADMIN")}
+	if cmd == "dev" {
+		need(1)
+		fail(pluginDev(pos[0], *dataDir, *port, &c, *yes))
+		return
+	}
 	do := func(action string, r pluginRequest, version int, out any) {
 		id := ""
 		if len(pos) > 0 && action != "plugin-preview" && action != "plugin-install" {

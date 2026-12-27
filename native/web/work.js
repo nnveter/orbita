@@ -400,7 +400,7 @@ async function templateAct(what) {
     if (left.length && err) err.textContent = left.map(errText).join('\n');
   }
 }
-const trialWarning = () => ask('Пробный запуск', 'Программа будет действительно выполнена для одного файла, части или набора параметров, включая отправку писем, запись в базы данных и обращения к внешним системам. Результат сохранится отдельно, расписание и уведомления не применяются.', 'Запустить пробу');
+const trialWarning = () => ask('Пробный запуск', 'Программа выполняется в полном объёме для одного файла, части или набора параметров, включая отправку писем, запись в базы данных и обращения к внешним системам. Результат сохранится отдельно, расписание и уведомления не применяются.', 'Запустить пробу');
 // started leads to what a launch has made.
 function started(out) {
   if (out.Chain) {
@@ -441,7 +441,7 @@ function accessDialog(t) {
   const names = { view: 'Просмотр', run: 'Запуск', edit: 'Изменение', publish: 'Публикация' };
   formModal(
     'Доступ к шаблону',
-    `<form class="grid"><div class="tableWrap"><table class="files access"><thead><tr><th>Пользователь</th>${Object.values(names).map((n) => `<th>${n}</th>`).join('')}</tr></thead><tbody>${users.map((u) => `<tr><td>${esc(u.Name)}</td>${Object.entries(names).map(([k, n]) => `<td><input type="checkbox" data-who="${esc(u.ID)}" value="${k}" aria-label="${esc(u.Name)}: ${n}" ${t.Access?.[u.ID]?.includes(k) ? 'checked' : ''}></td>`).join('')}</tr>`).join('')}</tbody></table></div><p class="hint">Право «Просмотр» открывает доступ к исходному коду, право «Запуск» — только к параметрам. Пользователям без права на собственный код доступны лишь утверждённые версии.</p><div class="actions"><button class="primary">Сохранить</button></div></form>`,
+    `<form class="grid"><div class="tableWrap"><table class="files access"><thead><tr><th>Пользователь</th>${Object.values(names).map((n) => `<th>${n}</th>`).join('')}</tr></thead><tbody>${users.map((u) => `<tr><td>${esc(u.Name)}</td>${Object.entries(names).map(([k, n]) => `<td><input type="checkbox" data-who="${esc(u.ID)}" value="${k}" aria-label="${esc(u.Name)}: ${n}" ${t.Access?.[u.ID]?.includes(k) ? 'checked' : ''}></td>`).join('')}</tr>`).join('')}</tbody></table></div><p class="hint">Право «Просмотр» открывает доступ к исходному коду, право «Запуск» — только к параметрам. Пользователям без права на собственный код доступны только утверждённые версии.</p><div class="actions"><button class="primary">Сохранить</button></div></form>`,
     async () => {
       const Access = {};
       for (const x of $('modalBody').querySelectorAll('[data-who]:checked')) (Access[x.dataset.who] ||= []).push(x.value);

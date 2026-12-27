@@ -1,0 +1,413 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Разработка плагина</title>
+<link rel="icon" href="data:,">
+<style>
+:root { color-scheme: light; --paper: light-dark(#f4f5f7, #0d0f13); --surface: light-dark(#fff, #14171d); --ink: light-dark(#15171c, #e8eaef); --muted: light-dark(#646a76, #9aa1ae); --line: light-dark(#e4e6ea, #232731); --well: light-dark(#eceef2, #1d2129); --accent: light-dark(#3d3bf3, #8f8dff); --accent-ink: light-dark(#fff, #0d0f13); --accent-soft: light-dark(#ecebfe, #212048); --ok: light-dark(#13835a, #52d3a3); --warn: light-dark(#a86a0c, #f0be5a); --bad: light-dark(#cf3745, #ff7d88); font: 500 14px/1.5 'Segoe UI', system-ui, sans-serif; color: var(--ink); background: var(--paper); }
+:root[data-theme='dark'] { color-scheme: dark; }
+* { box-sizing: border-box; }
+body { margin: 0; padding: 0 16px 16px; }
+[hidden] { display: none !important; }
+#bar { position: sticky; top: 0; z-index: 1; display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; padding: 10px 0; background: var(--paper); border-bottom: 1px solid var(--line); margin-bottom: 14px; }
+#bar b { overflow-wrap: anywhere; }
+button, select, input { font: inherit; color: inherit; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 6px 12px; }
+button { cursor: pointer; }
+button.primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+#problem { white-space: pre-wrap; padding: 12px 14px; border: 1px solid var(--bad); border-radius: 10px; color: var(--bad); margin: 0 0 14px; font: 13px/1.5 ui-monospace, Consolas, monospace; overflow-wrap: anywhere; }
+iframe { display: block; width: 100%; height: calc(100dvh - 220px); min-height: 420px; border: 0; background: var(--paper); user-select: none; }
+#log { margin-top: 16px; border-top: 1px solid var(--line); }
+#log pre { max-height: 240px; overflow: auto; margin: 0; font: 12px/1.6 ui-monospace, Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
+#log .bad { color: var(--bad); }
+summary { padding: 8px 0; cursor: pointer; color: var(--muted); }
+dialog { width: min(560px, calc(100vw - 24px)); max-height: calc(100dvh - 48px); border: 1px solid var(--line); border-radius: 14px; background: var(--surface); color: var(--ink); padding: 20px; }
+dialog.page { width: min(960px, calc(100vw - 24px)); }
+dialog.page iframe { height: 60dvh; min-height: 200px; background: var(--surface); }
+dialog::backdrop { background: rgb(8 10 14 / 0.38); }
+dialog h2 { font-size: 18px; margin: 0 0 12px; overflow-wrap: anywhere; }
+dialog label { display: flex; gap: 10px; padding: 7px 0; overflow-wrap: anywhere; }
+dialog .row { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
+.muted { color: var(--muted); }
+#toast { position: fixed; bottom: 20px; left: 50%; translate: -50%; background: var(--ink); color: var(--paper); padding: 10px 16px; border-radius: 10px; }
+</style>
+</head>
+<body>
+<header id="bar"><b id="name">Загрузка…</b><select id="page" aria-label="Страница"></select><button id="theme">Сменить тему</button><button id="again">Перезагрузить</button><span class="muted">Запуски и установка программ имитируются</span></header>
+<p id="problem" role="alert" hidden></p>
+<main id="stage"></main>
+<details id="log" open><summary>Вызовы страницы</summary><pre></pre></details>
+<p id="toast" role="status" hidden></p>
+<script>
+'use strict';
+// Plays the panel and Main for a page of a plugin: the same messages and the
+// same refusals, with files of a folder and runs that are made up.
+const $ = (id) => document.getElementById(id);
+const OWN = { 'files.pick': 'files.read.selected', 'files.upload': 'files.read.selected' }; // answered by the panel
+const ask = async (path, init) => {
+  const r = await fetch('/dev/' + path, { ...init, headers: { 'X-Orbita-Dev': '1' } });
+  const v = await r.json();
+  if (!r.ok) throw Error(v.error);
+  return v;
+};
+const refuse = (message, code = 'error') => Object.assign(Error(message), { code });
+let state = null,
+  host = null;
+const store = new Map(), // as Main keeps it, until this tab is closed
+  runs = new Map(),
+  given = new Set(),
+  kept = new Set(), // left to the plugin; until this tab is closed
+  folders = [];
+
+function log(text, bad) {
+  const box = $('log').querySelector('pre'),
+    row = document.createElement('div');
+  row.textContent = new Date().toLocaleTimeString('ru-RU') + '  ' + text;
+  row.className = bad ? 'bad' : '';
+  box.append(row);
+  while (box.childElementCount > 500) box.firstChild.remove();
+  box.scrollTop = box.scrollHeight;
+}
+let toastTimer;
+function toast(text) {
+  $('toast').textContent = text;
+  $('toast').hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => ($('toast').hidden = true), 3200);
+}
+// dialog resolves with what read gives when the main button is pressed.
+function dialog(title, body, action, read) {
+  return new Promise((ok) => {
+    const d = document.createElement('dialog'),
+      h = document.createElement('h2'),
+      row = document.createElement('div'),
+      no = document.createElement('button');
+    let result = null;
+    h.textContent = title;
+    row.className = 'row';
+    no.textContent = action ? 'Отмена' : 'Закрыть';
+    no.onclick = () => d.close();
+    row.append(no);
+    if (action) {
+      const yes = document.createElement('button');
+      yes.className = 'primary';
+      yes.textContent = action;
+      yes.onclick = () => ((result = read ? read() : true), d.close());
+      row.append(yes);
+    }
+    d.append(h, body, row);
+    d.onclose = () => (d.remove(), ok(result));
+    document.body.append(d);
+    d.showModal();
+  });
+}
+function keepRow() {
+  const row = document.createElement('label');
+  row.append(Object.assign(document.createElement('input'), { type: 'checkbox' }), 'Сохранить доступ после закрытия страницы');
+  return row;
+}
+const words = (text) => Object.assign(document.createElement('p'), { textContent: text });
+
+function look() {
+  const probe = document.createElement('i'),
+    colors = {};
+  document.body.append(probe);
+  for (const [name, own] of Object.entries({ text: 'ink', muted: 'muted', surface: 'surface', background: 'paper', line: 'line', well: 'well', accent: 'accent', 'accent-text': 'accent-ink', 'accent-soft': 'accent-soft', ok: 'ok', warn: 'warn', bad: 'bad' })) {
+    probe.style.color = `var(--${own})`;
+    colors[name] = getComputedStyle(probe).color;
+  }
+  probe.remove();
+  return { theme: document.documentElement.dataset.theme || 'light', locale: navigator.language || 'ru', colors };
+}
+
+/* Files */
+const parent = (p) => p.split('/').slice(0, -1).join('/');
+const inside = (f) => folders.some((x) => !x || parent(f.path) === x || parent(f.path).startsWith(x + '/'));
+async function file(id) {
+  const f = (await ask('files')).find((x) => x.id === id);
+  if (!f || (!given.has(id) && !inside(f))) throw refuse('Файл не выбран для этой страницы');
+  return f;
+}
+const address = (id) => `${state.facts.pages[0].url.split('/a/')[0]}/f/${id.split('/').map(encodeURIComponent).join('/')}`;
+const fits = (types, name) => !types?.length || types.includes(name.split('.').pop().toLowerCase());
+const save = (name, body) => ask('save?name=' + encodeURIComponent(name), { method: 'POST', body });
+const grant = (list) => (list.forEach((f) => given.add(f.id)), list);
+const home = () => 'Плагины/' + state.facts.context.plugin.name.replaceAll('/', '-');
+
+/* Runs */
+const over = (r) => !['pending', 'running'].includes(r.state);
+function checkRun(item) {
+  const t = state.facts.context.tools.find((x) => x.id === item.tool);
+  if (!t) throw refuse('Инструмент плагина не найден или недоступен');
+  const names = new Set((t.params || []).map((p) => p.name));
+  for (const k of Object.keys(item.params || {})) if (!names.has(k)) throw refuse('У инструмента нет параметра ' + k);
+  for (const p of t.params || []) {
+    const v = item.params?.[p.name];
+    if (p.required && p.default === undefined && (v === undefined || v === '')) throw refuse(`Заполните «${p.title || p.name}»`);
+    if (p.type === 'secret' && v) throw refuse('Секрет выбирает пользователь: откройте форму инструмента (ui.openTool)');
+    if (p.type === 'file' && v && !String(v).startsWith('folder:') && !given.has(v) && !inside({ path: String(v).replace(/^\w+\//, '') })) throw refuse(`Файл для «${p.title || p.name}» не выбран пользователем`);
+  }
+  return t;
+}
+async function start(item) {
+  const t = checkRun(item);
+  const old = [...runs.values()].find((r) => item.requestId && r.requestId === item.requestId);
+  if (old) return { id: old.id, kind: old.kind };
+  const plan = (await ask('runs'))[item.tool] || {};
+  const seconds = Math.max(0, plan.seconds ?? 2),
+    began = Date.now();
+  const r = { requestId: item.requestId, plan, id: crypto.randomUUID().replaceAll('-', '').slice(0, 26).toUpperCase(), kind: t.kind, name: item.name || t.name, tool: item.tool, version: 1, state: 'running', progress: 0, created: Math.floor(began / 1000) };
+  runs.set(r.id, r);
+  const timer = setInterval(async () => {
+    if (over(r)) return clearInterval(timer);
+    r.progress = Math.min(1, (Date.now() - began) / 1000 / (seconds || 0.01));
+    if (r.progress < 1) return;
+    clearInterval(timer);
+    const names = plan.files || [];
+    const list = await ask('files').catch(() => []);
+    if (over(r)) return; // cancelled meanwhile
+    const missing = names.filter((n) => !list.some((f) => f.path === n));
+    r.finished = Math.floor(Date.now() / 1000);
+    r.state = plan.error || missing.length ? 'failed' : 'done';
+    r.error = plan.error || (missing.length ? 'runs.json: нет файлов ' + missing.join(', ') : undefined);
+    r.output = plan.output || '';
+    if (r.state === 'done') r.files = names.map((n) => list.find((f) => f.path === n));
+    log(`запуск ${r.tool}: ${r.state === 'done' ? 'завершён' : r.error}`, r.state !== 'done');
+  }, 200);
+  return { id: r.id, kind: r.kind };
+}
+function run(id, whole = true) {
+  const r = runs.get(id);
+  if (!r) throw refuse('Запуск не найден');
+  const { plan, requestId, ...x } = r;
+  if (whole) grant(x.files || []);
+  return structuredClone(x);
+}
+
+function openFrame(box, page, data, finish) {
+  const frame = document.createElement('iframe');
+  frame.setAttribute('sandbox', 'allow-scripts');
+  frame.title = page.name;
+  let port = null;
+  const watches = new Map(),
+    say = (m) => port?.postMessage(m);
+  const calls = {
+    async 'files.pick'(p) {
+      const all = await ask('files');
+      const list = p.folder ? [...new Set(['', ...all.map((f) => parent(f.path))])].map((x) => ({ id: 'folder:' + x, name: x.split('/').pop() || 'Хранилище', path: x, size: 0, folder: true })) : all.filter((f) => fits(p.types, f.name));
+      const body = document.createElement('div');
+      if (!list.length) body.append(words('Подходящие файлы отсутствуют. Папка с примерами задаётся флагом -files.'));
+      list.forEach((f, i) => {
+        const row = document.createElement('label'),
+          box = Object.assign(document.createElement('input'), { type: p.multiple && !p.folder ? 'checkbox' : 'radio', name: 'f', value: i });
+        row.append(box, f.path || f.name);
+        body.append(row);
+      });
+      const keep = keepRow();
+      body.append(keep);
+      const got = await dialog(p.title || 'Файлы', body, list.length && 'Выбрать', () => [...body.querySelectorAll('[name=f]:checked')].map((x) => list[x.value]));
+      if (keep.firstChild.checked) for (const f of got || []) kept.add(f.id);
+      for (const f of got || []) if (f.folder) folders.push(f.path);
+      return grant(got || []);
+    },
+    async 'files.upload'(p) {
+      const input = Object.assign(document.createElement('input'), { type: 'file', multiple: !!p.multiple, accept: (p.types || []).map((x) => '.' + x).join(',') });
+      const got = (await dialog(p.title || 'Загрузка с компьютера', input, 'Загрузить', () => [...input.files])) || [];
+      return grant(await Promise.all(got.filter((f) => fits(p.types, f.name)).map((f) => save(`${home()}/Загрузки/${f.name}`, f))));
+    },
+    async 'files.granted'() {
+      return grant((await ask('files')).filter((f) => kept.has(f.id)));
+    },
+    'files.forget': (p) => (p.ids.forEach((x) => (kept.delete(x), given.delete(x))), true),
+    'files.info': (p) => Promise.all(p.ids.map(file)),
+    async 'files.list'(p) {
+      const at = String(p.id).replace(/^folder:/, '');
+      if (!inside({ path: at + '/x' })) throw refuse('Папка не выбрана для этой страницы');
+      const list = (await ask('files')).filter((f) => !at || f.path.startsWith(at + '/'));
+      return { files: list.slice(0, 1000), more: list.length > 1000 };
+    },
+    async 'files.read'(p) {
+      const f = await file(p.id),
+        from = Math.min(p.offset || 0, f.size),
+        to = Math.min(f.size, from + (p.length && p.length < 1 << 20 ? p.length : 1 << 20));
+      const b = to > from ? new Uint8Array(await (await fetch(address(f.id), { headers: { Range: `bytes=${from}-${to - 1}` } })).arrayBuffer()) : new Uint8Array();
+      let s = '';
+      for (let i = 0; i < b.length; i += 32768) s += String.fromCharCode(...b.subarray(i, i + 32768));
+      return { data: btoa(s), offset: from, size: f.size };
+    },
+    'files.url': async (p) => address((await file(p.id)).id),
+    async 'files.save'(p) {
+      const name = String(p.name).split(/[\\/]/).pop();
+      const f = await save(`${home()}/${name}`, p.text ?? Uint8Array.from(atob(p.data), (c) => c.charCodeAt(0)));
+      return grant([f])[0];
+    },
+    async 'files.download'(p) {
+      const f = await file(p.id),
+        a = document.createElement('a');
+      a.href = URL.createObjectURL(await (await fetch(address(f.id))).blob());
+      a.download = f.name;
+      a.click();
+    },
+    'tools.run': start,
+    async 'tools.runMany'(p) {
+      if (!p.items?.length || p.items.length > 100) throw refuse('За один вызов запускается от 1 до 100 задач');
+      const bad = p.items.map((x) => {
+        try {
+          return void checkRun(x);
+        } catch (e) {
+          return { error: { code: 'error', message: e.message, fields: [] } };
+        }
+      });
+      const good = bad.filter((x) => !x).length;
+      if (good && !(await dialog('Требуется подтверждение', words(`Плагин запускает задачи: ${good}.`), 'Разрешить'))) throw refuse('Запуск не подтверждён', 'cancelled');
+      const out = [];
+      for (const [i, x] of p.items.entries()) out.push(bad[i] || (await start(x)));
+      return out;
+    },
+    'tools.requirements': () => state.facts.needs,
+    'runs.get': (p) => run(p.id),
+    'runs.list'(p) {
+      const all = [...runs.keys()].reverse(),
+        at = p.before ? all.indexOf(p.before.id) + 1 : 0;
+      return all.slice(at, at + Math.min(200, p.limit || 50)).map((id) => run(id, false));
+    },
+    'runs.log': (p) => ({ lines: [{ time: run(p.id).created * 1000, stream: 'out', text: run(p.id).output || 'имитация запуска' }], more: false }),
+    'runs.cancel'(p) {
+      run(p.id);
+      const r = runs.get(p.id);
+      if (!over(r)) Object.assign(r, { state: 'cancelled', finished: Math.floor(Date.now() / 1000) });
+      return true;
+    },
+    'runs.watch'(p) {
+      let was = '';
+      const look = () => {
+        const r = runs.has(p.id) ? run(p.id) : { id: p.id, state: 'failed', error: 'Запуск не найден' },
+          now = JSON.stringify(r);
+        if (now !== was) say({ type: 'run', watch: p.watch, run: r });
+        was = now;
+        if (over(r)) clearInterval(watches.get(p.watch));
+      };
+      watches.set(p.watch, setInterval(look, 300));
+      setTimeout(look);
+      return true;
+    },
+    'runs.unwatch': (p) => (clearInterval(watches.get(p.watch)), true),
+    'store.get': (p) => store.get(p.key) ?? null,
+    'store.set': (p) => (store.set(p.key, p.value), true),
+    'store.remove': (p) => (store.delete(p.key), true),
+    'store.keys': () => [...store.keys()],
+    'ui.toast': (p) => (toast(p.text), true),
+    'ui.confirm': async (p) => !!(await dialog(p.title, words(p.text || ''), p.action || 'Продолжить')),
+    'ui.openTool': async (p) => (await dialog('Форма инструмента ' + p.tool, words(JSON.stringify(p.params, null, 1))), true),
+    async 'ui.openRequirements'(p) {
+      const list = state.facts.needs.filter((n) => !p.tool || n.tool === p.tool);
+      if (!list.length) throw refuse('Такой программы нет среди требований плагина');
+      await dialog('Требования к устройствам', words(list.map((n) => n.title).join(', ')));
+      return true;
+    },
+    'ui.openDialog'(p) {
+      const next = state.facts.pages.find((x) => x.id === p.page);
+      if (!next) return null;
+      return new Promise((ok) => {
+        const d = document.createElement('dialog');
+        d.className = 'page';
+        let result = null;
+        document.body.append(d);
+        const f = openFrame(d, next, p.data, (r) => ((result = r), d.close()));
+        d.onclose = () => (f.close(), d.remove(), ok(result));
+        d.showModal();
+      });
+    },
+    'ui.closeDialog': (p) => (finish && setTimeout(() => finish(p.result ?? null)), true),
+    'ui.resize'(p) {
+      frame.style.minHeight = '0';
+      frame.style.height = Math.min(20000, Math.max(200, p.height)) + 'px';
+      return true;
+    },
+    'ui.scrollTo'(p) {
+      const at = frame.getBoundingClientRect(),
+        to = finish ? box : window;
+      to.scrollBy({ top: at.top - (finish ? box.getBoundingClientRect().top : $('bar').offsetHeight) + Math.min(at.height, Math.max(0, p.y)) - 12, behavior: 'instant' });
+      return true;
+    },
+  };
+  async function answer({ data: m }) {
+    if (m?.type !== 'call') return;
+    try {
+      const f = Object.hasOwn(calls, m.method) && calls[m.method],
+        perm = OWN[m.method] || state.facts.methods[m.method];
+      if (!f) throw refuse('Неизвестный вызов ' + m.method);
+      if (perm && !state.facts.context.permissions.includes(perm)) throw refuse('Плагину не разрешено: ' + perm);
+      if (!['ui.resize', 'runs.unwatch'].includes(m.method)) log(`${m.method} ${JSON.stringify(m.params).slice(0, 300)}`);
+      say({ type: 'reply', id: m.id, result: await f(m.params) });
+    } catch (e) {
+      log(`${m.method}: ${e.message}`, true);
+      say({ type: 'reply', id: m.id, error: { code: e.code || 'error', message: e.message, fields: [] } });
+    }
+  }
+  const greet = (e) => {
+    if (e.source !== frame.contentWindow || e.data?.orbita !== 'hello') return;
+    port?.close();
+    const ch = new MessageChannel();
+    port = ch.port1;
+    port.onmessage = answer;
+    frame.contentWindow.postMessage({ orbita: 'connect' }, '*', [ch.port2]);
+    say({ type: 'start', context: { ...state.facts.context, page: page.id, data: data ?? null, look: look() } });
+  };
+  addEventListener('message', greet);
+  frame.src = page.url;
+  box.append(frame);
+  return {
+    look: () => say({ type: 'look', look: look() }),
+    close() {
+      removeEventListener('message', greet);
+      watches.forEach((x) => clearInterval(x));
+      port?.close();
+      frame.remove();
+    },
+  };
+}
+
+function open() {
+  const page = state.facts.pages.find((x) => x.id === $('page').value) || state.facts.pages[0];
+  host?.close();
+  host = null;
+  if (page) host = openFrame($('stage'), page, null, null);
+  else $('stage').textContent = 'У плагина нет страниц.';
+}
+$('page').onchange = open;
+$('again').onclick = open;
+$('theme').onclick = () => {
+  document.documentElement.dataset.theme = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
+  host?.look();
+};
+(async () => {
+  for (;;) {
+    try {
+      const next = await ask('state?after=' + (state?.turn ?? ''));
+      const same = next.turn === state?.turn;
+      state = next;
+      const problem = next.error || next.facts?.problem || '';
+      $('problem').hidden = !problem;
+      $('problem').textContent = problem;
+      if (same || !next.facts) {
+        if (!next.facts) await new Promise((r) => setTimeout(r, 300));
+        continue;
+      }
+      $('name').textContent = `${next.facts.context.plugin.name} ${next.facts.context.plugin.version}`;
+      const was = $('page').value;
+      $('page').replaceChildren(...next.facts.pages.map((x) => new Option(x.name + (x.dialog ? ' (окно)' : ''), x.id)));
+      if (next.facts.pages.some((x) => x.id === was)) $('page').value = was;
+      if (!next.error) open();
+    } catch {
+      $('problem').hidden = false;
+      $('problem').textContent = 'Команда cluster plugin dev остановлена.';
+      await new Promise((r) => setTimeout(r, 1000));
+    }
+  }
+})();
+</script>
+</body>
+</html>

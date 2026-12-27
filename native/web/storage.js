@@ -313,7 +313,7 @@ function usageSection() {
 <ul class="usageList">${all.map((x) => `<li><i style="--h:${x.h}"></i><span><b>${x.t}</b><small>${x.d}</small></span><span class="num"><b>${size(x.size)}</b><small>${x.stored !== x.size ? `с копиями ${size(x.stored)}` : count(x.n, 'запись', 'записи', 'записей')}</small></span></li>`).join('') || '<li><span style="grid-column: 1 / -1">Хранилище пусто.</span></li>'}</ul></div>
 ${items('Versions', 'Прежние версии', '<p class="hint">Отметка «без файла» указывает на удалённый файл с сохранённой версией.</p>', (x) => `<tr><td><b>${esc(x.Name)}</b>${x.Lost ? ' <span class="warnTag">без файла</span>' : ''}${who(x)}</td><td>${size(x.Size)}</td><td class="muted">заменена ${ago(x.Time)}</td><td><div class="ops"><button class="ghost" data-fver="${x.ID}">Вернуть</button><button class="ghost danger" data-fverdel="${x.ID}">Удалить</button></div></td></tr>`, '<button class="danger" data-fverdel="">Удалить все версии</button>')}
 ${items('Uploads', 'Незавершённые загрузки', '', (x) => `<tr><td><b>${esc(x.Name)}</b>${who(x)}</td><td>${size(x.Size)}</td><td class="muted">начата ${ago(x.Time)}</td><td><div class="ops"><button class="ghost danger" data-fupdel="${x.ID}">Удалить</button></div></td></tr>`)}
-${items('Code', 'Код и сборки', '<p class="hint">Программа хранится, пока на неё ссылается хотя бы одна запись. При удалении стираются также связанные завершённые задачи, цепочки и прежние версии проектов.</p>', codeRow, u.Code.Free ? `<button class="danger" data-fcodedel="" data-n="${u.Code.Free}">Удалить неиспользуемое, ${size(u.Code.FreeSize)}</button>` : '')}
+${items('Code', 'Код и сборки', '<p class="hint">Программа хранится, пока на неё ссылается хотя бы одна запись. При удалении удаляются также связанные завершённые задачи, цепочки и прежние версии проектов.</p>', codeRow, u.Code.Free ? `<button class="danger" data-fcodedel="" data-n="${u.Code.Free}">Удалить неиспользуемое, ${size(u.Code.FreeSize)}</button>` : '')}
 ${u.Away?.length ? `<div class="block"><div class="head"><h2>Удалённые данные на отключённых устройствах</h2></div><p class="hint">Копии удаляются при подключении устройства. При окончательном отключении записи допускается удалить.</p><div class="hostlist">${u.Away.map((x) => `<div class="hostrow"><div class="who"><b><span>${esc(x.Device)}</span></b><small>${count(x.Count, 'часть', 'части', 'частей')}, ${size(x.Size)}</small></div><div></div><div class="ops">${may('storage.manage') ? `<button class="ghost danger" data-faway="${esc(x.Device)}">Прекратить ожидание</button>` : ''}</div></div>`).join('')}</div></div>` : ''}
 ${lost ? `<div class="block"><div class="head"><h2>Неучтённые данные</h2></div><p class="hint">Данные не удаляются автоматически. После восстановления Main из резервной копии перед удалением проверьте наличие всех файлов.</p><div class="hostlist">${u.Unknown.map((x) => `<div class="hostrow"><div class="who"><b><span>${esc(x.Device)}</span></b><small>${count(x.Count, 'часть', 'части', 'частей')}, ${size(x.Size)}</small></div><div></div><div class="ops"><button class="ghost danger" data-funknown="${esc(x.Device)}" ${x.Online ? '' : 'disabled title="Устройство не в сети"'}>Удалить с устройства</button></div></div>`).join('')}</div></div>` : ''}`;
 }
@@ -333,7 +333,7 @@ function devicesSection() {
       const tag = node ? groupTag(node, groups) : '';
       const pct = Math.min(100, (100 * d.StoredMiB) / Math.max(1, d.DiskMiB));
       return `<div class="hostrow"><div class="who"><b><i class="dot ${d.Draining || d.Maintenance ? 'paused' : 'idle'}"></i><span title="${esc(d.Name)}">${esc(d.Name)}</span></b><div class="sub">${tag}<small>${[d.Shared ? 'для пользователей' : ''].filter(Boolean).join(', ')}</small></div></div>
-<div class="meters"><div class="track thin"><span class="seg" style="left:0;width:${pct}%;--h:200"></span></div><small class="muted">${gib(d.StoredMiB)} из ${gib(d.DiskMiB)}, файлов ${d.Files}</small>${storeState(d) ? statusTag(storeState(d)) : ''}${d.Blocked ? '<small class="badText">Перенести данные некуда: подключите другой компьютер или бакет S3. Единственные копии с устройства не удаляются.</small>' : ''}${!d.Draining && d.Unknown ? `<small class="warnText">лишних данных ${gib(d.UnknownMiB)}, список ниже</small>` : ''}</div>
+<div class="meters"><div class="track thin"><span class="seg" style="left:0;width:${pct}%;--h:200"></span></div><small class="muted">${gib(d.StoredMiB)} из ${gib(d.DiskMiB)}, файлов ${d.Files}</small>${storeState(d) ? statusTag(storeState(d)) : ''}${d.Blocked ? '<small class="badText">Место для переноса отсутствует: подключите другой компьютер или бакет S3. Единственные копии с устройства не удаляются.</small>' : ''}${!d.Draining && d.Unknown ? `<small class="warnText">лишних данных ${gib(d.UnknownMiB)}, список ниже</small>` : ''}</div>
 <div class="ops">${node ? `<button class="ghost" data-fdevset="${esc(d.Name)}">${icon('settings', 16)}Настроить</button>` : ''}${holderButton(d.Name, d.Draining, d.Maintenance)}</div></div>`;
     })
     .join('');
@@ -570,6 +570,9 @@ function queueUploads(items) {
   pumpUploads();
   renderUploads();
 }
+// uploadFor stores files of the computer and tells which got there. One that
+// failed is waited for while the person may still try it again.
+const uploadFor = (files, dir) => Promise.all(files.map((file) => new Promise((settle) => queueUploads([{ file, path: joinPath(dir, file.name), settle }])))).then((list) => list.filter((f) => f?.ID));
 function pumpUploads() {
   while (uploadsActive < 2) {
     const u = uploads.find((x) => x.state === 'wait');
@@ -603,6 +606,7 @@ async function runUpload(u) {
         if (u.state === 'cancel') return dropUpload(u); // while Main was answering
         await sendFrom(u, offset);
         u.state = 'done';
+        u.settle?.(u.stored);
         return;
       } catch (e) {
         // A refusal stays a refusal; only a broken connection is worth another try.
@@ -627,6 +631,7 @@ function dropUpload(u) {
 }
 function cancelUpload(u) {
   u.state = 'cancel';
+  u.settle?.(null);
   u.xhr?.abort();
   dropUpload(u);
 }
@@ -634,6 +639,7 @@ function cancelUpload(u) {
 function stopUploads() {
   for (const u of uploads) {
     if (u.state === 'run' || u.state === 'wait') u.state = 'cancel';
+    u.settle?.(null);
     u.xhr?.abort();
   }
   uploads.length = 0;
@@ -657,7 +663,8 @@ function sendFrom(u, offset) {
     xhr.onload = () => {
       if (xhr.status === 200) {
         try {
-          u.path = JSON.parse(xhr.responseText).Name || u.path; // the name asked for may have been taken
+          u.stored = JSON.parse(xhr.responseText);
+          u.path = u.stored.Name || u.path; // the name asked for may have been taken
         } catch {}
         return resolve();
       }
@@ -1348,7 +1355,7 @@ const fsClick = {
     await api('storage/s3-key-delete', { Name: d.fs3del });
     toast('Ключ удалён');
   },
-  fscrub: async () => (await api('storage/scrub', {}), toast('Проверка целостности запущена, ход виден в этом разделе')),
+  fscrub: async () => (await api('storage/scrub', {}), toast('Проверка целостности запущена, ход отображается в этом разделе')),
   fdevset: (d) => storeDialog(d.fdevset),
   fout: (d) => outDialog(d.fout, d.bucket),
   async fmaintoff(d) {
@@ -1430,7 +1437,11 @@ const fsClick = {
     renderUploads();
   },
   uclear() {
-    for (const u of uploads) if (u.state === 'done' || u.state === 'cancel' || u.state === 'error') u.state = 'hidden';
+    for (const u of uploads)
+      if (u.state === 'done' || u.state === 'cancel' || u.state === 'error') {
+        u.settle?.(null); // a failed one is not tried again
+        u.state = 'hidden';
+      }
     renderUploads();
   },
 };

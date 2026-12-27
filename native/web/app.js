@@ -82,7 +82,7 @@ const audits = {
   'standby-ready': 'Резервный Main готов',
   'standby-lost': 'Резервных Main не осталось',
   'gateway-lost': 'Шлюз не отвечает',
-  'gateway-back': 'Шлюз снова на связи',
+  'gateway-back': 'Связь со шлюзом восстановлена',
   'gateway-issue': 'Новый шлюз',
   'gateway-device': 'Шлюз на устройстве',
   'gateway-revoke': 'Отзыв ключа шлюза',
@@ -337,11 +337,14 @@ const sheet = (title, html, state) => {
   markSelected();
 };
 const modal = (title, html) => show($('modal'), title, html);
-function ask(title, body, action) {
+// ask: a step that destroys or takes something away has a red button.
+const mildSteps = /^(Установить|Разрешить|Запустить|Повторить|Выполнить|Начать|Продолжить|Утвердить|Вернуть|Переустановить|Восстановить)/;
+function ask(title, body, action, danger = !mildSteps.test(action)) {
   const el = $('confirm');
   $('question').textContent = title;
   $('consequence').textContent = body;
   $('yes').textContent = action;
+  $('yes').className = danger ? 'danger' : 'primary';
   el.returnValue = '';
   el.showModal();
   return new Promise((ok) => el.addEventListener('close', () => ok(el.returnValue === 'yes'), { once: true }));
@@ -1618,7 +1621,7 @@ document.addEventListener('click', async (e) => {
       });
     if (what === 'schedule')
       return (
-        formModal('Повторять по расписанию', `<form class="grid">${j.Series ? '<label class="check"><input type="checkbox" id="sdAll" checked>Повторять всю серию, а не только этот вариант</label>' : ''}${schedFields()}<div class="actions"><button class="primary">Создать</button></div></form>`, async () => {
+        formModal('Повторять по расписанию', `<form class="grid">${j.Series ? '<label class="check"><input type="checkbox" id="sdAll" checked>Повторять всю серию вместо одного варианта</label>' : ''}${schedFields()}<div class="actions"><button class="primary">Создать</button></div></form>`, async () => {
           await act('schedule', { ID: id, WholeSeries: !!$('sdAll')?.checked, ...readSched() });
           closeLayer($('modal'));
           toast('Расписание создано');
@@ -1935,7 +1938,7 @@ ${removal('docker')}`;
       .map(([k, [t, ic, d]]) => `<label><input type="radio" name="pOS" value="${k}" ${k === os ? 'checked' : ''}><span>${icon(ic, 22)}<b>${t}</b><small>${d}</small></span></label>`)
       .join('')}</div>
 ${notes.length ? `<p class="fit wait">${notes.join(' ')}</p>` : ''}
-${c.local ? `<p class="fit wait">Панель открыта по локальному адресу, поэтому подключится только этот компьютер.${o.shared ? ' Общий токен пригодится здесь лишь для нескольких агентов на нём.' : ''}${other ? ' Телефону он недоступен.' : ''} Для других устройств откройте панель по публичному адресу Main.</p>` : ''}
+${c.local ? `<p class="fit wait">Панель открыта по локальному адресу, поэтому подключится только этот компьютер.${o.shared ? ' Общий токен применим только к нескольким агентам на нём.' : ''}${other ? ' Телефону он недоступен.' : ''} Для других устройств откройте панель по публичному адресу Main.</p>` : ''}
 <div id="pairPanel" class="pairPanel">${panel}</div>
 <div class="pairWait" id="pairWait"><span class="spinner" aria-hidden="true"></span>${o.shared ? 'Ожидание подключения устройств' : `Ожидание подключения: ${esc(o.name)}`}…</div>
 <details class="more"><summary>${o.shared ? 'Общий токен' : 'Ключ устройства'}</summary><p class="hint">Включён в установщик и команды. Отображается однократно.</p><div class="keyline"><pre id="secret" class="secret">${esc(key)}</pre><button type="button" class="ghost icon" data-copy="secret" title="Скопировать ключ" aria-label="Скопировать ключ">${icon('copy', 16)}</button></div></details>

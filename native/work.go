@@ -215,6 +215,9 @@ func (q *queue) readManifest(l *launch) error {
 // checkLaunch applies rights, quotas and the rules of tasks. Called with q
 // locked.
 func (q *queue) checkLaunch(r *request, who *Tenant, now time.Time) error {
+	if who != nil {
+		r.Owner = who.ID // whose files the plugin is checked against
+	}
 	if err := q.checkPlugin(r); err != nil { // names the programs of parts
 		return err
 	}

@@ -185,10 +185,71 @@ dependencies:
       windows-amd64:
         url: https://example.com/exiftool-13.zip
         sha256: 64 шестнадцатеричные цифры
-        exe: exiftool.exe          # внутри .zip или .tar.gz
+        exe: exiftool.exe          # внутри .zip, .tar.gz или .tar.xz
 ```
 
-Проверка запускает уже установленную программу с одним безобидным аргументом и не может выполнить код плагина. Найденная программа добавляется в `PATH`, её путь передаётся в `TOOL_EXIFTOOL`. Указывайте в `install` только файлы, которые разрешено распространять, и их лицензию.
+Проверка запускает уже установленную программу с одним безобидным аргументом и не может выполнить код плагина. С Орбиты 1.12:
+
+- **`check.codes`** — коды, с которыми программа отвечает на вопрос о версии: `codes: [0, 1]`. Без поля подходит только 0. С другими кодами обязателен `pattern`.
+- **`check.arg: ""`** — запуск без аргументов. Так проверяется только файл из `install`, установленный с согласия администратора; копии в `PATH` и `paths` без аргумента не запускаются. Без поля `arg` передаётся `--version`.
+- **AppImage** — один файл без распаковки: `url: https://…/tool.AppImage`, а `exe: mkvmerge` задаёт имя, под которым он сохраняется. FUSE не нужен: Орбита передаёт `APPIMAGE_EXTRACT_AND_RUN=1`, файл распаковывает себя при каждом запуске.
+- **`optional: true`** с `purpose` — программа нужна не всем инструментам. Карточка показывает, что без неё недоступно.
+- **`packages`** — имя пакета для менеджеров `winget`, `brew`, `apt`, `dnf`, `pacman`, `zypper`, `apk`: `packages: {apt: mkvtoolnix, winget: MoritzBunkus.MKVToolNix}`. Администратор ставит его одной кнопкой на все устройства. Для FFmpeg, Git, ImageMagick, Pandoc и Tesseract Орбита знает пакеты сама, описывать их не нужно. Версию определяет репозиторий системы, пакет остаётся после удаления плагина. В Linux агенту нужны права root или `sudo` без пароля; winget недоступен агенту, запущенному как служба.
+- **`hint`** — как установить программу вручную, по системам. Показывается администратору для устройств без программы.
+- **`variants`** — другие сборки для той же платформы. Вариант предлагается устройству, которому подходят `gpu` (`nvidia`, `amd`, `intel`) и `tools` (программы, которые Орбита находит сама, например `cuda>=12`). Администратор выбирает сборку и соглашается на конкретный файл.
+- **Ссылки в архивах** сохраняются, если не ведут за пределы архива. В Windows без права на ссылки вместо них создаются копии файлов.
+
+Найденная программа добавляется в `PATH`, её путь передаётся в `TOOL_EXIFTOOL`. Указывайте в `install` только файлы, которые разрешено распространять, и их лицензию.
+
+```yaml
+  - tool: whisper-cli
+    title: whisper.cpp
+    license: MIT
+    optional: true
+    purpose: распознавание речи
+    hint: {darwin: brew install whisper-cpp}
+    check: {command: whisper-cli, pattern: 'version: (\d+\.\d+\.\d+)'}
+    install:
+      windows-amd64:
+        url: https://example.com/whisper-x64.zip
+        sha256: 64 шестнадцатеричные цифры
+        exe: Release/whisper-cli.exe
+        variants:
+          - title: CUDA
+            gpu: nvidia
+            tools: ["cuda>=12"]
+            url: https://example.com/whisper-cuda.zip
+            sha256: 64 шестнадцатеричные цифры
+            exe: Release/whisper-cli.exe
+```
+
+**Программа по условию.** Требование может зависеть от параметров и прошлых этапов, отдельный этап на каждый движок не нужен:
+
+```yaml
+environment:
+  tools:
+    - "python>=3.9"
+    - "whisper-cli>=1.9 when params.engine == 'whisper'"
+    - "eac3to when stages.probe.json.codec == 'dts'"
+```
+
+Условие пишется после слова `when` так же, как у этапов. Если оно ложно, требование не действует.
+
+**Много параметров.** Обычно они приходят в переменных `PARAM_*`, их вместе с остальными не больше 64. С `environment: {params_file: true}` все параметры, кроме секретов, лежат в файле JSON, путь к нему — в `CLUSTER_PARAMS`:
+
+```python
+params = json.load(open(os.environ["CLUSTER_PARAMS"], encoding="utf-8"))
+```
+
+Программа плагина не видит переменные окружения агента: ей передаются только системные, `CLUSTER_*`, `PARAM_*`, `PLUGIN_*`, `TOOL_*` и указанные в шаблоне. Для значений, общих для всех запусков, используйте `settings`.
+
+Инструмент только для одной системы ограничивает `resources.os: windows` в шаблоне (`windows`, `linux`, `darwin`). Ограничение показывается в карточке плагина.
+
+### Ход работы и папки
+
+- **Доля этапа.** `weight: 8` у этапа цепочки — его доля в общем ходе относительно остальных, без поля 1. Пропущенные этапы и те, что точно не запустятся по условию, не учитываются.
+- **Группа частей.** Страница получает `step` (самый частый этап частей), `message` (от первой части), `metrics` (сумма чисел: так складывается скорость) и `live` — до 50 работающих частей по отдельности.
+- **Перенос папки.** `files: {do: move, from: ["folder:…"], to: …, tree: true}` сохраняет подпапки, так же работает `copy`. Без `tree` все файлы попадают прямо в `to`.
 
 ## Разрешения
 
@@ -222,24 +283,66 @@ const data = JSON.parse(await orbita.files.text(done.files[0].id));
 
 | Группа | Вызовы |
 |---|---|
-| `files` | `pick`, `info`, `list`, `read`, `text`, `url` (для `<img>`, `<video>`, с диапазонами), `save`, `download` |
-| `tools` | `run` |
+| `files` | `pick` (с `multiple: true` — до 100 файлов), `upload` (с компьютера), `granted`, `forget`, `info`, `list`, `read`, `text`, `url` (для `<img>`, `<video>`, с диапазонами), `save`, `download` |
+| `tools` | `run`, `runMany` (до 100 запусков с одним подтверждением), `requirements` (какие программы нужны и на скольких устройствах они есть) |
 | `runs` | `get`, `list`, `log`, `watch`, `wait`, `cancel` |
 | `store` | `get`, `set`, `remove`, `keys` |
-| `ui` | `toast`, `confirm`, `openTool` (обычная форма), `openDialog`, `closeDialog`, `resize` |
+| `ui` | `toast`, `confirm`, `openTool` (обычная форма), `openDialog`, `closeDialog`, `openRequirements` (программы и их установка), `autoHeight`, `resize`, `scrollTo` |
 
 Ошибка вызова — `OrbitaError` с полями `code` и `fields`.
+
+`files.upload`, `files.pick` с `multiple`, `files.granted`, `files.forget`, `tools.runMany`, `tools.requirements`, продолжение `runs.list`, `ui.openRequirements`, `ui.autoHeight` и `ui.scrollTo` появились в Орбите 1.12: укажите `requires.orbita: ">=1.12.0"`.
+
+```js
+orbita.ui.autoHeight();                          // фрейм следует за высотой содержимого
+const lacking = (await orbita.tools.requirements()).filter((x) => !x.found);
+if (lacking.length) await orbita.ui.openRequirements(lacking[0].tool);
+const files = await orbita.files.upload({ types: ['mkv', 'mp4'], multiple: true });
+
+const started = await orbita.tools.runMany(files.map((f) => ({ tool: 'encode', params: { source: f.id }, name: f.name })));
+const refused = started.filter((x) => x.error);  // остальные уже в очереди
+
+const page = await orbita.runs.list({ limit: 100 });
+const older = await orbita.runs.list({ limit: 100, before: page.at(-1) });
+```
+
+**Доступ к файлам.** Выбранный файл доступен до закрытия страницы. В окне выбора пользователь может отметить «Сохранить доступ после закрытия страницы»: тогда файл или папка доступны и дальше, а `files.granted()` возвращает их список. Отозвать доступ можно в карточке плагина или вызовом `files.forget(ids)`. Удаление плагина и смена источника отзывают всё. Если файл перезаписан, его нужно выбрать снова: доступ даётся к версии. Папка от этого не зависит.
+
+**Язык.** `look.locale` — язык браузера пользователя, например `ru` или `en-US`. Сама панель на русском.
 
 **Что учесть при сборке**
 
 - Подключайте скрипты и стили файлами с относительными путями. Встроенные `<script>`, `eval`, загрузка с CDN, `fetch` и WebSocket запрещены политикой страницы. В Vite укажите `base: './'`.
+- Отправка `<form>` запрещена: обрабатывайте нажатие кнопки (`type="button"`), а не событие `submit`.
+- С `ui.autoHeight()` не задавайте высоту в `vh`: фрейм подстраивается под страницу, а не наоборот.
 - `localStorage`, cookies и IndexedDB недоступны: используйте `orbita.store`.
 - Цвета темы приходят в переменных `--orbita-text`, `--orbita-surface`, `--orbita-accent` и других; `data-theme` на `<html>` — `light` или `dark`. Смену темы сообщает `orbita.on('look', …)`.
 - Из пакета отдаются только веб-файлы: HTML, CSS, JS, JSON, картинки, шрифты, медиа, WASM. Скрипты и шаблоны инструментов странице недоступны.
 - Секрет страница передать не может: откройте форму инструмента через `ui.openTool`.
 - После обновления, выключения или смены прав открытые страницы закрываются с предложением открыть заново.
 
-Пределы: 20 вызовов в секунду, 30 запусков в минуту, сообщение до 512 КиБ, чтение до 1 МиБ за вызов, сохранение до 16 МиБ.
+Пределы: 20 вызовов в секунду, 30 запусков в минуту (`runMany` — отдельно, до 100 за вызов), сообщение до 512 КиБ, чтение до 1 МиБ за вызов, сохранение до 16 МиБ.
+
+## Разработка и отладка
+
+```sh
+cluster plugin dev resize -files примеры     # страницы в браузере, Main не нужен
+cluster plugin dev resize -install           # и установка каждого изменения на Main
+```
+
+Команда проверяет пакет при каждом сохранении и заново открывает страницу. Ошибки `plugin.yaml` и шаблонов показываются над ней. SDK, политика безопасности и разрешения — те же, что в Орбите, а Main заменён заглушкой:
+
+- **Файлы** берутся из папки `-files`. Загруженные и сохранённые страницей лежат во временной папке до остановки команды.
+- **Запуски условные:** программы не выполняются. Результат описывает `runs.json` в папке `-files`; без него запуск через 2 секунды успешно завершается без файлов.
+
+```json
+{
+  "bitrate": { "seconds": 5, "files": ["bitrate.json"] },
+  "encode": { "seconds": 1, "error": "Нет места на диске" }
+}
+```
+
+С `-install` настоящие инструменты проверяются на Main (`-server`, `CLUSTER_ADMIN_TOKEN`). Согласие спрашивается один раз и снова при новых разрешениях. Каждая такая версия заменяет предыдущую из разработки, если на той нет незавершённых задач; обычные версии остаются. Используйте отдельный Main: код из папки сразу выполняется на его устройствах. Готовый стенд с Main, базой и двумя агентами в контейнерах — [`native/examples/dev-stand`](../native/examples/dev-stand).
 
 ## Публикация
 
@@ -259,6 +362,7 @@ cluster plugin update ID | rollback ID 1.0.0 | enable ID | disable ID | reinstal
 cluster plugin settings ID -p NAME=VALUE   # меняет названные, остальные сохраняет; NAME= — по умолчанию
 cluster plugin remove ID [-data]
 cluster plugin pack FOLDER [-o FILE.zip]
+cluster plugin dev FOLDER [-files DIR] [-port N] [-install]
 ```
 
 API — тот же `POST /work` с ключом администратора или пользователя. Ошибки приходят в общем формате: код 400 с текстом, код 422 со списком `Errors`.
@@ -272,6 +376,7 @@ API — тот же `POST /work` с ключом администратора и
 | `plugin-rollback` | `ID`, `Version` — номер `N` из списка версий |
 | `plugin-settings` | `ID`, `Plugin`: `Settings`, `AutoCheck`, `AutoUpdate`, `Previews`. `Settings` заменяет весь набор: неназванные поля возвращаются к значениям по умолчанию. С `Merge: true` они сохраняются |
 | `plugin-access` | `ID` и `Plugin.Changed`: `{"ПОЛЬЗОВАТЕЛЬ": {"run:frame": true, "view": false}}` — меняет только названные права; либо `Plugin.Access`: `{"ПОЛЬЗОВАТЕЛЬ": ["run:frame"], "*": ["run"]}` — заменяет весь список |
+| `plugin-given`, `plugin-forget` | `ID`; для отзыва `Plugin.Files` — ID файлов и `folder:ПУТЬ`, без списка отзывается всё. Только свои файлы |
 | `plugin-tool-install`, `plugin-tool-remove` | `ID`, `Plugin`: `Tool`, `Device`, `Hash` |
 | `plugin-remove`, `plugin-purge` | `ID`, `Plugin.Data` |
 

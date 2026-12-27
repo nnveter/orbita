@@ -327,7 +327,7 @@ func (q *queue) checkParts(r *request, who *Tenant) error {
 		fail := func(err error) error { return bad("Манифест, часть " + p.ID + ": " + err.Error()) }
 		if who != nil {
 			if t.GPU && !who.GPU {
-				return fail(bad("использование видеокарты не разрешено для учётной записи"))
+				return bad("Использование видеокарты не разрешено для учётной записи. Доступ предоставляет администратор")
 			}
 			if t.Target != "" && !q.Shared[t.Target] {
 				return fail(bad("устройство " + t.Target + " недоступно для задач пользователей"))

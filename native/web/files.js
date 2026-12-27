@@ -112,7 +112,7 @@ async function syncAct(what, id) {
   const r = autoState.syncs.find((x) => x.ID === id);
   if (what === 'edit') return syncDialog(r);
   if (what === 'look') return syncLook(r);
-  if (what === 'allow' && !(await ask('Разрешить удаление?', (r.Report?.Error || 'Изменения предусматривают удаление большого числа файлов.') + ' Файлы попадут в корзину.', 'Разрешить'))) return;
+  if (what === 'allow' && !(await ask('Разрешить удаление?', (r.Report?.Error || 'Изменения предусматривают удаление большого числа файлов.') + ' Файлы попадут в корзину.', 'Разрешить', true))) return;
   if (what === 'delete' && !(await ask('Удалить синхронизацию?', 'Файлы на устройстве и в хранилище сохраняются.', 'Удалить'))) return;
   await work('sync-' + what, { ID: id });
   toast({ pause: 'Синхронизация приостановлена', resume: 'Синхронизация продолжена', delete: 'Синхронизация удалена', allow: 'Удаление разрешено один раз' }[what]);
@@ -146,7 +146,7 @@ function lifePlan(r, plan, save) {
     'Файлы, затрагиваемые правилом',
     `<form class="grid"><p>${plan.Files ? `<b>${count(plan.Files, 'файл', 'файла', 'файлов')}</b>, ${size(plan.Bytes)}: ${lifeDo[r.Do]}${r.To ? ` в «${esc(r.To)}»` : ''}.` : 'Подходящие файлы отсутствуют.'}${plan.Kept ? ` Будет сохранено необходимых: ${plan.Kept}.` : ''}</p>
 ${plan.Items.length ? `<div class="tableWrap logTable"><table class="files access"><thead><tr><th>Файл</th><th>Возраст</th><th>Размер</th></tr></thead><tbody>${plan.Items.map((x) => `<tr><td>${esc(x.Name)}${x.Keep ? `<small class="warnText">останется: ${esc(x.Keep)}</small>` : ''}</td><td>${count(x.Age, 'день', 'дня', 'дней')}</td><td>${size(x.Size)}</td></tr>`).join('')}</tbody></table></div>` : ''}
-${save || !r.Confirmed ? `<p class="hint">Правило проверяет файлы раз в час.${r.Do === 'delete' ? ` Удалённое хранится в корзине ${data.Storage?.TrashDays || 7} дней.` : ''}</p><div class="actions">${save ? '<button type="button" class="ghost" data-lifeback>Назад</button>' : ''}<button class="primary">${save ? 'Сохранить и включить' : 'Подтвердить'}</button></div>` : ''}</form>`,
+${save || !r.Confirmed ? `<p class="hint">Правило проверяет файлы раз в час.${r.Do === 'delete' ? ` Удалённые файлы хранятся в корзине ${data.Storage?.TrashDays || 7} дней.` : ''}</p><div class="actions">${save ? '<button type="button" class="ghost" data-lifeback>Назад</button>' : ''}<button class="primary">${save ? 'Сохранить и включить' : 'Подтвердить'}</button></div>` : ''}</form>`,
     async () => {
       const { Name, Folder, Exts, Match, Days, Do, To, KeepResults, Disabled } = r;
       await work('life-save', { ID: r.ID || '', Life: { Name, Folder, Exts, Match, Days, Do, To, KeepResults, Disabled, Confirmed: true } });

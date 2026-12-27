@@ -81,11 +81,56 @@
     for (let i = 0; i < b.length; i += 32768) s += String.fromCharCode(...b.subarray(i, i + 32768));
     return btoa(s);
   };
+  /* autoHeight tells the panel the height of the page whenever it changes:
+     one message at a time, and the last height always gets there. */
+  let follow = null;
+  function autoHeight() {
+    if (follow) return follow.stop;
+    const root = document.documentElement,
+      style = document.createElement('style');
+    let sent = 0,
+      busy = false;
+    const height = () => Math.ceil(root.getBoundingClientRect().height);
+    const tell = async () => {
+      if (busy || !follow) return;
+      busy = true;
+      while (follow && height() !== sent) {
+        const next = height();
+        // Past the tallest frame the page scrolls by itself.
+        root.style.overflowY = next > 20000 ? '' : 'hidden';
+        let rest = 60;
+        try {
+          await call('ui.resize', { height: next });
+          sent = next;
+        } catch {
+          rest = 1000; // too many calls: it goes with the next turn
+        }
+        await new Promise((ok) => setTimeout(ok, rest));
+      }
+      busy = false;
+    };
+    // A page as tall as its frame would never let the frame shrink.
+    style.textContent = 'html, body { height: auto !important; min-height: 0 !important; }';
+    document.head.append(style);
+    const watch = new ResizeObserver(tell);
+    follow = {
+      stop() {
+        if (!follow) return;
+        follow = null;
+        watch.disconnect();
+        style.remove();
+        root.style.overflowY = '';
+      },
+    };
+    watch.observe(root);
+    return follow.stop;
+  }
   const over = (r) => !['pending', 'running'].includes(r.state);
 
   const runs = {
     get: (id) => call('runs.get', { id }),
-    list: () => call('runs.list'),
+    /* list continues after the last run of an earlier answer. */
+    list: ({ before = null, limit = 50 } = {}) => call('runs.list', { before: before && { id: before.id, created: before.created }, limit }),
     log: (id) => call('runs.log', { id }),
     cancel: (id) => call('runs.cancel', { id }),
     /* watch calls back with every change of a run and returns how to stop. */
@@ -132,7 +177,10 @@
     },
     files: Object.freeze({
       pick: (options = {}) => call('files.pick', options),
+      upload: (options = {}) => call('files.upload', options),
       info: (ids) => call('files.info', { ids: [].concat(ids) }),
+      granted: () => call('files.granted'),
+      forget: (ids) => call('files.forget', { ids: [].concat(ids) }),
       list: (folder) => call('files.list', { id: folder }),
       read: async (id, offset = 0, length = 0) => {
         const r = await call('files.read', { id, offset, length });
@@ -157,7 +205,12 @@
       save: (name, data) => call('files.save', typeof data === 'string' ? { name, text: data } : { name, data: base64(data) }),
       download: (id) => call('files.download', { id }),
     }),
-    tools: Object.freeze({ run: (tool, params = {}, options = {}) => call('tools.run', { tool, params, name: options.name || '', requestId: options.requestId || crypto.getRandomValues(new Uint32Array(4)).join('-') }) }),
+    tools: Object.freeze({ run: (tool, params = {}, options = {}) => call('tools.run', { tool, params, name: options.name || '', requestId: options.requestId || crypto.getRandomValues(new Uint32Array(4)).join('-') }),
+      /* runMany asks the person once and starts up to 100 runs. What cannot
+         start comes back as { error } in its place. */
+      runMany: async (items) => (await call('tools.runMany', { items: items.map((x) => ({ tool: x.tool, params: x.params || {}, name: x.name || '', requestId: x.requestId || crypto.getRandomValues(new Uint32Array(4)).join('-') })) })).map((x) => (x.error ? { error: new OrbitaError(x.error) } : x)),
+      requirements: () => call('tools.requirements'),
+    }),
     runs: Object.freeze(runs),
     store: Object.freeze({
       get: (key) => call('store.get', { key }),
@@ -171,7 +224,10 @@
       openTool: (tool, params = {}) => call('ui.openTool', { tool, params }),
       openDialog: (page, data = null) => call('ui.openDialog', { page, data }),
       closeDialog: (result = null) => call('ui.closeDialog', { result }),
+      openRequirements: (tool = '') => call('ui.openRequirements', { tool }),
       resize: (height) => call('ui.resize', { height }),
+      autoHeight,
+      scrollTo: (y = 0) => call('ui.scrollTo', { y }),
     }),
   });
 })();
