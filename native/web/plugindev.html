@@ -303,7 +303,7 @@ function openFrame(box, page, data, finish) {
     'ui.openTool': async (p) => (await dialog('Форма инструмента ' + p.tool, words(JSON.stringify(p.params, null, 1))), true),
     async 'ui.openRequirements'(p) {
       const list = state.facts.needs.filter((n) => !p.tool || n.tool === p.tool);
-      if (!list.length) throw refuse('Такой программы нет среди требований плагина');
+      if (!list.length) throw refuse('Программа отсутствует среди требований плагина');
       await dialog('Требования к устройствам', words(list.map((n) => n.title).join(', ')));
       return true;
     },

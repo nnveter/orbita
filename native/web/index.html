@@ -134,7 +134,7 @@
             </div>
           </div>
           <div class="tableWrap" role="region" aria-label="Задачи" tabindex="0">
-            <table class="jobs full"><thead><tr><th>Задача</th><th>Статус</th><th>Устройство</th><th>Ресурсы</th><th class="prioCol">Приоритет</th><th>Создана</th><th>Время</th></tr></thead><tbody id="jobList"></tbody></table>
+            <table class="jobs full"><thead><tr><th>Задача</th><th>Статус</th><th>Устройство</th><th>Ресурсы</th><th class="prioCol">Приоритет</th><th>Создана</th><th>Время</th><th class="rowOps"><span class="sr">Действия</span></th></tr></thead><tbody id="jobList"></tbody></table>
           </div>
           <div id="pager" class="pager"></div>
           </div>
@@ -175,6 +175,7 @@
         </section>
 
         <section id="view-log" class="view" hidden>
+          <div class="toolbar"><div class="tools"><label class="field search"><span data-icon="search"></span><input type="search" id="auditQuery" placeholder="Поиск по журналу" aria-label="Поиск по журналу" /></label></div></div>
           <div class="tableWrap" role="region" aria-label="Журнал действий" tabindex="0">
             <table class="audit"><thead><tr><th>Время</th><th>Инициатор</th><th>Действие</th><th>Объект</th><th>Адрес</th></tr></thead><tbody id="auditList"></tbody></table>
           </div>

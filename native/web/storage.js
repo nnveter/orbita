@@ -22,7 +22,7 @@ const size = (b) => (b < 1024 ? `${b} Б` : b < 1048576 ? `${nf(b / 1024, b < 10
 const download = async (body) => {
   // The browser would show an error page in place of the panel.
   const f = body.IDs?.length === 1 && !body.Folders?.length && storedItems.get(body.IDs[0])?.file;
-  if (f && f.Available < 1) throw new Error(`Файл сейчас недоступен: устройства с его данными не в сети${f.Away?.length ? ' (' + f.Away.join(', ') + ')' : ''}`);
+  if (f && f.Available < 1) throw new Error(`Файл недоступен: устройства с его данными не в сети${f.Away?.length ? ' (' + f.Away.join(', ') + ')' : ''}`);
   location.href = (await api('storage/link', body)).URL;
 };
 
@@ -165,7 +165,7 @@ ${trash ? `<button class="ghost danger" data-fempty ${data.Storage?.Totals?.Tras
   const selBar = sel.size
     ? `<div class="selbar"><b>Выбрано: ${sel.size}</b>${
         trash
-          ? `<button class="ghost" data-fbulk="restore">${icon('undo', 16)}Восстановить</button><button class="ghost danger" data-fbulk="purge">${icon('trash', 16)}Удалить навсегда</button>`
+          ? `<button class="ghost" data-fbulk="restore">${icon('undo', 16)}Восстановить</button><button class="ghost danger" data-fbulk="purge">${icon('trash', 16)}Удалить безвозвратно</button>`
           : `${selectionFixed(sel) ? '' : `<button class="ghost" data-fbulk="move">${icon('folder', 16)}Переместить</button>`}<button class="ghost" data-fbulk="copy">${icon('copy', 16)}Копировать</button><button class="ghost" data-fbulk="zip">${icon('download', 16)}Скачать</button>${selectionInS3(sel) ? '' : '<button class="ghost" data-fbulk="copies">Число копий</button>'}${selectionFixed(sel) ? '' : `<button class="ghost danger" data-fbulk="delete">${icon('trash', 16)}Удалить</button>`}`
       }<span class="grow"></span><button class="ghost" data-fbulk="clear">Снять выбор</button></div>`
     : '';
@@ -370,7 +370,7 @@ function holderState(drain, maint, until, stored, bucket = false, extra = 0) {
 }
 // holderButton returns a device or bucket to service, or takes it out.
 function holderButton(holder, drain, maint, bucket = '') {
-  if (maint) return `<button class="ghost" data-fmaintoff="${esc(holder)}" title="Возобновить хранение">Вернуть</button>${bucket ? '' : `<button class="ghost danger" data-fdrain="${esc(holder)}" data-on="1">Очистить навсегда</button>`}`;
+  if (maint) return `<button class="ghost" data-fmaintoff="${esc(holder)}" title="Возобновить хранение">Вернуть</button>${bucket ? '' : `<button class="ghost danger" data-fdrain="${esc(holder)}" data-on="1">Очистить безвозвратно</button>`}`;
   if (drain) return bucket ? `<button class="ghost" data-fs3drain="${bucket}" data-on="0">Вернуть</button>` : `<button class="ghost" data-fdrain="${esc(holder)}" data-on="0">Вернуть</button>`;
   return `<button class="ghost" data-fout="${esc(holder)}" data-bucket="${bucket}">Вывести</button>`;
 }
@@ -1054,7 +1054,7 @@ async function fileAction(act, folder, id, f) {
     const cur = data.Storage.Folders?.find((x) => x.Path === id)?.Replicas || '';
     return formModal(
       'Число копий: ' + baseName(id),
-      `<form class="grid"><label>Копий на разных компьютерах<input id="fsetCopies" type="number" min="0" max="${data.Storage?.MaxCopies || 10}" value="${cur}" placeholder="Как у родительской папки"></label><p class="hint">Применяется к файлам папки и вложенных папок, в том числе загруженным ранее. Main создаёт недостающие копии и удаляет избыточные.</p><div class="actions"><button class="primary">Сохранить</button></div></form>`,
+      `<form class="grid"><label>${titled('Копий на разных компьютерах', 'Применяется к файлам папки и вложенных папок, в том числе загруженным ранее. Main создаёт недостающие копии и удаляет избыточные.')}<input id="fsetCopies" type="number" min="0" max="${data.Storage?.MaxCopies || 10}" value="${cur}" placeholder="Как у родительской папки"></label><div class="actions"><button class="primary">Сохранить</button></div></form>`,
       async () => {
         await fsApi({ Action: 'folder-settings', Path: id, Replicas: +$('fsetCopies').value || 0 });
         closeLayer($('modal'));
@@ -1065,7 +1065,7 @@ async function fileAction(act, folder, id, f) {
   if (act === 'share')
     return formModal(
       'Публичная ссылка',
-      `<form class="grid"><div class="cols"><label>Срок действия, дней<input id="shDays" type="number" min="0" max="365" value="7"></label><label>Пароль<input id="shPass" type="text" placeholder="Без пароля" autocomplete="off"></label></div><p class="hint">По ссылке ${folder ? 'папка доступна для просмотра и загрузки целиком или по файлам' : 'файл можно скачать'} без входа в панель. Срок 0 означает бессрочную ссылку.</p><div class="actions"><button class="primary">Создать ссылку</button></div></form>`,
+      `<form class="grid"><div class="cols"><label>${titled('Срок действия, дней', 'Значение 0 означает бессрочную ссылку.')}<input id="shDays" type="number" min="0" max="365" value="7"></label><label>Пароль<input id="shPass" type="text" placeholder="Без пароля" autocomplete="off"></label></div><p class="hint">По ссылке ${folder ? 'папка доступна для просмотра и загрузки целиком или по файлам' : 'файл можно скачать'} без входа в панель.</p><div class="actions"><button class="primary">Создать ссылку</button></div></form>`,
       async () => {
         const r = await api('storage/share-create', { IDs: ids, Folder: folder ? id : '', Replicas: +$('shDays').value || 0, Name: $('shPass').value });
         modal('Ссылка создана', `<p class="hint">Ссылка отображается однократно.</p><pre id="shLink" class="secret">${esc(location.origin + r.URL)}</pre><div class="actions"><button class="primary" data-copy="shLink">${icon('copy', 16)}Скопировать</button></div>`);
@@ -1075,7 +1075,7 @@ async function fileAction(act, folder, id, f) {
     const users = (data.Hosting?.Tenants || []).map((t) => t.Name);
     return formModal(
       'Доступ к папке ' + baseName(id),
-      `<form class="grid"><label>Пользователь<input id="grTo" list="grList" required placeholder="Имя пользователя" autocomplete="off"></label><datalist id="grList">${users.map((u) => `<option value="${esc(u)}">`).join('')}</datalist><label class="check"><input type="checkbox" id="grWrite">Разрешить запись: загрузку, перемещение и удаление</label><p class="hint">Пользователь увидит папку в разделе «Доступные мне» и сможет обрабатывать её файлы в задачах. Место учитывается у владельца папки.</p><div class="actions"><button class="primary">Дать доступ</button></div></form>`,
+      `<form class="grid"><label>${titled('Пользователь', 'Папка появляется у пользователя в разделе «Доступные мне», её файлы можно обрабатывать в задачах. Место учитывается у владельца папки.')}<input id="grTo" list="grList" required placeholder="Имя пользователя" autocomplete="off"></label><datalist id="grList">${users.map((u) => `<option value="${esc(u)}">`).join('')}</datalist><label class="check"><input type="checkbox" id="grWrite">Разрешить запись: загрузку, перемещение и удаление</label><div class="actions"><button class="primary">Дать доступ</button></div></form>`,
       async () => {
         await api('storage/grant', { Folder: id, To: $('grTo').value.trim(), Replicas: $('grWrite').checked ? 1 : 0 });
         closeLayer($('modal'));
@@ -1130,7 +1130,7 @@ ${
 }
 ${runsHTML(f)}
 ${f.Source ? '' : `<h3>Распределение по устройствам</h3><div class="byWorker">${(d.Devices || []).map((x) => `<div><b>${esc(x.Device)}</b><span>${count(x.Chunks, 'часть', 'части', 'частей')}${x.Online ? '' : ', не в сети'}</span></div>`).join('') || '<p class="muted">Данные временно хранит Main.</p>'}</div>
-<details class="more"${prev?.chunksOpen ? ' open' : ''}><summary>Части (${chunks.length})</summary><div class="tableWrap"><table class="files chunks"><tbody>${shown.map((c) => `<tr><td>${c.Index}</td><td>${size(c.Size)}</td><td>${(c.Devices || []).map(copy).join('') || '<span class="badText">нет копий на устройствах</span>'}</td></tr>`).join('')}</tbody></table></div>${chunks.length > shown.length ? `<button class="link" data-fallchunks>Показать все ${chunks.length}</button>` : ''}</details>`}
+<details class="more"${prev?.chunksOpen ? ' open' : ''}><summary>Части (${chunks.length})</summary><div class="tableWrap"><table class="files chunks"><tbody>${shown.map((c) => `<tr><td>${c.Index}</td><td>${size(c.Size)}</td><td>${(c.Devices || []).map(copy).join('') || '<span class="badText">копии на устройствах отсутствуют</span>'}</td></tr>`).join('')}</tbody></table></div>${chunks.length > shown.length ? `<button class="link" data-fallchunks>Показать все ${chunks.length}</button>` : ''}</details>`}
 <div class="actions">${d.Writable ? `<button class="ghost danger" data-fone="delete" data-id="${f.ID}">${icon('trash', 16)}Удалить</button><button class="ghost" data-fsharefile="${f.ID}">${icon('share', 16)}Ссылка</button>` : ''}<button class="ghost" data-fget="${f.ID}">${icon('download', 16)}Скачать</button>${can('compute') || role !== 'tenant' ? `<button class="ghost" data-ftemplate="${f.ID}">${icon('copy', 16)}Шаблон</button>` : ''}<button class="primary" data-fjob="${f.ID}">${icon('tasks', 16)}Обработать</button></div>`;
   const scroll = $('sheet').scrollTop;
   if (keep) put($('sheetBody'), html);
@@ -1156,6 +1156,38 @@ ${f.Source ? '' : `<h3>Распределение по устройствам</h
     };
 }
 
+// csvRows splits a table by its own separator, commas or the semicolons of
+// Russian Excel, and keeps quoted fields whole.
+function csvRows(text, sep, most) {
+  text = text.replace(/^\uFEFF/, '');
+  if (!sep) {
+    const first = text.split(/\r?\n/, 1)[0].replace(/"[^"]*"/g, '');
+    sep = [';', ',', '\t', '|'].map((s) => [first.split(s).length, s]).sort((a, b) => b[0] - a[0])[0][1];
+  }
+  const rows = [];
+  let row = [],
+    cell = '',
+    quoted = false;
+  const endRow = () => {
+    row.push(cell);
+    if (row.length > 1 || cell) rows.push(row);
+    row = [];
+    cell = '';
+  };
+  for (let i = 0; i < text.length && rows.length < most; i++) {
+    const c = text[i];
+    if (quoted) {
+      if (c !== '"') cell += c;
+      else if (text[i + 1] === '"') (cell += c), i++;
+      else quoted = false;
+    } else if (c === '"' && !cell) quoted = true;
+    else if (c === sep) row.push(cell), (cell = '');
+    else if (c === '\n') endRow();
+    else if (c !== '\r') cell += c;
+  }
+  if (rows.length < most) endRow();
+  return rows;
+}
 // renderPreview shows text, CSV as a table and JSON formatted, with a
 // button for the next part.
 function renderPreview(f, p) {
@@ -1164,8 +1196,7 @@ function renderPreview(f, p) {
   const next = p.Offset + new TextEncoder().encode(p.Text).length;
   const more = next < f.Size ? `<button class="link more-text" data-fmore="${next}">Показать дальше, осталось ${size(f.Size - next)}</button>` : '';
   if (/\.(csv|tsv)$/i.test(f.Name)) {
-    const sep = /\.tsv$/i.test(f.Name) ? '\t' : ',';
-    const rows = p.Text.split(/\r?\n/).filter(Boolean).slice(0, 300).map((l) => l.split(sep));
+    const rows = csvRows(p.Text, /\.tsv$/i.test(f.Name) ? '\t' : '', 300);
     const head = p.Offset === 0;
     return `<div class="tableWrap preview"><table class="csvtable">${rows.map((r, i) => `<tr>${r.map((c) => (head && !i ? `<th>${esc(c)}</th>` : `<td>${esc(c)}</td>`)).join('')}</tr>`).join('')}</table></div>${more}`;
   }
@@ -1256,10 +1287,10 @@ const fsClick = {
       );
     const s3 = act === 'delete' && selectionInS3(fsState.selected);
     if (act === 'delete' && !(await deleteAsked(ids, folders))) return;
-    if (act === 'purge' && !(await ask('Удалить навсегда?', 'Файлы будут удалены со всех устройств без возможности восстановления.', 'Удалить навсегда'))) return;
+    if (act === 'purge' && !(await ask('Удалить безвозвратно?', 'Файлы будут удалены со всех устройств без возможности восстановления.', 'Удалить безвозвратно'))) return;
     await fsApi({ Action: act, IDs: ids, Folders: folders });
     fsState.selected.clear();
-    toast({ delete: s3 ? 'Удаляется из бакета' : 'Перемещено в корзину', restore: 'Восстановлено', purge: 'Удалено навсегда' }[act]);
+    toast({ delete: s3 ? 'Удаляется из бакета' : 'Перемещено в корзину', restore: 'Восстановлено', purge: 'Удалено безвозвратно' }[act]);
   },
   async fone(d) {
     const s3 = d.fone === 'delete' && selectionInS3([d.id]);
@@ -1269,7 +1300,7 @@ const fsClick = {
     toast(d.fone === 'restore' ? 'Восстановлено' : s3 ? 'Удаляется из бакета' : 'Перемещено в корзину');
   },
   async fempty() {
-    if (!(await ask('Очистить корзину?', 'Файлы будут удалены навсегда со всех устройств.', 'Очистить'))) return;
+    if (!(await ask('Очистить корзину?', 'Файлы будут безвозвратно удалены со всех устройств.', 'Очистить'))) return;
     await fsApi({ Action: 'empty-trash' });
     toast('Корзина очищена');
   },
@@ -1374,7 +1405,7 @@ const fsClick = {
     toast('Хранилище отключено');
   },
   async fdrain(d) {
-    if (d.on === '1' && !(await ask('Очистить ' + d.fdrain + ' навсегда?', 'Данные переносятся на другие компьютеры и удаляются с этого устройства. Единственные копии сохраняются до появления места для переноса.', 'Очистить'))) return;
+    if (d.on === '1' && !(await ask('Очистить ' + d.fdrain + ' безвозвратно?', 'Данные переносятся на другие компьютеры и удаляются с этого устройства. Единственные копии сохраняются до появления места для переноса.', 'Очистить'))) return;
     await api('storage/drain', { Name: d.fdrain, Replicas: +d.on });
     toast(d.on === '1' ? 'Данные переносятся, устройство очищается' : 'Устройство снова хранит данные');
   },
@@ -1533,7 +1564,11 @@ document.addEventListener('drop', async (e) => {
   }
 });
 document.addEventListener('keydown', (e) => {
-  if (view !== 'storage' || e.target.closest('input,textarea,select,[role=menu]') || $('sheet').open || $('modal').open) return;
+  if (view !== 'storage' || e.target.closest('input:not([type=checkbox]),textarea,select,[role=menu]') || $('sheet').open || $('modal').open) return;
+  if (e.key === 'Escape' && fsState.selected.size) {
+    fsState.selected.clear();
+    return renderStorage();
+  }
   if (e.key === 'Delete' && fsState.selected.size) document.querySelector('[data-fbulk=delete],[data-fbulk=purge]')?.click();
   if (e.key === 'Backspace' && fsState.cwd) cd(parentPath(fsState.cwd));
   if ((e.ctrlKey || e.metaKey) && e.key === 'a' && !['access', 'place', 'auto'].includes(fsState.section)) {

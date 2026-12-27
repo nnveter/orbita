@@ -119,7 +119,7 @@ function projectOverview(p) {
     html += `<p class="fit wait">Последнее обновление завершилось ошибкой, действует предыдущая версия. ${esc((last.Error || '').split('\n')[0])} <a href="#hosting/${p.ID}/deployments">Подробности</a></p>`;
   if (s?.Waiting) html += `<p class="fit wait">${esc(s.Waiting)}</p>`;
   if (st && prod)
-    html += `<div class="figures">${figure('Запросы за сутки', nf(st.Requests, 0))}${figure('Посетители', nf(st.Visitors, 0))}${figure('Обычное время ответа', st.Requests ? ms(st.P50) : '—')}${figure('Ошибки сервера', nf(st.ServerErrors, 0), st.ServerErrors ? 'badText' : '')}${figure('Доступность', st.Uptime < 0 ? '—' : nf(st.Uptime, 2) + '%', st.Uptime >= 0 && st.Uptime < 99 ? 'warnText' : '')}</div>${requestChart(st)}`;
+    html += `<div class="figures">${figure('Запросы за сутки', nf(st.Requests, 0))}${figure('Посетители', nf(st.Visitors, 0))}${figure('Медиана ответа', st.Requests ? ms(st.P50) : '—')}${figure('Ошибки сервера', nf(st.ServerErrors, 0), st.ServerErrors ? 'badText' : '')}${figure('Доступность', st.Uptime < 0 ? '—' : nf(st.Uptime, 2) + '%', st.Uptime >= 0 && st.Uptime < 99 ? 'warnText' : '')}</div>${requestChart(st)}`;
   if (prod) {
     const before = (p.Deployments || []).find((d) => d.Target === 'production' && d.State === 'ready' && d.Created < prod.Created);
     html += `<section class="block"><div class="head"><h2>Опубликованная версия</h2>${before ? `<button class="ghost" data-promote="${before.ID}" data-rollback>${icon('undo', 16)}Вернуть предыдущую</button>` : ''}</div><dl class="facts">
@@ -149,7 +149,7 @@ function requestChart(st) {
   const bar = (p, i) => {
     const h = (p.N / top) * H,
       e = (Math.min(p.N, p.C5) / top) * H;
-    const t = `${new Date(p.T * 1000).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' })}: ${count(p.N, 'запрос', 'запроса', 'запросов')}${p.C5 ? `, ошибок сервера ${p.C5}` : ''}${p.N ? `, 95% быстрее ${ms(p.P95)}` : ''}`;
+    const t = `${new Date(p.T * 1000).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' })}: ${count(p.N, 'запрос', 'запроса', 'запросов')}${p.C5 ? `, ошибок сервера ${p.C5}` : ''}${p.N ? `, 95-й процентиль ${ms(p.P95)}` : ''}`;
     return `<g><title>${t}</title><rect class="hit" x="${i * w}" y="0" width="${w}" height="${H}"/>${p.N ? `<rect class="req" x="${i * w + 1}" y="${H - h}" width="${w - 2}" height="${h - e}"/>${e ? `<rect class="err" x="${i * w + 1}" y="${H - e}" width="${w - 2}" height="${e}"/>` : ''}` : ''}</g>`;
   };
   return `<figure class="chart"><figcaption>Запросы за 24 часа <span class="muted">до ${nf(top, 0)} за 15 минут${st.ServerErrors ? ', <span class="badText">красным отмечены ошибки сервера</span>' : ''}</span></figcaption><svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="Запросы за 24 часа: всего ${st.Requests}">${pts.map(bar).join('')}</svg><div class="chartAxis"><span>сутки назад</span><span>12 часов</span><span>сейчас</span></div></figure>`;
@@ -231,7 +231,7 @@ function paintLogs() {
 const envRow = (k = '', v = '') =>
   `<div class="kv"><input class="k" value="${esc(k)}" placeholder="ИМЯ" aria-label="Имя переменной" autocomplete="off" spellcheck="false"><input class="v" type="password" value="${esc(v)}" placeholder="Значение" aria-label="Значение" autocomplete="off" spellcheck="false"><button type="button" class="ghost icon" data-kvshow aria-label="Показать значение" title="Показать">${icon('eye', 16)}</button><button type="button" class="ghost icon danger" data-kvdel aria-label="Удалить" title="Удалить">${icon('trash', 16)}</button></div>`;
 const envBlock = (id, title, hint, env) =>
-  `<section class="block"><div class="head"><h2>${title}</h2></div><p class="hint">${hint}</p><div id="${id}" class="kvs">${Object.entries(env || {}).map(([k, v]) => envRow(k, v)).join('')}</div><button type="button" class="ghost" data-kvadd="${id}">${icon('plus', 16)}Добавить</button></section>`;
+  `<section class="block"><div class="head"><h2>${title} ${tip(hint)}</h2></div><div id="${id}" class="kvs">${Object.entries(env || {}).map(([k, v]) => envRow(k, v)).join('')}</div><button type="button" class="ghost" data-kvadd="${id}">${icon('plus', 16)}Добавить</button></section>`;
 function envTab(p) {
   return `<form id="envForm" class="grid">${envBlock('envAll', 'Для всех версий', 'Доступны при сборке и во время работы. Содержимое файла .env вставляется в поле имени целиком.', p.Env)}${envBlock('envPre', 'Только для предпросмотра', 'Заменяют одноимённые значения в версиях для предпросмотра.', p.PreviewEnv)}
 <div class="actions"><button class="primary">Сохранить и перезапустить</button></div><p class="hint">Приложение перезапускается с новыми значениями. Для статического сайта требуется повторная сборка.</p></form>`;
@@ -247,7 +247,7 @@ const readKV = (id) => {
 
 /* Access and rules */
 const ruleRow = (r = {}) =>
-  `<div class="rule"><input class="from" value="${esc(r.From || '')}" placeholder="/старый-путь/*" aria-label="Откуда" spellcheck="false"><select class="code" aria-label="Действие">${[[308, 'навсегда ведёт на'], [307, 'временно ведёт на'], [200, 'показывает'], ...(r.Code === 301 || r.Code === 302 ? [[r.Code, `код ${r.Code}, ведёт на`]] : [])].map(([v, t]) => opt(v, t, r.Code || 308)).join('')}</select><input class="to" value="${esc(r.To || '')}" placeholder="/новый-путь/*" aria-label="Куда" spellcheck="false"><button type="button" class="ghost icon danger" data-rowdel aria-label="Удалить правило">${icon('trash', 16)}</button></div>`;
+  `<div class="rule"><input class="from" value="${esc(r.From || '')}" placeholder="/старый-путь/*" aria-label="Откуда" spellcheck="false"><select class="code" aria-label="Действие">${[[308, 'постоянно ведёт на'], [307, 'временно ведёт на'], [200, 'показывает'], ...(r.Code === 301 || r.Code === 302 ? [[r.Code, `код ${r.Code}, ведёт на`]] : [])].map(([v, t]) => opt(v, t, r.Code || 308)).join('')}</select><input class="to" value="${esc(r.To || '')}" placeholder="/новый-путь/*" aria-label="Куда" spellcheck="false"><button type="button" class="ghost icon danger" data-rowdel aria-label="Удалить правило">${icon('trash', 16)}</button></div>`;
 const headRow = (h = {}) =>
   `<div class="rule"><input class="path" value="${esc(h.Path || '/*')}" aria-label="Путь" spellcheck="false"><input class="name" value="${esc(h.Name || '')}" placeholder="X-Frame-Options" aria-label="Заголовок" list="headNames" spellcheck="false"><input class="value" value="${esc(h.Value || '')}" placeholder="Пустое значение удаляет заголовок" aria-label="Значение" spellcheck="false"><button type="button" class="ghost icon danger" data-rowdel aria-label="Удалить заголовок">${icon('trash', 16)}</button></div>`;
 function rulesTab(p) {
@@ -287,7 +287,7 @@ const cronPresets = [['*/5 * * * *', 'каждые 5 минут'], ['*/15 * * * 
 const cronRow = (c = {}, run) =>
   `<div class="rule cron"><input class="path" value="${esc(c.Path || '')}" placeholder="/api/cron" aria-label="Путь" spellcheck="false"><input class="when" value="${esc(c.Cron || '0 3 * * *')}" list="cronList" aria-label="Расписание" spellcheck="false"><label class="check"><input type="checkbox" class="on" ${c.Paused ? '' : 'checked'}>Включено</label><small class="muted">${run?.Last ? `${run.Error ? `<span class="badText">${esc(run.Error)}</span>` : `ответ <b class="${run.Code >= 400 || !run.Code ? 'badText' : 'okText'}">${run.Code || 'не получен'}</b> за ${ms(run.MS)}`}, ${ago(run.Last)}` : run?.Next ? 'следующий запрос ' + stamp(run.Next) : ''}</small><button type="button" class="ghost icon danger" data-rowdel aria-label="Удалить">${icon('trash', 16)}</button></div>`;
 function cronTab(p) {
-  return `<form id="cronForm" class="grid"><p class="hint">Запросы к страницам проекта отправляются с заголовком <code>X-Orbita-Cron</code>, недоступным посетителям. Формат расписания: минута, час, день месяца, месяц, день недели. Время серверное.</p>
+  return `<form id="cronForm" class="grid"><p class="hint">Запросы к страницам проекта отправляются с заголовком <code>X-Orbita-Cron</code>, недоступным посетителям. Формат расписания: минута, час, день месяца, месяц, день недели. Используется время сервера.</p>
 <div id="cronRows" class="rules">${(p.Crons || []).map((c, i) => cronRow(c, p.CronRuns?.[i])).join('') || cronRow()}</div>
 <datalist id="cronList">${cronPresets.map(([v, t]) => `<option value="${v}">${t}</option>`).join('')}</datalist>
 <button type="button" class="ghost" data-rowadd="cron">${icon('plus', 16)}Добавить</button>
@@ -310,7 +310,7 @@ ${setRow('Токен GitHub', '', `<input id="gToken" type="password" placeholde
       : ''
   }
 <section class="setSection"><header><h2>Уведомления</h2><p>Публикации, ошибки сборки и недоступность сайта.</p></header><div class="setRows">
-${setRow('Куда сообщать', 'Входящий адрес Slack, Discord или Mattermost. Для Telegram: <code>https://api.telegram.org/bot…/sendMessage?chat_id=…</code>', `<input id="gNotify" type="url" value="${esc(p.Notify || '')}" placeholder="https://…" autocomplete="off">`, 'gNotify')}
+${setRow('Адрес уведомлений', 'Входящий адрес Slack, Discord или Mattermost. Для Telegram: <code>https://api.telegram.org/bot…/sendMessage?chat_id=…</code>', `<input id="gNotify" type="url" value="${esc(p.Notify || '')}" placeholder="https://…" autocomplete="off">`, 'gNotify')}
 </div>${p.Notify ? '<div class="row"><button type="button" class="ghost" data-paction="notify-test">Отправить проверочное</button></div>' : ''}</section>
 <div class="actions"><button class="primary">Сохранить</button></div></form>
 <section class="block"><div class="head"><h2>Адрес для публикации</h2>${hook ? '<button class="ghost danger" data-paction="hook-delete">Отключить</button>' : ''}</div><p class="hint">Запрос на этот адрес запускает публикацию проекта. ${p.Repo ? 'Другая ветка: <code>?branch=имя</code>. ' : ''}Адрес является конфиденциальным.</p>${

@@ -682,7 +682,7 @@ function problem() {
   if (wantsGPU() && d.gpuMode === 'part' && !(+d.vram > 0) && !isPh(d.vram)) return ['Укажите требуемый объём видеопамяти', 'ntVRAM'];
   const gone = d.after.find((id) => !data.Jobs.some((j) => j.ID === id));
   if (gone) return ['Одна из предшествующих задач удалена. Исключите её из списка', 'ntAfter'];
-  if (d.lostEnv.length) return [`Введите заново: ${d.lostEnv.join(', ')}. Такие значения не сохраняются в браузере; рекомендуется использовать секреты`, 'ntEnv'];
+  if (d.lostEnv.length) return [`Повторно введите значения: ${d.lostEnv.join(', ')}. Такие значения не сохраняются в браузере; рекомендуется использовать секреты`, 'ntEnv'];
   return null;
 }
 
@@ -830,7 +830,7 @@ ${isWasm() ? '' : command() + (/\.zip$/i.test(draft.file?.name || draft.module?.
       `<label>Образ<input id="ntImage" data-d="image" value="${esc(draft.image)}" placeholder="Например: python:3.13-slim" autocomplete="off" spellcheck="false"></label><label>Команда<input id="ntImageCmd" data-d="imageCmd" value="${esc(draft.imageCmd)}" placeholder="${{ sweep: 'Например: python -c &quot;print({input}**2)&quot;', each: 'Например: -i /input/{input} /output/{input}' }[draft.scenario] || 'Как в образе'}" autocomplete="off" spellcheck="false"></label><p class="hint">Образ загрузится из реестра на устройствах с Docker. Контейнер читает ${value} из stdin; файлы из папки <code>/output</code> сохранятся в хранилище.${mark}</p>`,
     local: () =>
       profiles.length || draft.profile
-        ? `<label>Программа<select id="ntProfile" data-d="profile">${[...new Set([...profiles, draft.profile].filter(Boolean))].map((p) => opt(p, p + (profiles.includes(p) ? '' : ' (не найдена)'), draft.profile)).join('')}</select></label><p class="hint">Программы установлены владельцами устройств; команда запуска задана там же.</p>`
+        ? `<label>Программа<select id="ntProfile" data-d="profile">${[...new Set([...profiles, draft.profile].filter(Boolean))].map((p) => opt(p, p + (profiles.includes(p) ? '' : ' (не найдена)'), draft.profile)).join('')}</select></label><p class="hint">Программы установлены владельцами устройств; команды запуска заданы в профилях агентов.</p>`
         : `<p class="fit wait" id="ntProfile">Готовые программы на устройствах отсутствуют. Их описывает файл профилей агента (параметр <code>-profiles</code>).</p>`,
   }[draft.prog]();
   return ['Источник программы', '', tabsRow('ntProg', list, draft.prog, 'Источник программы') + body + (canAttach() ? attachField() : '')];
@@ -985,7 +985,7 @@ function sectSize() {
 <label>Память<span class="unitInput"><input id="ntMem" data-gib="mem" ${isPh(draft.mem) ? '' : 'type="number" min="0.125" step="0.125"'} value="${isPh(draft.mem) ? esc(draft.mem) : +(draft.mem / 1024).toFixed(3)}"><span>${isPh(draft.mem) ? 'МиБ' : 'ГиБ'}</span></span></label>
 <label>Диск для временных файлов<span class="unitInput">${ntNum('ntDisk', 'disk', draft.disk, 'min="0" step="0.5"')}<span>ГиБ</span></span></label>
 <label>Ограничение времени<span class="unitInput"><input id="ntTimeout" ${isPh(draft.timeout) ? '' : 'type="number" min="1"'} value="${isPh(draft.timeout) ? esc(draft.timeout) : draft.timeout / u}">${isPh(draft.timeout) ? '<span>с</span>' : `<select id="ntTimeUnit" aria-label="Единица времени">${Object.entries(timeUnits).map(([v, t]) => opt(v, t, u)).join('')}</select>`}</span></label>
-<label>Видеокарта<select id="ntGPU" ${gpuOK && !isWasm() ? '' : 'disabled'}>${opt('none', 'Не нужна', draft.gpuMode)}${opt('part', 'Часть видеопамяти', draft.gpuMode)}${opt('whole', 'Вся карта', draft.gpuMode)}</select></label>
+<label>Видеокарта<select id="ntGPU" ${gpuOK && !isWasm() ? '' : 'disabled'}>${opt('none', 'Не требуется', draft.gpuMode)}${opt('part', 'Часть видеопамяти', draft.gpuMode)}${opt('whole', 'Вся карта', draft.gpuMode)}</select></label>
 ${draft.gpuMode === 'part' ? `<label>Видеопамять<span class="unitInput">${ntNum('ntVRAM', 'vram', draft.vram, 'min="0.5" step="0.5"')}<span>ГиБ</span></span></label>` : ''}</div>
 <p class="hint">${!gpuOK ? 'Видеокарта не входит в установленные лимиты.' : gpus.length ? `Видеокарты в кластере: ${esc(gpus.join('; '))}.` : 'Устройства с доступной видеокартой отсутствуют.'}${draft.gpuMode === 'part' ? ' Объём учитывается при распределении задач; потребление видеопамяти программой не ограничивается.' : ''}</p>${
       gpu
@@ -1361,7 +1361,7 @@ document.addEventListener('click', async (e) => {
       }
       case 'save': {
         const bad = problem();
-        if (bad && !/Введите заново|удалена/.test(bad[0])) return showField(bad[1]);
+        if (bad && !/Повторно введите|удалена/.test(bad[0])) return showField(bad[1]);
         const { Text } = await work('format', { Spec: await savedDoc() });
         return await saveTemplate(Text, draft.tpl, () => ((draft = freshDraft()), saveDrafts()));
       }

@@ -396,7 +396,7 @@ async function needsDialog(plugin, tool) {
     return { ...p, Needs: (p.Needs || []).filter((n) => !tool || n.Tool === tool) };
   };
   let p = await read();
-  if (!p.Needs.length) throw Error('Такой программы нет среди требований плагина');
+  if (!p.Needs.length) throw Error('Программа отсутствует среди требований плагина');
   const manage = may('plugins.manage');
   const d = over('Требования к устройствам: ' + p.Name, `<div class="needsBox"></div>${manage ? '' : '<p class="hint">Установка программ выполняется администратором.</p>'}`);
   const box = d.querySelector('.needsBox'),

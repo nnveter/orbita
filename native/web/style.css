@@ -9550,3 +9550,342 @@ pre.readme {
     }
   }
 }
+
+/* Captions with an explanation behind the button */
+.lblRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.pfield > .lblRow > label {
+  display: block !important;
+  min-width: 0;
+  color: var(--muted);
+  font-size: 13px;
+}
+.lblRow > .tip,
+.check + .tip {
+  height: 18px;
+  width: 18px;
+  margin-block: -1px;
+}
+:is(h2, h4, legend) > .tip {
+  margin-left: 2px;
+}
+/* Check boxes of a form: a group of its own, every note under its box. */
+.switches {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(260px, 100%), 1fr));
+  gap: 14px 20px;
+  align-items: start;
+}
+.pfield.switchField {
+  grid-template-columns: auto minmax(0, 1fr);
+  justify-content: start;
+  align-items: center;
+  gap: 4px 8px;
+  & > .check {
+    max-width: 100%;
+  }
+  & > .tip {
+    justify-self: start;
+  }
+  & > .hint,
+  & > .fieldErr {
+    grid-column: 1 / -1;
+    margin: 0 0 0 28px;
+  }
+}
+.ntSect > .head {
+  margin: 0;
+}
+
+/* Names of any length keep to their place */
+code {
+  &:not(pre code, .setText code) {
+    display: inline-block;
+    max-width: 100%;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+}
+.hostrow .who b > span:not(:has(*)) {
+  display: block;
+}
+.mapNode {
+  white-space: normal;
+  & b > span {
+    min-width: 0;
+  }
+}
+.inspector {
+  grid-template-columns: minmax(0, 1fr);
+  & > * {
+    min-width: 0;
+  }
+}
+.unitInput > select {
+  height: 100%;
+}
+.sheet {
+  width: min(580px, 100%);
+  max-width: 100%;
+}
+#toast {
+  width: max-content;
+}
+p.fit + .figures {
+  margin-top: 20px;
+}
+.figures:has(.tip) {
+  align-items: end;
+}
+@container (width >= 720px) {
+  table.jobs.full .task {
+    min-width: 220px;
+  }
+  table.jobs.full td[data-label='Устройство:'] {
+    max-width: 220px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  table.jobs.full td[data-label='Ресурсы:'] > * {
+    white-space: nowrap;
+  }
+  table.audit td:nth-child(3) {
+    min-width: 180px;
+  }
+  table.audit td:nth-child(-n + 2),
+  table.audit td:nth-child(5) {
+    white-space: nowrap;
+  }
+}
+table.audit td:nth-child(4) {
+  overflow-wrap: anywhere;
+}
+.domains,
+.domain,
+.dnsbox {
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+}
+@container (width < 720px) {
+  table.dns tbody tr {
+    grid-template-columns: 56px minmax(0, 1fr);
+    padding-inline: 0;
+    & td:first-child {
+      grid-column: 1;
+      grid-row: 1 / span 3;
+    }
+    & td:not(:first-child) {
+      grid-column: 2;
+    }
+  }
+  /* The label of a card and its value stay on one line. */
+  table.jobs.full td[data-label] {
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+}
+@container (width < 560px) {
+  .dep {
+    grid-template-columns: minmax(0, 1fr);
+    & .ops {
+      justify-content: flex-start;
+      margin-left: -8px;
+      &:empty {
+        display: none;
+      }
+    }
+  }
+}
+
+/* Starting a finished task again without opening it */
+.rowOps {
+  width: 44px;
+  padding-inline: 0;
+  text-align: right;
+}
+td.rowOps > button {
+  width: 32px;
+  height: 32px;
+  color: var(--muted);
+  &:hover {
+    color: var(--accent);
+  }
+}
+@media (hover: hover) {
+  @container (width >= 720px) {
+    tr:not(:hover, :focus-within) > td.rowOps > button {
+      opacity: 0;
+    }
+  }
+}
+@container (width < 720px) {
+  table.jobs.full tbody tr {
+    position: relative;
+  }
+  table.jobs.full td.rowOps {
+    position: absolute;
+    top: 8px;
+    right: 0;
+    width: auto;
+  }
+  table.jobs.full tr:has(.rowOps > button) .task {
+    padding-right: 36px;
+  }
+}
+@container (width >= 720px) {
+  table.jobs.full td[data-label='Ресурсы:'] {
+    min-width: 122px;
+  }
+  table.jobs.full td[data-label='Устройство:'] {
+    max-width: 180px;
+  }
+}
+@container (width < 720px) {
+  table.jobs.full tbody tr {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.08fr);
+    column-gap: 8px;
+    & td[data-label='Устройство:'] {
+      white-space: nowrap !important;
+    }
+    & .sub {
+      white-space: normal;
+    }
+  }
+  .fstable .fname {
+    flex-wrap: nowrap;
+  }
+}
+/* A single action keeps to the corner. */
+@container (width < 560px) {
+  .dep:has(> .ops > :only-child) {
+    grid-template-columns: minmax(0, 1fr) auto;
+    & .ops {
+      margin: 0;
+    }
+  }
+}
+#view-log {
+  gap: 14px;
+}
+/* A table of data stays a table at any width and scrolls inside its frame. */
+table.csvtable {
+  display: table;
+  width: max-content;
+  min-width: 100%;
+  & tbody {
+    display: table-row-group;
+  }
+  & tbody tr {
+    display: table-row;
+  }
+  & :is(tbody td, tbody th) {
+    display: table-cell;
+    padding: 6px 12px 6px 0;
+    border-bottom: 1px solid var(--line);
+  }
+}
+.workPage,
+.best {
+  grid-template-columns: minmax(0, 1fr);
+}
+.best > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+table.cmp td {
+  max-width: 260px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.workPage:has(> .toolbar + .tableWrap) {
+  gap: 14px;
+}
+/* Selected files are seen as a whole row. */
+.fstable tbody tr:has(> td:first-child input:checked) {
+  background: var(--accent-soft);
+}
+@container (width < 720px) {
+  .fstable .fname {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    gap: 0 10px;
+    & > b {
+      overflow-wrap: anywhere;
+    }
+    & > :not(svg, b) {
+      grid-column: 2;
+      justify-self: start;
+    }
+    & > svg {
+      grid-row: 1 / span 2;
+    }
+  }
+}
+@media (width >= 620px) {
+  #sheetBody > .actions:has(> :nth-child(5):last-child) {
+    gap: 4px;
+    & > button {
+      padding-inline: 10px;
+    }
+  }
+}
+.fstable tbody tr:has(> td:first-child input:checked):hover {
+  background: color-mix(in srgb, var(--accent-soft) 92%, var(--ink));
+}
+.fstable tbody tr:has(> td:first-child input:checked) > td {
+  background: none;
+}
+@container (width >= 720px) {
+  table.cmp :is(td, th):first-child {
+    position: sticky;
+    left: 0;
+    z-index: 1;
+    min-width: 240px;
+    max-width: 340px;
+    padding-right: 16px;
+    background: var(--paper);
+    white-space: normal;
+  }
+  table.cmp th:first-child {
+    z-index: 2;
+  }
+}
+table.cmp td > button.link {
+  text-align: left;
+  white-space: normal;
+}
+.byWorker .state {
+  margin-left: 8px;
+}
+@media (width >= 620px) {
+  #sheetBody > .actions:has(> :nth-child(5):last-child) svg {
+    display: none;
+  }
+}
+/* A long option does not widen the form. */
+.grid label {
+  grid-template-columns: minmax(0, 1fr);
+  & > select {
+    width: 100%;
+    min-width: 0;
+  }
+}
+label.pickRow:not(:has(> svg)) {
+  grid-template-columns: auto minmax(0, 1fr) auto;
+}
+#attnFull .alert span {
+  display: block;
+  overflow: visible;
+  overflow-wrap: anywhere;
+}
+@container (width < 720px) {
+  table.jobs.full tbody tr {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.05fr);
+    column-gap: 4px;
+    padding-inline: 0;
+  }
+}

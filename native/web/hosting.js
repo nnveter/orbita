@@ -564,11 +564,10 @@ function newProject() {
 <p class="row"><button type="button" class="link" data-compose>Импортировать Docker Compose</button></p>
 <div id="srcGitHub" class="grid">
 <label>Репозиторий<input id="npRepo" placeholder="https://github.com/owner/repo или owner/repo" autocomplete="off" spellcheck="false"></label>
-<label>Токен GitHub<input id="npToken" type="password" autocomplete="off" placeholder="Необязательно для открытых"></label>
-<p class="hint">Требуется fine-grained токен с правами Contents: read, Webhooks и Commit statuses: read and write. Хранится в зашифрованном виде.</p>
+<label>${titled('Токен GitHub', 'Требуется токен типа fine-grained с правами <code>Contents: read</code>, <code>Webhooks</code> и <code>Commit statuses: read and write</code>. Хранится в зашифрованном виде.')}<input id="npToken" type="password" autocomplete="off" placeholder="Необязательно для открытых репозиториев"></label>
 <div class="cols"><label>Ветка<input id="npBranch" placeholder="Основная"></label><label>Папка проекта<input id="npRoot" placeholder="Корень"></label></div>
 </div>
-<div id="srcImage" class="grid" hidden><label>Образ из реестра<input id="npImage" placeholder="Например: nginx:1.27 или ghcr.io/owner/app:latest" autocomplete="off" spellcheck="false"></label><p class="hint">Образ запускается без сборки на устройстве хостинга с Docker. Порт и переменные окружения задаются на следующем шаге.</p></div>
+<div id="srcImage" class="grid" hidden><label>${titled('Образ из реестра', 'Образ запускается без сборки на устройстве хостинга с Docker. Порт и переменные окружения задаются на следующем шаге.')}<input id="npImage" placeholder="Например: nginx:1.27 или ghcr.io/owner/app:latest" autocomplete="off" spellcheck="false"></label></div>
 <div id="srcUpload" class="grid" hidden><label>Zip-архив проекта<input id="npFile" type="file" accept=".zip,.html"></label><label>Папка проекта<input id="npRootU" placeholder="Корень архива"></label></div>
 <div class="actions"><button class="primary">Продолжить</button></div></form>`,
     { type: 'hostnew' },
