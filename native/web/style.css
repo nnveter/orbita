@@ -34,6 +34,8 @@
   --accent-ink: light-dark(#ffffff, #0d0f13);
   --accent-soft: light-dark(#ecebfe, #212048);
   --ok: light-dark(#13835a, #52d3a3);
+  --ctlLine: light-dark(#7d8390, #7b8291); /* 3:1 on the paper */
+  --byMain: light-dark(#0b7a99, #5cc3e0);
   --warn: light-dark(#a86a0c, #f0be5a);
   --bad: light-dark(#cf3745, #ff7d88);
   --radius: 10px;
@@ -6381,202 +6383,6 @@ html {
     width: auto;
   }
 }
-.netMap {
-  position: relative;
-  display: grid;
-  grid-template-columns: minmax(130px, 0.7fr) minmax(190px, 1fr) minmax(230px, 1.25fr);
-  gap: clamp(48px, 9cqi, 130px);
-  align-items: center;
-  padding: 28px;
-  border: 1px solid var(--line);
-  border-radius: 14px 14px 0 0;
-  background: var(--surface);
-  & .mapBox,
-  & > svg > * {
-    transition: opacity 0.2s;
-  }
-  & > svg {
-    position: absolute;
-    inset: 0;
-    width: 100%;
-    height: 100%;
-    pointer-events: none;
-    & path {
-      fill: none;
-      stroke-width: 1.75;
-      stroke-linecap: round;
-    }
-    & .site {
-      stroke: var(--ok);
-      stroke-dasharray: 5 6;
-      animation: mapRun 1.6s linear infinite;
-    }
-    & .ctl {
-      stroke: var(--muted);
-    }
-    & .tip {
-      stroke: none;
-      animation: none;
-      &.site {
-        fill: var(--ok);
-      }
-      &.ctl {
-        fill: var(--muted);
-      }
-      &.bad {
-        fill: var(--bad);
-      }
-    }
-    & text {
-      fill: var(--muted);
-      stroke: var(--surface);
-      stroke-width: 4px;
-      stroke-dasharray: none;
-      paint-order: stroke;
-      font-size: 12px;
-      font-weight: 600;
-      text-anchor: middle;
-      animation: none;
-      &.site {
-        fill: var(--ok);
-        stroke: var(--surface);
-        stroke-dasharray: none;
-        animation: none;
-      }
-      &.ctl {
-        stroke: var(--surface);
-      }
-    }
-    & .bad {
-      stroke: var(--bad);
-      stroke-dasharray: 2 6;
-    }
-  }
-}
-@keyframes mapRun {
-  to {
-    stroke-dashoffset: -22;
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  .netMap > svg .site {
-    animation: none;
-  }
-}
-.mapCol {
-  position: relative;
-  display: grid;
-  gap: 36px;
-  min-width: 0;
-}
-.mapBox {
-  display: grid;
-  gap: 8px;
-  min-width: 0;
-  padding: 12px;
-  border: 1px solid var(--line);
-  border-radius: 12px;
-  background: var(--paper);
-  &.bare {
-    padding: 0;
-    border: 0;
-    background: none;
-  }
-  & h3 {
-    margin: 0 0 2px;
-    color: var(--muted);
-    font-size: 12.5px;
-    font-weight: 600;
-  }
-}
-.mapNode {
-  display: grid;
-  gap: 1px;
-  height: auto;
-  min-width: 0;
-  padding: 8px 12px;
-  border: 1px solid var(--line);
-  border-radius: 9px;
-  background: var(--surface);
-  text-align: left;
-  & b {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    min-width: 0;
-    font-size: 14px;
-    font-weight: 650;
-    overflow-wrap: anywhere;
-  }
-  & small {
-    color: var(--muted);
-    font-size: 12px;
-    font-weight: 400;
-  }
-  &.mLead {
-    border-color: var(--accent);
-    background: var(--accent-soft);
-  }
-  &.mLive {
-    border-color: color-mix(in srgb, var(--ok) 55%, var(--line));
-  }
-  &.mIdle {
-    border-style: dashed;
-  }
-  &.mBad {
-    border-color: var(--bad);
-    & small {
-      color: var(--bad);
-    }
-  }
-}
-/* Direct exchange is a rail along the devices; a device without a way in
-   hangs on it by a dashed line. */
-.mapBox.devs:has(.open, .shut) {
-  padding-right: 34px;
-}
-.mapNode.dev {
-  position: relative;
-  justify-content: stretch;
-  justify-items: start;
-  &:hover b {
-    color: var(--accent);
-  }
-  &.open::after,
-  &.shut::after {
-    content: '';
-    position: absolute;
-    top: 50%;
-    left: calc(100% + 1px);
-    width: 16px;
-    border-top: 2px solid var(--accent);
-  }
-  &.shut::after {
-    border-top: 2px dashed var(--warn);
-  }
-  &.open::before,
-  &.shut::before {
-    content: '';
-    position: absolute;
-    left: calc(100% + 16px);
-    top: calc(50% + 1px);
-    height: calc(100% + 10px);
-    border-left: 2px solid var(--accent);
-  }
-  &:not(:has(~ .open, ~ .shut))::before {
-    display: none;
-  }
-  &.shut small {
-    color: var(--warn);
-  }
-}
-@media (width < 860px) {
-  .netMap {
-    grid-template-columns: minmax(0, 1fr);
-    gap: 40px;
-    padding: 18px;
-  }
-}
 /* Devices of the hosting share their columns too. */
 #hostBody .hostlist.hosts .hostrow {
   grid-template-columns: minmax(180px, 1fr) minmax(0, 1.4fr) auto;
@@ -6666,10 +6472,16 @@ html {
   & > i {
     border-top: 3px solid var(--muted);
     &.site {
-      border-top: 3px dashed var(--ok);
+      border-color: var(--ok);
     }
-    &.swap {
+    &.direct {
       border-color: var(--accent);
+    }
+    &.relay {
+      border-color: var(--warn);
+    }
+    &.main {
+      border-color: var(--byMain);
     }
   }
   & > span {
@@ -6700,36 +6512,6 @@ html {
     }
   }
 }
-.netScheme:is([data-path='site'], :has(.mapPath[data-map-path='site']:hover)) {
-  & #mapMains,
-  & .netMap > svg .ctl,
-  & .dev:not(.hostsSites) {
-    opacity: 0.22;
-  }
-  & .dev::before,
-  & .dev::after {
-    opacity: 0;
-  }
-}
-.netScheme:is([data-path='ctl'], :has(.mapPath[data-map-path='ctl']:hover)) {
-  & #mapOut,
-  & #mapGates,
-  & .netMap > svg :is(.site, .bad) {
-    opacity: 0.22;
-  }
-  & .dev::before,
-  & .dev::after {
-    opacity: 0;
-  }
-}
-.netScheme:is([data-path='swap'], :has(.mapPath[data-map-path='swap']:hover)) {
-  & #mapOut,
-  & #mapGates,
-  & #mapMains,
-  & .netMap > svg > :not(defs) {
-    opacity: 0.22;
-  }
-}
 @media (width < 860px) {
   .mapPath {
     grid-template-columns: 26px minmax(0, 1fr);
@@ -6741,11 +6523,6 @@ html {
       justify-self: start;
     }
   }
-}
-/* Equal boxes keep the rail of the exchange in one piece. */
-.mapNode.dev {
-  min-height: 58px;
-  align-content: center;
 }
 #sheetBody details.more {
   margin-top: 20px;
@@ -9613,12 +9390,6 @@ code {
 .hostrow .who b > span:not(:has(*)) {
   display: block;
 }
-.mapNode {
-  white-space: normal;
-  & b > span {
-    min-width: 0;
-  }
-}
 .inspector {
   grid-template-columns: minmax(0, 1fr);
   & > * {
@@ -9888,4 +9659,318 @@ label.pickRow:not(:has(> svg)) {
     column-gap: 4px;
     padding-inline: 0;
   }
+}
+
+/* The scheme of the network */
+.netScheme {
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--surface);
+  overflow: hidden;
+  &.big {
+    position: fixed;
+    inset: 0;
+    z-index: 45;
+    display: grid;
+    grid-template-rows: auto minmax(0, 1fr) auto;
+    border: 0;
+    border-radius: 0;
+  }
+}
+html:has(.netScheme.big) {
+  overflow: hidden;
+  scrollbar-gutter: auto;
+}
+.mapHead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 16px;
+  padding: 10px 12px 10px 20px;
+  border-bottom: 1px solid var(--line);
+  & h2 {
+    font-size: 15px;
+    font-weight: 650;
+  }
+}
+.mapTools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px;
+  & button {
+    height: 32px;
+    padding-inline: 10px;
+    font-size: 13px;
+  }
+  & button.icon {
+    width: 32px;
+    padding: 0;
+    font-size: 17px;
+  }
+}
+.mapZoom {
+  display: inline-flex;
+  align-items: center;
+}
+.mapTools button[aria-disabled='true'] {
+  opacity: 0.45;
+  cursor: default;
+  &:hover {
+    background: none;
+  }
+}
+@media (pointer: coarse) {
+  .mapTools button {
+    min-height: 40px;
+    min-width: 40px;
+  }
+}
+@media (width < 700px) {
+  .mapTools button[aria-disabled='true']:not(.icon) {
+    display: none;
+  }
+}
+@media (forced-colors: active) {
+  .mapWorld path.mEdge {
+    stroke: CanvasText;
+  }
+}
+.mapScale {
+  min-width: 44px;
+  color: var(--muted);
+  font-size: 13px;
+  text-align: center;
+}
+.netCanvas {
+  min-height: 0;
+  touch-action: pan-y;
+  cursor: grab;
+  -webkit-user-select: none;
+  user-select: none;
+  &:focus-visible {
+    outline-offset: -2px;
+  }
+  &.held,
+  &.held .mapNode {
+    cursor: grabbing;
+  }
+}
+.netScheme.big .netCanvas {
+  touch-action: none;
+}
+.mapView {
+  position: relative;
+  overflow: hidden;
+  background: radial-gradient(circle at 1px 1px, var(--line) 1px, transparent 0) var(--paper);
+}
+.mapWorld {
+  position: absolute;
+  top: 0;
+  left: 0;
+  transform-origin: 0 0;
+  & > svg {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 1px;
+    height: 1px;
+    overflow: visible;
+    pointer-events: none;
+  }
+}
+.mapFrame {
+  position: absolute;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--surface) 55%, transparent);
+  & h3 {
+    margin: 0;
+    padding: 9px 14px 0;
+    overflow: hidden;
+    color: var(--muted);
+    font-size: 12.5px;
+    font-weight: 600;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+}
+.mapNode {
+  position: absolute;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: center;
+  justify-content: stretch;
+  justify-items: start;
+  gap: 1px;
+  width: 212px;
+  height: 52px;
+  padding: 0 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+  text-align: left;
+  & b {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    max-width: 100%;
+    min-width: 0;
+    font-size: 14px;
+    font-weight: 650;
+  }
+  & b > span,
+  & small {
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  & small {
+    color: var(--muted);
+    font-size: 12px;
+    font-weight: 400;
+  }
+  &.mLead {
+    border-color: var(--accent);
+    background: var(--accent-soft);
+  }
+  &.mLive {
+    border-color: color-mix(in srgb, var(--ok) 55%, var(--line));
+  }
+  &.mIdle {
+    border-style: dashed;
+  }
+  &.mWay {
+    border-radius: 26px;
+    padding-inline: 24px;
+    &.direct {
+      border-color: var(--accent);
+    }
+    &.relay {
+      border-color: var(--warn);
+    }
+    &.main {
+      border-color: var(--byMain);
+    }
+  }
+  &.mBad {
+    border-color: var(--bad);
+    & small {
+      color: var(--bad);
+    }
+  }
+  &.shut small {
+    color: var(--warn);
+  }
+  &:hover {
+    border-color: var(--accent);
+  }
+  &:not(.mLead):hover {
+    background: var(--surface);
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .mapWorld .mLines,
+  .mapNode {
+    transition: opacity 0.2s, border-color 0.15s;
+  }
+}
+.mapWorld path.mEdge {
+  fill: none;
+  stroke: var(--ctlLine);
+  stroke-width: 1.75;
+  stroke-linecap: round;
+  &.site {
+    stroke: var(--ok);
+  }
+  &.direct {
+    stroke: var(--accent);
+  }
+  &.relay {
+    stroke: var(--warn);
+  }
+  &.main {
+    stroke: var(--byMain);
+  }
+  &.by {
+    stroke-dasharray: 1 6;
+  }
+  &.off {
+    stroke-dasharray: 3 6;
+  }
+  &.bad {
+    stroke: var(--bad);
+    stroke-dasharray: 3 6;
+  }
+  &.near {
+    stroke-width: 2.75;
+    &.ctl {
+      stroke: var(--ink);
+    }
+  }
+}
+.mapWorld path.mBridge {
+  fill: none;
+  stroke: var(--paper);
+  stroke-width: 6;
+}
+.mTip {
+  fill: var(--ctlLine);
+  &.site {
+    fill: var(--ok);
+  }
+  &.site-bad {
+    fill: var(--bad);
+  }
+  &.relay-by {
+    fill: var(--warn);
+  }
+}
+.mapWorld .far {
+  opacity: 0.2;
+}
+/* A kind of traffic picked in the list leaves only its boxes and lines. */
+.netScheme:is([data-path='site'], :has(.mapPath[data-map-path='site']:hover)) .mapWorld :is(.mapNode:not(.k-site), .mLines:not(.site)),
+.netScheme:is([data-path='ctl'], :has(.mapPath[data-map-path='ctl']:hover)) .mapWorld :is(.mapNode:not(.k-ctl), .mLines:not(.ctl)),
+.netScheme:is([data-path='direct'], :has(.mapPath[data-map-path='direct']:hover)) .mapWorld :is(.mapNode:not(.k-direct), .mLines:not(.direct)),
+.netScheme:is([data-path='relay'], :has(.mapPath[data-map-path='relay']:hover)) .mapWorld :is(.mapNode:not(.k-relay), .mLines:not(.relay)),
+.netScheme:is([data-path='main'], :has(.mapPath[data-map-path='main']:hover)) .mapWorld :is(.mapNode:not(.k-main), .mLines:not(.main)) {
+  opacity: 0.2;
+}
+.netScheme > .mapPaths {
+  border-width: 1px 0 0;
+  border-radius: 0;
+}
+/* On the whole screen the list is a legend in one line. */
+.netScheme.big > .mapPaths {
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  & .mapPath {
+    padding: 10px 16px;
+    & + .mapPath {
+      border-top: 0;
+      border-left: 1px solid var(--line);
+    }
+    & small,
+    & em {
+      display: none;
+    }
+  }
+}
+@media (width < 700px) {
+  .netScheme.big > .mapPaths .mapPath {
+    grid-template-columns: minmax(0, 1fr);
+    padding: 8px 10px;
+    font-size: 12px;
+    & > i {
+      width: 26px;
+    }
+  }
+  .mapHead {
+    padding-inline: 14px 8px;
+  }
+}
+#sheetBody .facts details.more {
+  margin-top: 6px;
 }

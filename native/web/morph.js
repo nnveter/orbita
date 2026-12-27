@@ -16,6 +16,9 @@ function nodeKey(n) {
 const firstClass = (n) => (n.nodeType === 1 ? (n.getAttribute('class') || '').trim().split(/\s+/)[0] : '');
 const alike = (a, b) => a.nodeName === b.nodeName && !nodeKey(a) && !nodeKey(b);
 
+// What the page itself sets on an open explanation: its place and state.
+const ownAttribute = (n, name) => (name === 'style' && n.classList.contains('tipBox')) || (name === 'aria-expanded' && n.classList.contains('tip'));
+
 function morphAttributes(old, next, reset) {
   const was = {};
   for (const { name, value } of [...old.attributes]) {
@@ -23,10 +26,12 @@ function morphAttributes(old, next, reset) {
     // Whether a block is unfolded is up to the person; the markup only says
     // how it begins, until it says something else.
     if (name === 'open' && old.nodeName === 'DETAILS') continue;
+    if (ownAttribute(old, name)) continue;
     if (!next.hasAttribute(name)) old.removeAttribute(name);
   }
   for (const { name, value } of [...next.attributes]) {
     if (name === 'open' && old.nodeName === 'DETAILS') continue;
+    if (ownAttribute(old, name)) continue;
     if (was[name] !== value) old.setAttribute(name, value);
   }
   if (old.nodeName === 'DETAILS') {
