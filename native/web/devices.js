@@ -104,7 +104,7 @@ function hostFact(n) {
   const h = hostOf(n);
   if (!n.Hosting) return n.CanHosting ? 'отключён' : null;
   if (!h) return may('hosting.view') ? 'устанавливается соединение' : 'включён';
-  const way = h.Route === 'direct' ? `прямое соединение ${esc(h.Direct)}, ${h.DirectMS} мс` : h.Route === 'tunnel' ? `через туннель, ${h.TunnelMS} мс${h.Listen ? `; порт ${h.Listen} недоступен` : ''}` : 'устанавливается соединение';
+  const way = h.Route === 'direct' ? `прямое соединение${h.Direct ? ` ${esc(h.Direct)}` : ""}, ${h.DirectMS} мс` : h.Route === 'tunnel' ? `через туннель, ${h.TunnelMS} мс${h.Listen ? `; порт ${h.Listen} недоступен` : ''}` : 'устанавливается соединение';
   return `${count(h.Replicas, 'копия', 'копии', 'копий')} проектов, ${way}${h.Builders?.length ? `. Сборка: ${h.Builders.map((b) => builderNames[b] || b).join(', ')}` : ''}`;
 }
 function storeFact(n) {
@@ -324,7 +324,7 @@ function rulesSection(n) {
   const why = (key, have) => (have != null ? '' : s.Unknown?.[key] ? `Недоступно: ${esc(s.Unknown[key])}. ` : '');
   if (n.Level < 13) return '<section class="setSection"><header><h2>Условия работы устройства</h2><p>Правила доступны после обновления агента.</p></header></section>';
   return `<section class="setSection" id="devRules"><header><h2>Условия работы устройства</h2><p>Вне этих условий новые задачи не назначаются.</p></header><div class="setRows">
-<div class="hoursBox"><b>Часы работы</b><small>Пусто: круглосуточно. Интервал может переходить через полночь.</small><div id="drHours">${(r.Hours || []).map(hourRow).join('')}</div><button type="button" class="ghost" data-devx="houradd">${icon('plus', 14)}Добавить интервал</button></div>
+<div class="hoursBox"><b>Часы работы</b><small>Пустой список означает круглосуточную работу. Интервал может переходить через полночь.</small><div id="drHours">${(r.Hours || []).map(hourRow).join('')}</div><button type="button" class="ghost" data-devx="houradd">${icon('plus', 14)}Добавить интервал</button></div>
 ${setRow('Без пользователя', why('idle', s.IdleSeconds) + 'Минимальное время бездействия клавиатуры и мыши.', unitInput('drIdle', r.IdleMinutes || '', 'мин', 'min="1" max="1440" placeholder="Не учитывать"'), 'drIdle')}
 ${setRow('Не работать при полноэкранных программах', why('fullscreen', s.Fullscreen) + 'Действует, пока открыта игра или другая полноэкранная программа.', toggle('drGames', r.Games, 'Не работать при полноэкранных программах'), 'drGames')}
 ${setRow('Предельная температура процессора', why('cpuTemp', s.CPUTemp), unitInput('drCPU', r.MaxCPUTemp || '', '°C', 'min="30" max="120" placeholder="Не учитывать"'), 'drCPU')}

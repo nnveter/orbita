@@ -37,13 +37,12 @@ function quotaForm(q, u) {
   return `<div class="quotaForm">
 <div class="presetBar" role="group" aria-label="Шаблон лимитов"><span>Шаблон</span><button type="button" data-preset="site">Сайты</button><button type="button" data-preset="compute">Вычисления</button><button type="button" data-preset="storage">Только файлы</button><button type="button" data-preset="both">Все разделы</button><button type="button" data-preset="free">Без ограничений</button></div>
 <div class="cols">${acc('hosting', 'globe', 'Хостинг', 'Сайты и API')}${acc('compute', 'tasks', 'Вычисления', 'Запуск задач')}${acc('storage', 'storage', 'Хранилище', 'Файлы, диск и S3')}</div>
-<section class="qgroup" data-for="hosting compute"><h4>Процессор, память и диск</h4><div class="qgrid">${quotaField('qCPU', 'Процессор', q.CPU, { unit: 'CPU', used: now(u?.PoolCPU) })}${quotaField('qMiB', 'Память', q.MiB, { step: 0.25, scale: 1024, unit: 'ГиБ', used: now(u?.PoolMiB, mib) })}${quotaField('qDisk', 'Диск', q.DiskMiB, { step: 0.5, scale: 1024, unit: 'ГиБ', used: now(u?.PoolDiskMiB, gib) })}</div>
-<p class="hint">Общий для копий проектов и выполняющихся задач.</p></section>
+<section class="qgroup" data-for="hosting compute"><h4>Процессор, память и диск ${tip('Общий объём для копий проектов и выполняющихся задач.')}</h4><div class="qgrid">${quotaField('qCPU', 'Процессор', q.CPU, { unit: 'CPU', used: now(u?.PoolCPU) })}${quotaField('qMiB', 'Память', q.MiB, { step: 0.25, scale: 1024, unit: 'ГиБ', used: now(u?.PoolMiB, mib) })}${quotaField('qDisk', 'Диск', q.DiskMiB, { step: 0.5, scale: 1024, unit: 'ГиБ', used: now(u?.PoolDiskMiB, gib) })}</div></section>
 <section class="qgroup" data-for="hosting"><h4>Хостинг</h4><div class="qgrid">${quotaField('qServices', 'Проекты', q.Services, { used: now(u?.Services) })}${quotaField('qReplicas', 'Копии', q.Replicas, { used: now(u?.Replicas) })}${quotaField('qDomains', 'Домены', q.Domains, { used: now(u?.Domains) })}${quotaField('qBuild', 'Сборка в сутки', q.BuildMinutes, { unit: 'мин', used: now(u?.BuildMinutes) })}</div></section>
 <section class="qgroup" data-for="compute"><h4>Вычисления</h4><div class="qgrid">${quotaField('qTasks', 'Задачи', q.Tasks, { used: now(u?.Tasks) })}${quotaField('qHours', 'Процессорное время', q.CPUHours, { unit: 'ч/сут', used: now(u?.ComputeHours, (x) => nf(x)) })}</div>
 <div class="qswitches"><label class="check"><input type="checkbox" id="qPrograms" ${q.Programs ? 'checked' : ''}>Собственные программы и WebAssembly</label><label class="check"><input type="checkbox" id="qGPU" ${q.GPU ? 'checked' : ''}>Видеокарта</label></div></section>
-<section class="qgroup" data-for="storage"><h4>Хранилище</h4><div class="qgrid">${quotaField('qStore', 'Место для файлов', q.StorageMiB || 102400, { scale: 1024, unit: 'ГиБ', used: now(u?.StorageMiB, gib) })}</div><p class="hint">Учитываются файлы, прежние версии и корзина; резервные копии не учитываются.</p></section>
-<p class="hint">∞ — без ограничения, 0 — запрещено. Задачи пользователей выполняются только на устройствах, открытых для них.</p>
+<section class="qgroup" data-for="storage"><h4>Хранилище ${tip('Учитываются файлы, прежние версии и корзина; резервные копии не учитываются.')}</h4><div class="qgrid">${quotaField('qStore', 'Место для файлов', q.StorageMiB || 102400, { scale: 1024, unit: 'ГиБ', used: now(u?.StorageMiB, gib) })}</div></section>
+<p class="hint">∞ — без ограничения, 0 — запрещено.</p>
 </div>`;
 }
 function syncQuotaForm() {
@@ -221,7 +220,7 @@ function accountLede() {
   if (!a) return 'Загрузка…';
   if (a.Suspended) return '<b class="badText">Учётная запись приостановлена администратором.</b> Проекты остановлены, новые задачи не запускаются.';
   const own = accessOf().map((x) => accessNames[x].toLowerCase());
-  return `${esc(a.Name)}${own.length ? `: доступ — ${own.join(', ')}` : ': своих ресурсов нет, доступ определяют роли'}.`;
+  return `${esc(a.Name)}${own.length ? `: доступ — ${own.join(', ')}` : ': собственные ресурсы не выделены, доступ определяется ролями'}.`;
 }
 function renderAccount() {
   const a = data.Account;
@@ -252,7 +251,7 @@ ${
 function invite() {
   modal(
     'Пригласить пользователя',
-    `<form id="invForm" class="grid"><label>Описание<input id="invNote" maxlength="200" placeholder="Например: лаборатория анализа данных"></label>${may('roles.manage') ? `<section class="qgroup"><h4>Роли</h4>${allRoles().length ? `<div class="rolePicks">${rolePicker()}</div><p class="hint">Для пользователя с управляющей ролью разделы ниже необязательны.</p>` : '<p class="hint">Для приглашения администратора предварительно создайте роль на вкладке «Роли».</p>'}</section>` : ''}${quotaForm({})}
+    `<form id="invForm" class="grid"><label>Описание<input id="invNote" maxlength="200" placeholder="Например: лаборатория анализа данных"></label>${may('roles.manage') ? `<section class="qgroup"><h4>Роли</h4>${allRoles().length ? `<div class="rolePicks">${rolePicker()}</div><p class="hint">Для пользователя с управляющей ролью разделы ниже необязательны.</p>` : '<p class="hint">Для приглашения администратора предварительно создайте роль на вкладке «Роли».</p>'}</section>` : ''}${quotaForm(remembered('quota') || {})}
 <div class="cols"><label>Действует, дней<input id="invDays" type="number" min="1" max="365" value="7"></label><label>Регистраций по ссылке<input id="invUses" type="number" min="1" max="1000" value="1"></label></div>
 <div class="actions"><button class="primary">Создать ссылку</button></div></form>`,
   );
@@ -262,8 +261,9 @@ function invite() {
     e.preventDefault();
     try {
       const Roles = pickedRoles();
-      if (allRoles().some((x) => Roles.includes(x.ID) && x.Perms?.includes('administrator')) && +$('invUses').value > 1) throw Error('Ссылка с полным доступом должна быть на одну регистрацию');
+      if (allRoles().some((x) => Roles.includes(x.ID) && x.Perms?.includes('administrator')) && +$('invUses').value > 1) throw Error('Ссылка с полным доступом допускает только одну регистрацию');
       const r = await hostApi('admin', { Action: 'invite', Roles, Note: $('invNote').value.trim(), ...readQuota(), Days: +$('invDays').value, MaxUses: +$('invUses').value });
+      remember('quota', readQuota());
       const link = location.origin + '/#join=' + r.Code;
       modal(
         'Ссылка-приглашение',
@@ -279,7 +279,7 @@ function editTenant(id) {
   if (!t) return;
   modal(
     'Пользователь ' + t.Name,
-    `<form id="tenForm" class="grid"><label>Имя<input id="tenName" value="${esc(t.Name)}" minlength="2" maxlength="64"></label>${quotaForm(t.Quota, t.Usage)}<div class="actions">${t.TwoFactor ? `<button type="button" class="ghost danger" data-tenant-2fa="${id}" title="Если потеряны телефон и резервные коды">Отключить вход с кодом</button><span class="grow"></span>` : ''}<button class="primary">Сохранить</button></div></form>`,
+    `<form id="tenForm" class="grid"><label>Имя<input id="tenName" value="${esc(t.Name)}" minlength="2" maxlength="64"></label>${quotaForm(t.Quota, t.Usage)}<div class="actions">${t.TwoFactor ? `<button type="button" class="ghost danger" data-tenant-2fa="${id}" title="Применяется при утрате телефона и резервных кодов">Отключить вход с кодом</button><span class="grow"></span>` : ''}<button class="primary">Сохранить</button></div></form>`,
   );
   quotaStaff = !!(t.Roles || []).length;
   syncQuotaForm();

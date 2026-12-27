@@ -23,7 +23,7 @@ const setTab = () => {
 // setRow is one setting: its name and explanation, then the control.
 // A short hint is read in place, a long plain one waits behind a button.
 const setRow = (label, hint, control, id = '') =>
-  `<div class="setRow"><div class="setText"><span class="setName"><label ${id ? `for="${id}"` : ''}>${label}</label>${hint && hint.length > 72 && !hint.includes('<') ? tip(hint) : ''}</span>${hint && !(hint.length > 72 && !hint.includes('<')) ? `<small>${hint}</small>` : ''}</div><div class="setControl">${control}</div></div>`;
+  `<div class="setRow"><div class="setText"><span class="setName"><label ${id ? `for="${id}"` : ''}>${label}</label>${folds(hint) ? tip(hint) : ''}</span>${note(hint, '')}</div><div class="setControl">${control}</div></div>`;
 const unitInput = (id, value, unit, attrs = '') =>
   !unit ? `<input id="${id}" type="number" value="${value}" ${attrs}>` : `<span class="unitInput"><input id="${id}" type="number" value="${value}" ${attrs}><span>${unit}</span></span>`;
 const options = (id, list, value) => `<select id="${id}">${list.map(([v, t]) => `<option value="${v}" ${String(v) === String(value) ? 'selected' : ''}>${t}</option>`).join('')}</select>`;
@@ -184,7 +184,7 @@ ${setRow('Мастер первоначальной настройки', '', `<b
 ${md?.Total ? `<dt>Диск</dt><dd>свободно ${gib(md.Free)} из ${gib(md.Total)}</dd>` : ''}
 <dt>Подключение агентов</dt><dd>${s.SharedKey ? '<span class="warnText">допускается общий ключ</span> (переменная CLUSTER_WORKER_TOKEN)' : 'по отдельным ключам и общим токенам'}</dd>
 </dl></section>
-<div class="saveBar" id="saveBar" hidden><span>Есть несохранённые изменения</span><button type="button" class="ghost" data-cs-reset>Отменить</button><button class="primary">Сохранить</button></div>
+<div class="saveBar" id="saveBar" hidden><span>Изменения не сохранены</span><button type="button" class="ghost" data-cs-reset>Отменить</button><button class="primary">Сохранить</button></div>
 </form></div>`,
   );
   markSetNav();
@@ -413,10 +413,8 @@ function setupWizard(step) {
   const steps = {
     1: `<p class="hint">Параметры можно изменить позднее в разделе «Настройки».</p>
 <label>Название кластера<input id="wzName" maxlength="64" value="${esc(s.Name || '')}" placeholder="Орбита"></label>
-<label>Публичный адрес Main<input id="wzURL" value="${esc(s.PublicURL || (https ? location.origin : ''))}" placeholder="https://cluster.example.com" autocomplete="off" spellcheck="false"></label>
-<p class="hint">Используется при подключении устройств и для webhook GitHub. При локальном использовании не заполняется.</p>`,
-    2: `<div class="cols"><label>Копий каждого файла<input id="wzCopies" type="number" min="1" max="${s.MaxCopies || 10}" value="${s.Copies || 2}"></label><label>Корзина, дней<input id="wzTrash" type="number" min="1" max="365" value="${s.TrashDays || 7}"></label></div>
-<p class="hint">Копии размещаются на разных компьютерах. Рекомендуемое значение — 2.</p>
+<label>${titled('Публичный адрес Main', 'Используется при подключении устройств и для webhook GitHub. При локальном использовании не заполняется.')}<input id="wzURL" value="${esc(s.PublicURL || (https ? location.origin : ''))}" placeholder="https://cluster.example.com" autocomplete="off" spellcheck="false"></label>`,
+    2: `<div class="cols"><label>${titled('Копий каждого файла', 'Копии размещаются на разных компьютерах. Рекомендуемое значение — 2.')}<input id="wzCopies" type="number" min="1" max="${s.MaxCopies || 10}" value="${s.Copies || 2}"></label><label>Корзина, дней<input id="wzTrash" type="number" min="1" max="365" value="${s.TrashDays || 7}"></label></div>
 <div class="wzNote">${icon('key', 18)}<div><b>Данные шифруются автоматически</b><span>Ключ шифрования хранится в состоянии Main. Скачайте резервную копию и храните её отдельно от сервера: без неё восстановление зашифрованных данных невозможно.</span><button type="button" data-cs-backup>${icon('download', 16)}Скачать резервную копию</button></div></div>`,
     3: `<p>Устройства выполняют задачи, хранят файлы и размещают проекты.</p>
 <div class="wzDevices">${
@@ -425,7 +423,7 @@ function setupWizard(step) {
         : '<p class="muted">Устройства не подключены.</p>'
     }</div>
 <div class="row"><button type="button" class="primary" data-wz-pair>${icon('link', 16)}Подключить устройство</button></div>`,
-    4: `<div class="wzDone">${icon('check', 28)}<b>Кластер готов к работе</b><span>${data.Nodes.length ? `Подключено устройств: ${data.Nodes.length}.` : 'Устройство можно подключить позже кнопкой «Подключить устройство».'} Запустите первую задачу или загрузите файлы в хранилище.</span></div>`,
+    4: `<div class="wzDone">${icon('check', 28)}<b>Кластер готов к работе</b><span>${data.Nodes.length ? `Подключено устройств: ${data.Nodes.length}.` : 'Устройство подключается позднее кнопкой «Подключить устройство».'} Запустите первую задачу или загрузите файлы в хранилище.</span></div>`,
   };
   modal(
     'Первоначальная настройка',

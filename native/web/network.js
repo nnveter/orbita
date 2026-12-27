@@ -172,7 +172,7 @@ function networkMap() {
     gates = c.Gateways || [],
     lead = mains().find((m) => m.State === 'leader');
   const box = (id, cls, title, sub) => `<div class="mapNode ${cls}" ${id ? `id="${id}"` : ''}><b>${title}</b><small>${sub}</small></div>`;
-  const gateBoxes = gates.map((g, i) => box(`mapGate${i}`, g.Lost ? 'mBad' : 'mLive', esc(g.Name), g.Lost ? 'не отвечает' : sitesOf(g) ? `обслуживает ${count(sitesOf(g), 'сайт', 'сайта', 'сайтов')}` : 'сайтов пока нет')).join('') + [...(c.Waiting || []), ...Object.keys(c.Edges || {}).filter((x) => !gates.some((g) => g.Name === x))].map((x) => box('', 'mIdle', esc(x), 'настраивается')).join('');
+  const gateBoxes = gates.map((g, i) => box(`mapGate${i}`, g.Lost ? 'mBad' : 'mLive', esc(g.Name), g.Lost ? 'не отвечает' : sitesOf(g) ? `обслуживает ${count(sitesOf(g), 'сайт', 'сайта', 'сайтов')}` : 'сайты отсутствуют')).join('') + [...(c.Waiting || []), ...Object.keys(c.Edges || {}).filter((x) => !gates.some((g) => g.Name === x))].map((x) => box('', 'mIdle', esc(x), 'настраивается')).join('');
   const mainBoxes =
     box('mapMain', 'mLead', esc(lead?.Host || c.Host || 'Main'), 'управляет сейчас') +
     mains()
@@ -709,7 +709,7 @@ document.addEventListener('click', async (e) => {
       case 'repeat': {
         b.disabled = true;
         const j = await act('repeat', { ID: b.dataset.job });
-        toast('Группа запущена заново');
+        toast('Группа запущена повторно');
         if (j?.ID) await openJob(j.ID);
       }
     }

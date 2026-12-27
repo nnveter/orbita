@@ -50,7 +50,7 @@ function secretDialog(s, done) {
   formModal(
     s ? 'Секрет ' + s.Name : 'Новый секрет',
     `<form class="grid"><label>Имя<input id="seName" value="${esc(s?.Name || '')}" maxlength="64" required autocomplete="off" spellcheck="false" placeholder="Например: github-token"></label>
-<label>${s ? 'Новое значение' : 'Значение'}<textarea id="seValue" rows="3" ${s ? '' : 'required'} autocomplete="off" spellcheck="false" placeholder="${s ? 'Пустое поле сохраняет прежнее значение' : ''}"></textarea></label><p class="hint">Сохранённое значение повторно не отображается и передаётся только задачам на доверенных устройствах.</p>
+<label>${titled(s ? 'Новое значение' : 'Значение', 'Сохранённое значение повторно не отображается и передаётся только задачам на доверенных устройствах.')}<textarea id="seValue" rows="3" ${s ? '' : 'required'} autocomplete="off" spellcheck="false" placeholder="${s ? 'Пустое поле сохраняет прежнее значение' : ''}"></textarea></label>
 <label>Примечание<input id="seNote" value="${esc(s?.Note || '')}" maxlength="300"></label>
 ${users.length ? `<fieldset class="plain"><legend>Пользователи с правом использования без просмотра значения</legend>${[['*', 'Все пользователи'], ...users.map((u) => [u.ID, u.Name])].map(([id, t]) => `<label class="check"><input type="checkbox" name="seUser" value="${esc(id)}" ${s?.Users?.includes(id) ? 'checked' : ''}>${esc(t)}</label>`).join('')}</fieldset>` : ''}
 <div class="actions"><button class="primary">Сохранить</button></div></form>`,
@@ -76,18 +76,23 @@ function paramForm(params, values = {}, events) {
     main = shown.filter(([p]) => !p.more),
     more = shown.filter(([p]) => p.more);
   const field = ([p, i]) => paramField(p, i, values, events);
-  return main.map(field).join('') + (more.length ? `<details class="more wideField"><summary>Дополнительные параметры</summary><div class="grid paramGrid">${more.map(field).join('')}</div></details>` : '');
+  // Check boxes stand together: between the fields they break the rows.
+  const group = (list) => {
+    const flags = list.filter(([p]) => p.type === 'switch' && !(events && isPh(values[p.name] ?? p.default ?? '')));
+    return list.filter((x) => !flags.includes(x)).map(field).join('') + (flags.length ? `<div class="wideField switches">${flags.map(field).join('')}</div>` : '');
+  };
+  return group(main) + (more.length ? `<details class="more wideField"><summary>Дополнительные параметры</summary><div class="grid paramGrid">${group(more)}</div></details>` : '');
 }
 function paramField(p, i, values, events) {
       const id = 'pm' + i,
         v = values[p.name] ?? p.default ?? '',
         title = `${esc(p.title || p.name)}${p.required ? ' <span class="req" title="Обязательно">*</span>' : ''}`,
-        hint = p.hint ? `<small class="hint">${esc(p.hint)}</small>` : '',
+        hint = note(esc(p.hint || '')),
         lim = `${p.min != null ? `min="${p.min}"` : ''} ${p.max != null ? `max="${p.max}"` : ''} step="${p.step || (p.integer ? 1 : 'any')}"`,
         attrs = `id="${id}" data-param="${esc(p.name)}" data-type="${p.type || 'string'}" ${p.required ? 'required' : ''}`;
       let field;
       if (events && isPh(v)) field = `<input ${attrs} data-type="string" value="${esc(v)}">`;
-      else if (p.type === 'switch') return `<div class="pfield switchField"><label class="check"><input type="checkbox" ${attrs} ${v === true || v === 'true' ? 'checked' : ''}>${title}</label>${hint}<small class="fieldErr" id="${id}E"></small></div>`;
+      else if (p.type === 'switch') return `<div class="pfield switchField"><label class="check"><input type="checkbox" ${attrs} ${v === true || v === 'true' ? 'checked' : ''}>${title}</label>${folds(esc(p.hint || '')) ? tip(esc(p.hint)) : ''}${hint}<small class="fieldErr" id="${id}E"></small></div>`;
       else if (p.type === 'number') field = `<input type="number" inputmode="decimal" ${attrs} ${lim} value="${esc(v)}">`;
       else if (p.type === 'range') field = `<span class="cols rangeIn" ${attrs}>${[['from', 'от'], ['to', 'до'], ['step', 'шаг']].map(([k, t]) => `<span class="unitInput"><input type="number" step="any" data-r="${k}" value="${esc(v?.[k] ?? (k === 'step' ? 1 : ''))}" aria-label="${esc(p.title || p.name)}, ${t}"><span>${t}</span></span>`).join('')}</span>`;
       else if (p.options?.length) field = `<select ${attrs}>${p.required || p.default != null ? '' : '<option value="">—</option>'}${p.options.map((o, k) => opt(o, p.labels?.[k] || o, v)).join('')}</select>`;
@@ -96,7 +101,7 @@ function paramField(p, i, values, events) {
       else if (p.type === 'secret') field = `<span class="pickField"><select ${attrs}>${secretOptions(v)}</select><button type="button" class="ghost" data-newsecret="${id}">Создать</button></span>`;
       else field = `<input ${attrs} value="${esc(v)}" ${p.max ? `maxlength="${p.max}"` : ''} autocomplete="off">`;
       const extra = events ? `<select class="eventPick" data-eventfor="${id}" aria-label="Подставить из события"><option value="">Из события…</option>${events.map(([k, t]) => `<option value="\${{ ${k} }}">${t}</option>`).join('')}</select>` : '';
-      return `<div class="pfield"><label for="${id}">${title}</label>${extra ? `<div class="withEvent">${field}${extra}</div>` : field}${hint}<small class="fieldErr" id="${id}E" role="alert"></small></div>`;
+      return `<div class="pfield">${label(title, esc(p.hint || ''), id)}${extra ? `<div class="withEvent">${field}${extra}</div>` : field}${hint}<small class="fieldErr" id="${id}E" role="alert"></small></div>`;
 }
 // paramText is an answer in the words of its question.
 const paramText = (p, v) => (p?.type === 'switch' ? (v === true || v === 'true' ? 'Да' : 'Нет') : p?.labels?.[p.options.indexOf(String(v))] || storeTitle(v) || (typeof v === 'object' ? JSON.stringify(v) : String(v)));
@@ -298,7 +303,11 @@ async function templatePage(box, id) {
     return;
   }
   if (location.hash !== '#new/templates/' + id) return;
-  const keep = tplOpen?.t.ID === id ? tplOpen.values : {};
+  const last = lastAnswers(t);
+  const again = tplOpen?.t.ID === id;
+  // From the menu of a file only the file is known, the rest is as last time.
+  const keep = again ? (tplOpen.t.Params ? tplOpen.values : { ...last, ...tplOpen.values }) : last || {};
+  const reset = !!last;
   tplOpen = { t, values: keep };
   const a = t.About || {};
   const facts = [['Вход', a.inputs], ['Результат', a.outputs], ['Требуется', a.needs], ['Устройства', a.devices], ['Ограничения', a.limits]].filter(([, v]) => v);
@@ -306,7 +315,7 @@ async function templatePage(box, id) {
   const cur = t.Items?.[0];
   put(box, `<div class="nt tplRun"><div class="ntForm"><p class="ntBack"><a href="#new/templates">${icon('undo', 16)}Шаблоны</a><b>${esc(t.Name)}</b></p>
 <p class="lead">${esc(t.Description || '')}</p>
-<form id="tplForm" class="ntSect" novalidate><h2>Параметры запуска</h2><div class="grid paramGrid">${paramForm(t.Params, keep)}</div></form>
+<form id="tplForm" class="ntSect" novalidate><div class="head"><h2>Параметры запуска</h2>${reset ? '<button type="button" class="link" data-tpl="reset" title="Подставлены значения предыдущего запуска">Вернуть исходные значения</button>' : ''}</div><div class="grid paramGrid">${paramForm(t.Params, keep)}</div></form>
 ${facts.length || t.Plugin ? `<section class="ntSect"><h2>О шаблоне</h2><dl class="facts">${facts.map(([k, v]) => `<dt>${k}</dt><dd>${esc(v)}</dd>`).join('')}${t.Plugin ? `<dt>Плагин</dt><dd><a href="#plugins/${esc(t.Plugin)}">${esc(t.PluginName)}</a> ${esc(t.PluginVersion)}</dd>` : ''}</dl></section>` : ''}
 <section class="ntSect"><h2>Действия</h2><div class="row">
 <button type="button" data-tpl="schedule">${icon('clock', 16)}По расписанию</button><button type="button" data-tpl="rule">${icon('repeat', 16)}По событию</button>
@@ -351,6 +360,17 @@ async function checkTemplate() {
     if ($('tplState')) $('tplState').textContent = err.message;
   }
 }
+// lastAnswers are those of the last launch that still fit the questions.
+// Files are chosen anew, secrets are not kept.
+function lastAnswers(t) {
+  const was = remembered('tpl.' + t.ID);
+  if (!was) return null;
+  const fit = (t.Params || []).filter((p) => was[p.name] != null && !['file', 'secret'].includes(p.type) && !(p.options?.length && !p.options.map(String).includes(String(was[p.name]))));
+  const changed = fit.filter((p) => JSON.stringify(was[p.name]) !== JSON.stringify(p.default));
+  return changed.length ? Object.fromEntries(fit.map((p) => [p.name, was[p.name]])) : null;
+}
+const rememberAnswers = (t, values) =>
+  remember('tpl.' + t.ID, Object.fromEntries((t.Params || []).filter((p) => !['file', 'secret'].includes(p.type) && !secretish.test(p.name) && values[p.name] != null).map((p) => [p.name, values[p.name]])));
 const consentKey = (id) => 'orbita.consent.' + id;
 async function templateAct(what) {
   const { t } = tplOpen;
@@ -365,8 +385,15 @@ async function templateAct(what) {
       }
       if (what === 'trial' && !(await trialWarning())) return;
       const out = await work('launch', { Template: t.ID, Params, RequestID: requestID(), Trial: what === 'trial' ? { Index: 1 } : undefined }, 600000);
+      rememberAnswers(t, Params);
+      delete $('newBody').dataset.kind; // drawn again with a way back to the defaults
       started(out);
       return;
+    }
+    if (what === 'reset') {
+      remember('tpl.' + t.ID, null);
+      tplOpen = null;
+      return templatePage($('entryBody'), t.ID);
     }
     if (what === 'schedule') return scheduleDialog({ Template: t.ID, Params: readParams($('tplForm')), Name: t.Name });
     if (what === 'rule') return (await openRule({ Launch: { Template: t.ID, Params: readParams($('tplForm')) }, Name: t.Name }));
@@ -394,13 +421,13 @@ async function templateAct(what) {
       toast('Шаблон удалён');
       return go('new/templates');
     }
-    templatePage($('newBody'), t.ID);
+    templatePage($('entryBody'), t.ID);
   } catch (e) {
     const left = e.list && $('tplForm') ? showParamErrors($('tplForm'), e.list) : [{ Text: e.message }];
     if (left.length && err) err.textContent = left.map(errText).join('\n');
   }
 }
-const trialWarning = () => ask('Пробный запуск', 'Программа выполняется в полном объёме для одного файла, части или набора параметров, включая отправку писем, запись в базы данных и обращения к внешним системам. Результат сохранится отдельно, расписание и уведомления не применяются.', 'Запустить пробу');
+const trialWarning = () => ask('Пробный запуск', 'Программа выполняется в полном объёме для одного файла, части или набора параметров, включая отправку писем, запись в базы данных и обращения к внешним системам. Результат сохранится отдельно, расписание и уведомления не применяются.', 'Запустить пробную задачу');
 // started leads to what a launch has made.
 function started(out) {
   if (out.Chain) {
@@ -425,7 +452,7 @@ function versionsDialog(t) {
         await work('template-restore', { ID: t.ID, Version: +b.dataset.vrestore });
         closeLayer($('modal'));
         toast(`Версия ${b.dataset.vrestore} восстановлена`);
-        return templatePage($('newBody'), t.ID);
+        return templatePage($('entryBody'), t.ID);
       }
       const n = +b.dataset.vdiff,
         prev = t.Items[t.Items.findIndex((v) => v.N === n) + 1].N;
@@ -448,7 +475,7 @@ function accessDialog(t) {
       await work('template-access', { ID: t.ID, Save: { Access } });
       closeLayer($('modal'));
       toast('Доступ сохранён');
-      templatePage($('newBody'), t.ID);
+      templatePage($('entryBody'), t.ID);
     },
   );
 }
@@ -576,7 +603,7 @@ ${
   {
     storage: `<div class="pfield"><label for="ruFolder">Папка</label><span class="pickField"><input id="ruFolder" value="${esc(r.Folder || '')}" list="ruFolders" placeholder="Всё хранилище"><datalist id="ruFolders" data-folders>${folderOptions()}</datalist></span></div><label>Расширения<input id="ruExts" value="${esc((r.Exts || []).join(', '))}" placeholder="Любые, например: csv, xlsx"></label><label class="check"><input type="checkbox" id="ruFlat" ${r.Flat ? 'checked' : ''}>Не учитывать вложенные папки</label><p class="hint">Правило применяется к новым файлам и новым версиям. Файлы, созданные запуском этого же правила, пропускаются.</p>`,
     github: `<label>Репозиторий<input id="ruRepo" value="${esc(r.Repo || '')}" placeholder="owner/name" required></label><label>Ветка<input id="ruBranch" value="${esc(r.Branch || '')}" placeholder="Основная"></label><div class="pfield"><label for="ruToken">Токен для закрытого репозитория</label><span class="pickField"><select id="ruToken">${secretOptions(r.Token)}</select><button type="button" class="ghost" data-newsecret="ruToken">Создать</button></span></div><label>Только изменения в папках<input id="ruPaths" value="${esc((r.Paths || []).join(', '))}" placeholder="Любые, например: src, data"></label><p class="hint">Новые коммиты проверяются раз в минуту. Для немедленного запуска добавьте в GitHub вебхук с адресом правила.</p>`,
-    finished: `<label>В названии есть<input id="ruMatch" value="${esc(r.Match || '')}" placeholder="Любая задача или цепочка"></label><label>Результат<select id="ruResult">${opt('', 'Любой', r.Result || '')}${opt('done', 'Успешно', r.Result)}${opt('failed', 'С ошибкой', r.Result)}</select></label>`,
+    finished: `<label>Название содержит<input id="ruMatch" value="${esc(r.Match || '')}" placeholder="Любая задача или цепочка"></label><label>Результат<select id="ruResult">${opt('', 'Любой', r.Result || '')}${opt('done', 'Успешно', r.Result)}${opt('failed', 'С ошибкой', r.Result)}</select></label>`,
     http: `<p class="hint">Правилу назначаются адрес и ключ. Запрос POST с заголовком <code>Authorization: Bearer КЛЮЧ</code> начнёт запуск. Тело JSON доступно в параметрах, повтор с тем же <code>Idempotency-Key</code> не создаст второй запуск.</p>`,
   }[r.On]
 }

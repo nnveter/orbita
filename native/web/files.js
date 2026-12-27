@@ -126,7 +126,7 @@ function lifeDialog(r = {}) {
     r.ID ? 'Правило хранения' : 'Новое правило хранения',
     `<form class="grid"><label>Название<input id="lfName" required maxlength="100" value="${esc(r.Name || '')}" placeholder="Например: старые журналы"></label>
 ${folderField('lfFolder', r.Folder, 'Папка', false)}
-<div class="cols"><label>Расширения<input id="lfExts" value="${esc((r.Exts || []).join(', '))}" placeholder="Любые"></label><label>В имени есть<input id="lfMatch" value="${esc(r.Match || '')}" placeholder="Любое имя"></label></div>
+<div class="cols"><label>Расширения<input id="lfExts" value="${esc((r.Exts || []).join(', '))}" placeholder="Любые"></label><label>Имя содержит<input id="lfMatch" value="${esc(r.Match || '')}" placeholder="Любое имя"></label></div>
 <div class="cols"><label>Старше, дней<input id="lfDays" type="number" min="1" max="3650" required value="${r.Days || 30}"></label><label>Действие<select id="lfDo">${Object.entries(lifeDo).map(([k, t]) => opt(k, t[0].toUpperCase() + t.slice(1), r.Do || 'move')).join('')}</select></label></div>
 <div id="lfToBox">${folderField('lfTo', r.To, 'Папка назначения', false)}</div>
 <label class="check"><input type="checkbox" id="lfKeep" ${r.KeepResults ?? true ? 'checked' : ''}>Не обрабатывать результаты задач</label>
@@ -197,7 +197,7 @@ async function templateFor(id, folder) {
   await loadTemplates();
   const want = folder ? 'folder' : 'file';
   const fits = templates.filter((t) => has(t, 'run') && (t.Params || []).some((p) => p.type === want));
-  modal('Запустить шаблон', fits.length ? `<div class="pickList">${fits.map((t) => `<button type="button" class="pickRow" data-tplfor="${esc(t.ID)}">${icon(t.About?.icon && paths[t.About.icon] ? t.About.icon : 'tasks', 16)}<span>${esc(t.Name)}</span><small>${t.Builtin ? 'встроенный' : ''}</small></button>`).join('')}</div>` : `<p>Нет шаблонов, принимающих ${folder ? 'папку' : 'файл'}.</p><div class="actions"><a class="button" href="#new/templates">Все шаблоны</a></div>`);
+  modal('Запустить шаблон', fits.length ? `<div class="pickList">${fits.map((t) => `<button type="button" class="pickRow" data-tplfor="${esc(t.ID)}">${icon(t.About?.icon && paths[t.About.icon] ? t.About.icon : 'tasks', 16)}<span>${esc(t.Name)}</span><small>${t.Builtin ? 'встроенный' : ''}</small></button>`).join('')}</div>` : `<p>Отсутствуют шаблоны, принимающие ${folder ? 'папку' : 'файл'}.</p><div class="actions"><a class="button" href="#new/templates">Все шаблоны</a></div>`);
   $('modalBody').onclick = (e) => {
     const b = e.target.closest('[data-tplfor]');
     if (!b) return;
@@ -214,8 +214,8 @@ async function templateFor(id, folder) {
 function runsOf(f) {
   const inside = (ds) => typeof ds === 'string' && ds.startsWith('folder:') && isUnder(f.Name, ds.slice(7));
   return data.Jobs.map((j) => {
-    if ((j.Outputs || []).some((o) => o.File === f.ID)) return [j, 'создала файл'];
-    if (j.Dataset === f.ID || inside(j.Dataset) || (j.Attach || []).some((a) => a.File === f.ID)) return [j, 'обработала файл'];
+    if ((j.Outputs || []).some((o) => o.File === f.ID)) return [j, 'создание файла'];
+    if (j.Dataset === f.ID || inside(j.Dataset) || (j.Attach || []).some((a) => a.File === f.ID)) return [j, 'обработка файла'];
     if (j.Checkpoint?.File === f.ID) return [j, 'контрольная точка'];
   })
     .filter(Boolean)
@@ -226,7 +226,7 @@ function runsHTML(f) {
   if (!list.length) return '';
   return `<h3>Связанные запуски</h3><div class="byWorker">${list
     .slice(0, 20)
-    .map(([j, t]) => `<div><b><button class="link" data-open="${j.ID}">${esc(jobName(j))}</button></b><span>${t}, <span class="state ${j.State}">${states[j.State]}</span></span></div>`)
+    .map(([j, t]) => `<div><b><button class="link" data-open="${j.ID}">${esc(jobName(j))}</button></b><span>${t} <span class="state ${j.State}">${states[j.State]}</span></span></div>`)
     .join('')}</div>${list.length > 20 ? `<p class="hint">Показаны последние 20 из ${list.length}.</p>` : ''}`;
 }
 

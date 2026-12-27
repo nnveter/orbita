@@ -308,12 +308,14 @@ for (const el of document.querySelectorAll('dialog')) {
       closeLayer(el);
     });
 }
+// The event comes a moment later: a dialog opened again by then keeps its content.
 $('sheet').addEventListener('close', () => {
+  if ($('sheet').open) return;
   sheetState = null;
   $('sheetBody').replaceChildren();
   markSelected();
 });
-$('modal').addEventListener('close', () => $('modalBody').replaceChildren());
+$('modal').addEventListener('close', () => $('modal').open || $('modalBody').replaceChildren());
 function show(el, title, html, again = false) {
   el.removeAttribute('data-closing');
   const head = el.querySelector('h2'),
@@ -684,20 +686,75 @@ function put(el, html, reset = false) {
   morph(el, html, reset);
   el._html = html;
 }
-// tip folds an explanation into one button beside its heading.
+// tip folds an explanation into one button beside its heading. It opens under
+// the pointer, on focus and on a tap.
 const tip = (text) => {
   let n = 0;
   for (const c of text) n = (n * 31 + c.codePointAt(0)) >>> 0;
   const id = 'tip' + n.toString(36);
-  return `<button type="button" class="tip" popovertarget="${id}" aria-label="Пояснение">?</button><span id="${id}" class="tipBox" popover>${text}</span>`;
+  return `<button type="button" class="tip" interestfor="${id}" popovertarget="${id}" popovertargetaction="show" aria-expanded="false" aria-label="Пояснение">?</button><span id="${id}" class="tipBox" role="tooltip" popover="hint">${text}</span>`;
 };
-// A click is heard before the box opens: it is given its place here.
+// note keeps a short remark in sight and folds a long one into a tip; what
+// has to be acted on, a link or a warning, is never hidden.
+const noteFits = 72;
+const folds = (html) => !!html && html.replace(/<[^>]+>/g, '').length > noteFits && !/<(a|button)\b|(warn|bad)(Text|Tag)/.test(html);
+const label = (html, hint, id = '') => `<span class="lblRow"><label ${id ? `for="${id}"` : ''}>${html}</label>${folds(hint) ? tip(hint) : ''}</span>`;
+// titled is a caption inside its <label> with the explanation folded.
+const titled = (text, hint) => `<span class="lblRow">${text}${tip(hint)}</span>`;
+const note = (hint, cls = 'hint') => (hint && !folds(hint) ? `<small class="${cls}">${hint}</small>` : '');
+// The same words may explain two places: every button opens its own box.
+const ownBox = (e) => {
+  const b = e.target.closest?.('.tip'),
+    box = b?.nextElementSibling;
+  if (!box?.matches('.tipBox') || document.getElementById(box.id) === box) return b;
+  b.popoverTargetElement = box;
+  if ('interestForElement' in b) b.interestForElement = box;
+  return b;
+};
+for (const type of ['pointerover', 'focusin', 'click']) document.addEventListener(type, ownBox, true);
+if (!(window.HTMLButtonElement && 'interestForElement' in HTMLButtonElement.prototype)) {
+  // Browsers without interest invokers: the same behaviour in a few lines.
+  let timer;
+  const over = (e) => {
+    const b = ownBox(e),
+      at = b || e.target.closest?.('.tipBox');
+    clearTimeout(timer);
+    if (b && e.pointerType !== 'touch') timer = setTimeout(() => b.isConnected && !b.nextElementSibling.matches(':popover-open') && b.nextElementSibling.showPopover(), 200);
+    else if (!at) timer = setTimeout(() => document.querySelectorAll('.tipBox:popover-open').forEach((x) => x.hidePopover()), 200);
+  };
+  document.addEventListener('pointerover', over);
+  document.addEventListener('focusin', (e) => e.target.matches?.('.tip:focus-visible') && over(e));
+}
+const hintWorks = (() => {
+  const x = document.createElement('div');
+  x.popover = 'hint';
+  return x.popover === 'hint';
+})();
 document.addEventListener(
-  'click',
+  'toggle',
+  (e) => e.target.matches?.('.tipBox') && e.target.previousElementSibling?.setAttribute('aria-expanded', e.newState === 'open'),
+  true,
+);
+// Escape closes the explanation and leaves the dialog under it open.
+document.addEventListener(
+  'keydown',
   (e) => {
-    const b = e.target.closest?.('.tip');
-    const box = b && document.getElementById(b.getAttribute('popovertarget'));
+    const box = e.key === 'Escape' && document.querySelector('.tipBox:popover-open');
     if (!box) return;
+    e.preventDefault();
+    e.stopPropagation();
+    box.hidePopover();
+  },
+  true,
+);
+// The box is given its place just before it opens.
+document.addEventListener(
+  'beforetoggle',
+  (e) => {
+    const box = e.target,
+      b = box.matches?.('.tipBox') && e.newState === 'open' && box.previousElementSibling;
+    if (!b) return;
+    if (!hintWorks) box.popover = 'auto';
     const at = b.getBoundingClientRect(),
       w = Math.min(340, innerWidth - 24),
       up = at.bottom > innerHeight * 0.65;
@@ -705,6 +762,35 @@ document.addEventListener(
   },
   true,
 );
+// A name cut short is told in full under the pointer.
+document.addEventListener('pointerover', (e) => {
+  const t = e.target;
+  if (t.nodeType !== 1 || (t.title && !t._cut)) return;
+  const s = getComputedStyle(t);
+  const cut = (s.textOverflow === 'ellipsis' && t.scrollWidth > t.clientWidth) || (s.webkitLineClamp !== 'none' && t.scrollHeight > t.clientHeight + 1);
+  if (cut && (t._cut || !t.closest('[title]'))) {
+    t.title = t.textContent.trim().replace(/\s+/g, ' ');
+    t._cut = true;
+  } else if (t._cut) {
+    t.removeAttribute('title');
+    t._cut = false;
+  }
+});
+// Answers given before are offered again: remember keeps them in this browser
+// for the person who gave them.
+const memoryKey = (what) => `orbita.last.${me().ID || 'owner'}.${what}`;
+const remember = (what, value) => {
+  try {
+    value == null ? localStorage.removeItem(memoryKey(what)) : localStorage.setItem(memoryKey(what), JSON.stringify(value));
+  } catch {}
+};
+const remembered = (what) => {
+  try {
+    return JSON.parse(localStorage.getItem(memoryKey(what)));
+  } catch {
+    return null;
+  }
+};
 // Shown only when the answer takes a while: a quick one must not blink.
 const loading = '<p class="quiet loading" role="status">Загрузка…</p>';
 const totals = () => {
@@ -974,7 +1060,14 @@ function attentionItems() {
   const items = [];
   const add = (level, title, text, attrs, action) => items.push({ level, title, text, attrs, action });
   const day = data.Jobs.filter((j) => j.State === 'failed' && now() / 1000 - j.Finished < 86400).sort((a, b) => b.Finished - a.Finished);
-  for (const j of day) add('bad', 'Ошибка: ' + jobName(j), (j.Error || '').split('\n')[0], `data-open="${j.ID}"`, 'Открыть');
+  // The same failure of the same task takes one line and opens the last one.
+  const same = new Map();
+  for (const j of day) {
+    const text = (j.Error || '').split('\n')[0],
+      k = jobName(j) + '\n' + text;
+    same.has(k) ? same.get(k).n++ : same.set(k, { j, text, n: 1 });
+  }
+  for (const { j, text, n } of same.values()) add('bad', 'Ошибка: ' + jobName(j) + (n > 1 ? ` (${count(n, 'раз', 'раза', 'раз')} за сутки)` : ''), text, `data-open="${j.ID}"`, 'Открыть');
   for (const j of data.Jobs.filter((j) => j.State === 'pending' && !j.Running)) {
     const w = why(groupNeed(j));
     if (w.blocked) add('warn', 'Не запустится: ' + jobName(j), w.text, `data-open="${j.ID}"`, 'Открыть');
@@ -991,7 +1084,7 @@ function attentionItems() {
   const rest = (gs) => data.Nodes.filter((n) => !gs.some((g) => g.nodes.includes(n)));
   const pausedGroups = whole((n) => n.Paused);
   for (const g of pausedGroups)
-    add('warn', `${g.name} : назначение задач приостановлено`, `Новые задачи не назначаются ни одному из ${count(g.nodes.length, 'агента', 'агентов', 'агентов')} этого компьютера.`, `data-gop="resume" data-gkey="${esc(g.key)}"`, 'Возобновить');
+    add('warn', `${g.name}: назначение задач приостановлено`, `Новые задачи не назначаются ни одному из ${count(g.nodes.length, 'агента', 'агентов', 'агентов')} этого компьютера.`, `data-gop="resume" data-gkey="${esc(g.key)}"`, 'Возобновить');
   // Storage moved away for good is a finished job, not a problem.
   const out = (n) => {
     const s = storeState(storeOf(n.Name));
@@ -1117,7 +1210,7 @@ const jobSize = (j) => `${j.Plan ? `${j.Plan.Parts} × ` : ''}${j.Plan ? j.Plan.
 const prio = (p) => (p > 0 ? `<span class="prio up">+${p}</span>` : p < 0 ? `<span class="prio low">−${-p}</span>` : '<span class="muted">—</span>');
 function rows(list, full) {
   if (!list.length)
-    return `<tr><td colspan="7" class="empty">${
+    return `<tr><td colspan="8" class="empty">${
       data.Jobs.length
         ? 'Совпадений не найдено. <button class="link" data-reset>Сбросить фильтр</button>'
         : 'Задачи отсутствуют. <button class="link" data-create>Создать задачу</button>'
@@ -1127,15 +1220,17 @@ function rows(list, full) {
       const running = j.State === 'running';
       const fresh = seen && !seen.has(j.ID) ? ' fresh' : '';
       return `<tr data-job="${j.ID}" class="${fresh}" tabindex="0" data-focus="job-${j.ID}">
-<td><div class="task"><span class="kind${running ? ' tint' : ''}" ${running ? `style="--h:${hue(j.ID)};color:#fff"` : ''}>${icon(kindIcon(j), 16)}</span><div><b title="${esc(jobName(j))}">${esc(stageName(j))}</b><small>${j.Trial ? '<span class="ownerTag">проба</span> ' : ''}${j.Chain ? `<a class="ownerTag" href="#jobs/chains/${j.Chain}">${esc(chainOf(j) || 'цепочка')}</a> ` : ''}${j.Owner && j.Owner !== me().ID && may('tasks.view') ? `<span class="ownerTag">${esc(ownerName(j.Owner))}</span> ` : ''}${esc(j.Profile || kinds[j.Kind] || '')}${j.Plan ? ', ' + count(j.Plan.Parts, 'часть', 'части', 'частей') : ''}</small></div></div></td>
+<td><div class="task"><span class="kind${running ? ' tint' : ''}" ${running ? `style="--h:${hue(j.ID)};color:#fff"` : ''}>${icon(kindIcon(j), 16)}</span><div><b title="${esc(jobName(j))}">${esc(stageName(j))}</b><small>${j.Trial ? '<span class="ownerTag">пробная</span> ' : ''}${j.Chain ? `<a class="ownerTag" href="#jobs/chains/${j.Chain}">${esc(chainOf(j) || 'цепочка')}</a> ` : ''}${j.Owner && j.Owner !== me().ID && may('tasks.view') ? `<span class="ownerTag">${esc(ownerName(j.Owner))}</span> ` : ''}${esc(j.Profile || kinds[j.Kind] || '')}${j.Plan ? ', ' + count(j.Plan.Parts, 'часть', 'части', 'частей') : ''}</small></div></div></td>
 <td>${stateCell(j)}</td>
 <td data-label="Устройство:">${where(j)}</td>
 <td data-label="Ресурсы:">${jobSize(j)}${j.DiskMiB ? ', диск ' + gib(j.DiskMiB) : ''}</td>
 ${full ? `<td class="prioCol" data-label="Приоритет:">${prio(j.Priority || 0)}</td><td data-label="Создана:" title="${stamp(j.Created)}">${ago(j.Created)}</td>` : ''}
-<td data-label="Время:">${elapsed(j)}</td></tr>`;
+<td data-label="Время:">${elapsed(j)}</td>${full ? `<td class="rowOps">${canRepeat(j) ? `<button type="button" class="ghost icon" data-jobx="repeat" data-id="${j.ID}" data-row aria-label="Повторить: ${esc(jobName(j))}" title="Повторить с теми же параметрами">${icon('repeat', 16)}</button>` : ''}</td>` : ''}</tr>`;
     })
     .join('');
 }
+// canRepeat: the task is over and the person may start it again.
+const canRepeat = (j) => ['done', 'failed', 'cancelled'].includes(j.State) && !j.Trial && !['build', 'fetch'].includes(j.Kind) && (role !== 'tenant' || j.Owner === me().ID || may('tasks.manage'));
 function renderJobs(c) {
   if (renderWorkTabs()) return;
   put($('states'), chips(c, false));
@@ -1316,12 +1411,25 @@ const auditDetail = (s) => s.replace(/^(pi|wasm|local|program|grep|image)\b/, (k
 // auditTarget shows a name; an identifier only when there is nothing else.
 const auditTarget = (e) => {
   const id = e.Target || '';
+  const many = id.split(',');
+  if (many.length > 1 && many.every((x) => /^[A-Z0-9]{26}$/.test(x))) return `<span class="muted">${count(many.length, 'объект', 'объекта', 'объектов')}</span>`;
   const name = e.Name || ownerName0(id) || data.Jobs.find((j) => j.ID === id)?.Name || hs().Projects?.find((p) => p.ID === id)?.Name || storedItem(id)?.Name;
   return name ? `<span title="${esc(id)}">${esc(name)}</span>` : /^[A-Z0-9]{26}$/.test(id) ? `<span class="muted" title="${esc(id)}">${id.slice(0, 8)}…</span>` : esc(id);
 };
+let auditAll = [];
 async function loadAudit() {
   try {
-    const list = await act('audit');
+    auditAll = await act('audit');
+    paintAudit();
+  } catch (e) {
+    fail(e);
+  }
+}
+$('auditQuery').oninput = () => paintAudit();
+function paintAudit() {
+    const q = $('auditQuery').value.trim().toLowerCase();
+    const words = (e) => [stamp(e.Time), e.By || 'владелец', audits[e.Action] || e.Action, e.Name, e.Target, auditTarget(e).replace(/<[^>]+>/g, ''), auditDetail(e.Detail || ''), e.From].join(' ').toLowerCase();
+    const list = q ? auditAll.filter((e) => words(e).includes(q)) : auditAll;
     put(
       $('auditList'),
       list
@@ -1329,11 +1437,8 @@ async function loadAudit() {
           (e) =>
             `<tr><td class="nowrap">${stamp(e.Time)}</td><td>${e.By ? esc(e.By) : ['denied', 'join', 'join-denied'].includes(e.Action) ? '<span class="muted">—</span>' : 'владелец'}</td><td>${esc(audits[e.Action] || e.Action)}</td><td>${auditTarget(e)}${e.Detail ? `<span class="muted"> ${esc(auditDetail(e.Detail))}</span>` : ''}</td><td class="muted">${esc(e.From || '')}</td></tr>`,
         )
-        .join('') || '<tr><td colspan="5" class="empty">Записи отсутствуют.</td></tr>',
+        .join('') || `<tr><td colspan="5" class="empty">${q ? 'Совпадений не найдено.' : 'Записи отсутствуют.'}</td></tr>`,
     );
-  } catch (e) {
-    fail(e);
-  }
 }
 
 /* Task details in the side sheet, refreshed live */
@@ -1346,7 +1451,7 @@ function why(j) {
   if (c.every((n) => n.Paused)) return r('Назначение задач приостановлено на всех подходящих устройствах.', 'Устройства приостановлены', true);
   c = c.filter((n) => !n.Paused);
   if (j.Kind === 'local' && !c.some((n) => n.Profiles?.includes(j.Profile)))
-    return r(`Ни на одном устройстве нет профиля ${j.Profile}.`, `Нет профиля ${j.Profile}`, true);
+    return r(`Профиль ${j.Profile} отсутствует на всех устройствах.`, `Нет профиля ${j.Profile}`, true);
   if (j.Kind === 'local') c = c.filter((n) => n.Profiles?.includes(j.Profile));
   const code = j.Kind === 'program' || j.Kind === 'build';
   if (code && !c.some((n) => n.Code))
@@ -1376,11 +1481,11 @@ function why(j) {
   if (j.GPU && !c.some((n) => gpuFits(j, n))) return r(`Нет устройства с видеокартой ${gpuWants(j) || 'NVIDIA'}. Другого производителя можно выбрать в настройках задачи.`, `Нет карты ${gpuWants(j) || 'NVIDIA'}`, true);
   if (j.GPU) c = c.filter((n) => gpuFits(j, n));
   if (j.GPU && !j.GPUMiB && !c.some((n) => n.GPU && wholeCard(n))) return r('Задача занимает видеокарту целиком, а объём видеопамяти на устройствах ограничен. Укажите требуемый объём видеопамяти.', 'Видеокарта ограничена', true);
-  if (j.GPUMiB && !c.some((n) => n.GPU && videoOf(n) >= j.GPUMiB)) return r(`Ни у одной видеокарты нет ${mib(j.GPUMiB)} памяти.`, `Нужно ${mib(j.GPUMiB)} видеопамяти`, true);
+  if (j.GPUMiB && !c.some((n) => n.GPU && videoOf(n) >= j.GPUMiB)) return r(`Ни у одной видеокарты нет ${mib(j.GPUMiB)} памяти.`, `Требуется ${mib(j.GPUMiB)} видеопамяти`, true);
   if (j.GPU && !c.some((n) => n.GPUFree)) return r('Видеокарта занята другой задачей.', 'Видеокарта занята');
   if (j.GPUMiB && !c.some((n) => n.GPU && Math.min(videoOf(n) - n.GPUHeldMiB, n.GPUMiB - n.GPUUsedMiB) >= j.GPUMiB)) return r('Недостаточно свободной видеопамяти.', 'Ожидает видеопамять');
   if (j.DiskMiB && !c.some((n) => (n.DiskMiB || 0) >= j.DiskMiB))
-    return r(`Ни одно устройство не предоставляет ${gib(j.DiskMiB)} диска. Увеличьте диск в настройках устройства или уменьшите запрос.`, `Нужно ${gib(j.DiskMiB)} диска`, true);
+    return r(`Ни одно устройство не предоставляет ${gib(j.DiskMiB)} диска. Увеличьте диск в настройках устройства или уменьшите запрос.`, `Требуется ${gib(j.DiskMiB)} на диске`, true);
   if (j.DiskMiB && !c.some((n) => diskFree(n) >= j.DiskMiB)) return r('На подходящих устройствах недостаточно свободного места на диске.', 'Ожидает место на диске');
   if (!c.some((n) => n.Total.CPU >= j.CPU && n.Total.MiB >= j.MiB))
     return r('Требования задачи превышают ресурсы любого из устройств. Уменьшите лимиты или выберите распределённый режим.', 'Превышает ресурсы устройств', true);
@@ -1480,7 +1585,7 @@ ${range ? `<button type="button" class="link" data-piece="">${icon('undo', 16)}�
       j.Git ? ['Репозиторий', `<code>${esc(j.Git.repo)}</code>${j.Git.ref ? ` ${esc(j.Git.ref)}` : ''}, коммит <code title="${esc(j.Git.sha || '')}">${esc((j.Git.sha || '').slice(0, 10))}</code>`] : null,
       j.Template ? ['Шаблон', `<a href="#new/templates/${esc(j.Template)}">версия ${j.TemplateVersion}</a>`] : null,
       j.Chain ? ['Цепочка', `<a href="#jobs/chains/${esc(j.Chain)}">этап ${esc(j.Stage)}</a>`] : null,
-      j.Params && Object.keys(j.Params).length ? ['Параметры', Object.entries(j.Params).map(([k, v]) => `${esc(k)}: ${esc(typeof v === 'object' ? JSON.stringify(v) : storeTitle(v))}`).join('<br>')] : null,
+      j.Params && Object.keys(j.Params).length ? ['Параметры', paramFacts(j.Params)] : null,
       j.Secrets ? ['Секреты', `<code>${esc(Object.keys(j.Secrets).join(', '))}</code>`] : null,
       j.Tools?.length ? ['Требования', esc(j.Tools.join(', '))] : null,
       j.Setup ? ['Подготовка', `<code>${esc(j.Setup)}</code>`] : null,
@@ -1527,6 +1632,16 @@ ${range ? `<button type="button" class="link" data-piece="">${icon('undo', 16)}�
     detailBusy = false;
   }
 }
+// paramFacts lists the answers; empty ones are only counted.
+function paramFacts(params) {
+  const all = Object.entries(params).map(([k, v]) => [k, v && typeof v === 'object' ? JSON.stringify(v) : v == null ? '' : storeTitle(v) || String(v)]);
+  const set = all.filter(([, v]) => v !== '');
+  const line = ([k, v]) => `<span class="muted">${esc(k)}:</span> ${esc(v)}`;
+  const rest = all.length - set.length;
+  const tail = rest ? `<br><span class="muted">не заданы: ${rest}</span>` : '';
+  if (set.length <= 8) return set.map(line).join('<br>') + tail;
+  return `${set.slice(0, 6).map(line).join('<br>')}<details class="more"><summary>Остальные параметры (${set.length - 6})</summary>${set.slice(6).map(line).join('<br>')}${tail}</details>`;
+}
 /* What a run tells about itself */
 function runLive(s, j) {
   const l = s.Live;
@@ -1554,7 +1669,7 @@ function runDetails(j) {
   if (j.Tries?.length) html += `<h3>Попытки</h3>${triesHTML(j.Tries)}`;
   if (j.Checkpoint) html += `<p class="hint">Последняя контрольная точка: ${esc(j.Checkpoint.Name)}, ${stamp(j.Checkpoint.At)}.</p>`;
   const wait = j.Tries?.[0]?.Started ? j.Tries[0].Started - j.Created : null;
-  if (j.Finished && !j.Plan) html += `<p class="hint">Ожидание ${wait != null ? span(wait) : 'неизвестно'}, выполнение ${ms(j.DurationMS)}. Расход: ${useText(j.Use)}.${j.Place ? ` Среда: ${esc(Object.entries(j.Place).map(([k, v]) => ({ agent: 'агент', os: 'система', image: 'образ' }[k] || k) + ' ' + v).join(', '))}.` : ''}</p>`;
+  if (j.Finished && !j.Plan && (j.Tries?.length || j.DurationMS)) html += `<p class="hint">Ожидание ${wait != null ? span(wait) : 'неизвестно'}, выполнение ${ms(j.DurationMS)}. Расход: ${useText(j.Use)}.${j.Place ? ` Среда: ${esc(Object.entries(j.Place).map(([k, v]) => ({ agent: 'агент', os: 'система', image: 'образ' }[k] || k) + ' ' + v).join(', '))}.` : ''}</p>`;
   const items = (j.Items || []).filter((p) => p.Vars || p.State === 'failed' || p.State === 'running' || p.Tries?.length > 1);
   if (items.length)
     html += `<h3>Запуски</h3><ul class="plainList partsT">${items
@@ -1635,7 +1750,8 @@ document.addEventListener('click', async (e) => {
     if (what === 'hold' || what === 'release') await act(what, { ID: id });
     if (what === 'continue') await act('continue', { ID: id });
     toast({ repeat: 'Задача повторно поставлена в очередь', series: 'Серия поставлена в очередь', hold: 'Новые части не выдаются, начатые продолжаются', release: 'Выдача частей продолжена', continue: 'Задача продолжится с контрольной точки' }[what]);
-    openJob(id, true).catch(() => {});
+    // A repeat from the list leaves the person in the list.
+    if (b.dataset.row === undefined) openJob(id, true).catch(() => {});
   } catch (err) {
     fail(err);
   } finally {
@@ -1654,7 +1770,7 @@ async function openPart(id, n) {
 $('compare').onclick = () => {
   const q = $('query').value.trim().toLowerCase();
   const list = data.Jobs.filter((j) => (!filter || j.State === filter) && (!q || [j.Name, j.ID, j.Worker, j.Profile].join(' ').toLowerCase().includes(q)) && !['pi', 'build', 'fetch'].includes(j.Kind)).slice(-50);
-  if (list.length < 1) return toast('Нет задач для сравнения');
+  if (list.length < 1) return toast('Задачи для сравнения отсутствуют');
   cmpQ = { IDs: list.map((j) => j.ID), title: q ? `Поиск «${q}»` : 'Последние задачи', back: '#jobs' };
   workKey = '';
   go('jobs/compare');
@@ -1732,7 +1848,7 @@ const thisPlatform = () => {
   const ua = navigator.userAgent;
   return /Android/.test(ua) ? 'android' : /Windows/.test(ua) ? 'windows' : /Mac OS/.test(ua) ? 'macos' : 'linux';
 };
-function pair(o = {}) {
+function pair(o = remembered('pair') || {}) {
   modal(
     'Подключить устройство',
     `${pairSteps(1)}<form id="pairForm" class="grid">
@@ -1791,6 +1907,8 @@ function pair(o = {}) {
         docker: $('pDocker').checked,
         port: $('pHost').checked ? +$('pPort').value || 0 : 0,
       };
+      const { max, cpu, mem, gpu, code, host, docker } = next;
+      remember('pair', { max, cpu, mem, gpu, code, host, docker, shared: next.shared });
       // Going back keeps the key: it belongs to the name.
       next.key ||= (await act(next.shared ? 'join-issue' : 'issue', { Name: next.name })).Token;
       showPairing(next);
@@ -1890,7 +2008,7 @@ function showPairing(all) {
   const unix = (note) => `${block('unixCmd', 'Выполните в терминале (bash, zsh, sh)', c.unix, note)}
 ${removal('linux')}
 ${others('sh', block('unixOnce', 'Однократный запуск, без автозапуска', c.onceUnix))}`;
-  const termux = () => `<ol class="todo"><li><b>Установите Termux</b> из <a href="https://f-droid.org/packages/com.termux/" target="_blank" rel="noopener">F-Droid</a>. Версия из Google Play не подходит.</li>
+  const termux = () => `<ol class="todo"><li><b>Установите Termux</b> из <a href="https://f-droid.org/packages/com.termux/" target="_blank" rel="noopener">F-Droid</a>. Версия из Google Play не поддерживается.</li>
 <li><b>Откройте Termux и вставьте команду</b>${line('andCmd', `pkg install -y curl${o.code ? ' python' : ''} && ${c.unix}`)}</li>
 <li><b>Отключите для Termux экономию заряда</b> в настройках Android, иначе система остановит агент в фоне.</li></ol>
 <p class="hint">Для запуска вместе с телефоном установите Termux:Boot.</p>${removal('android')}`;
@@ -1902,7 +2020,7 @@ ${others('sh', block('unixOnce', 'Однократный запуск, без а
 <p class="hint">Android 8 и новее, 64-битный процессор ARM.</p>`
         : `<div class="tfaPair"><div class="qr" id="appQR" role="img" aria-label="QR-код страницы подключения"></div>
 <ol class="tfaSteps"><li><b>Отсканируйте код камерой телефона</b><span>Откроется страница Main. Код содержит ключ: не передавайте его третьим лицам.</span></li>
-<li><b>Скачайте и установите приложение</b><span>Android попросит разрешить установку из браузера, а Play Защита может предупредить о неизвестном приложении.</span></li>
+<li><b>Скачайте и установите приложение</b><span>Android запрашивает разрешение на установку из браузера; возможно предупреждение Play Защиты о неизвестном приложении.</span></li>
 <li><b>Нажмите «Подключить» на той же странице</b><span>и разрешите приложению работать в фоне.</span></li></ol></div>
 <p class="hint">Android 8 и новее, 64-битный процессор ARM. Агент работает в фоне, запускается вместе с телефоном и обновляется автоматически.</p>
 <details class="more"><summary>Без камеры: ссылка и файл</summary>${block('appLink', 'Ссылка подключения', link, 'Откройте её на телефоне или вставьте в приложение.')}<div class="row"><button type="button" data-file="apk">${icon('download', 16)}Скачать APK</button></div></details>`;
@@ -2021,7 +2139,7 @@ ${c.local ? `<p class="fit wait">Панель открыта по локальн
 function help() {
   modal(
     'Справка',
-    `<h3 style="margin-top:0">Клавиши</h3><dl class="facts keyList"><dt><kbd>N</kbd></dt><dd>Новая задача</dd><dt><kbd>/</kbd></dt><dd>Поиск по задачам</dd><dt><kbd>1</kbd>–<kbd>9</kbd></dt><dd>Разделы</dd><dt><kbd>Esc</kbd></dt><dd>Закрыть окно</dd></dl>
+    `<h3 style="margin-top:0">Клавиши</h3><dl class="facts keyList"><dt><kbd>N</kbd></dt><dd>Новая задача</dd><dt><kbd>/</kbd></dt><dd>Поиск по задачам</dd><dt><kbd>Ctrl</kbd> <kbd>Enter</kbd></dt><dd>Запустить задачу или сохранить форму</dd><dt><kbd>1</kbd>–<kbd>9</kbd></dt><dd>Разделы</dd><dt><kbd>Esc</kbd></dt><dd>Закрыть окно</dd></dl>
 <h3>Обновление данных</h3><p>Состояние обновляется при каждом изменении. Через 30 секунд без связи устройство считается отключённым, его задачи возвращаются в очередь.</p>
 <h3>Дорожки устройств</h3><p>Ячейка соответствует одному CPU, цвет — занимающей его задаче. Линии под ячейками показывают фактическую нагрузку и использование памяти.</p>
 <h3>Мониторинг</h3><p>Метрики Prometheus доступны по адресу <code>/metrics</code> с заголовком <code>Authorization: Bearer</code> и ключом администратора; при включённом входе с кодом — с токеном доступа.</p>
@@ -2041,7 +2159,12 @@ $('query').oninput = () => {
   page = 0;
   render();
 };
-$('sort').onchange = () => render();
+$('sort').value = localStorage.getItem('jobs-sort') || 'new';
+$('sort').onchange = () => {
+  localStorage.setItem('jobs-sort', $('sort').value);
+  page = 0;
+  render();
+};
 $('purge').onclick = async () => {
   const c = tally();
   const n = c.done + c.failed + c.cancelled;
@@ -2057,6 +2180,16 @@ $('purge').onclick = async () => {
 };
 
 document.addEventListener('keydown', (e) => {
+  // The main action of a form without leaving the keyboard.
+  if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !e.repeat) {
+    const layer = ['confirm', 'modal', 'sheet'].map($).find((d) => d.open);
+    const main = layer ? layer.id !== 'confirm' && layer.querySelector('form button.primary:not([type="button"])') : view === 'new' && document.querySelector('#newBody .planActs .primary');
+    if (main && main.checkVisibility()) {
+      e.preventDefault();
+      if (!main.disabled) main.click();
+    }
+    return;
+  }
   const open = [...document.querySelectorAll('dialog')].some((d) => d.open);
   if (e.key === 'Enter' && e.target.matches('tr[data-job], .lane, .hostrow.open, .item[data-open]')) {
     e.target.click();

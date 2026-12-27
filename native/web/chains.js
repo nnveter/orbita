@@ -342,14 +342,14 @@ ${many ? `<label>Сборка результата<select data-s="merge">${Objec
 <button type="button" class="ghost fit" data-ce="stageYaml">${icon('settings', 16)}Все настройки этапа</button>`;
   const body = {
     task: taskForm,
-    split: () => taskForm() + '<p class="hint">Программа записывает список частей в файл <code>manifest.json</code> папки <code>CLUSTER_OUTPUT</code>. Для каждой части можно указать вход, файлы, ресурсы и вес.</p>',
+    split: () => taskForm() + '<p class="hint">Программа записывает список частей в файл <code>manifest.json</code> папки <code>CLUSTER_OUTPUT</code>. Для каждой части допускается указать вход, файлы, ресурсы и вес.</p>',
     parts: taskForm,
     reduce: () => taskForm() + `<label>Повторов непригодных частей<input type="number" min="0" data-s="redo" value="${esc(s.redo ?? 0)}"></label><p class="hint">Этап указывает непригодные части строкой <code>{"redo": ["003"]}</code> в <code>CLUSTER_PROGRESS</code> и завершается с ошибкой; повторно выполняются только указанные части.</p>`,
     template: () => {
       const x = (templates || []).find((y) => y.ID === s.template);
       return `<label>Шаблон<select data-s="template"><option value="">Выберите</option>${(templates || []).filter((y) => y.Kind === 'task' && has(y, 'run')).map((y) => opt(y.ID, y.Name, s.template)).join('')}</select></label>${x ? `<label>Версия<select data-s="version">${opt('', 'Последняя', s.version || '')}${Array.from({ length: x.Versions }, (_, i) => opt(x.Version - i > 0 ? x.Version - i : 1, `Версия ${x.Version - i}`, s.version || '')).join('')}</select></label><div id="sgParams" class="grid">${paramForm(x.Params, s.params || {}, refs.map(([v, n]) => [v.slice(4, -3), n]))}</div>` : ''}`;
     },
-    files: () => `<label>Действие<select data-s="fdo">${Object.entries({ copy: 'Копировать', move: 'Переместить', delete: 'Удалить в корзину', write: 'Записать текст в файл', list: 'Составить список' }).map(([v, n]) => opt(v, n, s.files.do)).join('')}</select></label>${s.files.do === 'write' ? `<label>Текст<textarea rows="3" data-s="ftext" id="sgFText">${esc(s.files.text || '')}</textarea></label>${insert('sgFText')}` : `<label>Файлы или папка<input data-s="ffrom" id="sgFFrom" value="${esc([].concat(s.files.from || []).join(', '))}"></label>${insert('sgFFrom')}`}${['copy', 'move', 'write'].includes(s.files.do) ? `<label>${s.files.do === 'write' ? 'Имя файла' : 'Куда'}<input data-s="fto" id="sgFTo" value="${esc(s.files.to || '')}" placeholder="${s.files.do === 'write' ? 'Отчёты/итог.txt' : 'Папка'}"></label>${insert('sgFTo')}` : ''}${['copy', 'move'].includes(s.files.do) ? `<label class="check"><input type="checkbox" data-s="ftree" ${s.files.tree ? 'checked' : ''}>Сохранять подпапки</label>` : ''}`,
+    files: () => `<label>Действие<select data-s="fdo">${Object.entries({ copy: 'Копировать', move: 'Переместить', delete: 'Удалить в корзину', write: 'Записать текст в файл', list: 'Составить список' }).map(([v, n]) => opt(v, n, s.files.do)).join('')}</select></label>${s.files.do === 'write' ? `<label>Текст<textarea rows="3" data-s="ftext" id="sgFText">${esc(s.files.text || '')}</textarea></label>${insert('sgFText')}` : `<label>Файлы или папка<input data-s="ffrom" id="sgFFrom" value="${esc([].concat(s.files.from || []).join(', '))}"></label>${insert('sgFFrom')}`}${['copy', 'move', 'write'].includes(s.files.do) ? `<label>${s.files.do === 'write' ? 'Имя файла' : 'Папка назначения'}<input data-s="fto" id="sgFTo" value="${esc(s.files.to || '')}" placeholder="${s.files.do === 'write' ? 'Отчёты/итог.txt' : 'Папка'}"></label>${insert('sgFTo')}` : ''}${['copy', 'move'].includes(s.files.do) ? `<label class="check"><input type="checkbox" data-s="ftree" ${s.files.tree ? 'checked' : ''}>Сохранять подпапки</label>` : ''}`,
     merge: () => `<label>Как объединить<select data-s="mhow">${Object.entries({ lines: 'Соединить текст', json: 'Собрать список JSON', sum: 'Сложить числа' }).map(([v, n]) => opt(v, n, s.merge.how || 'lines')).join('')}</select></label><label>Сохранить в файл<input data-s="mto" value="${esc(s.merge.to || '')}" placeholder="Не сохранять"></label><p class="hint">Объединяются результаты предшествующих этапов. Файлы передаются в полном составе.</p>`,
     condition: () => `<label>Условие<textarea rows="2" data-s="if" id="sgIf" spellcheck="false">${esc(s.if)}</textarea></label>${refs.length ? `<select class="eventPick" data-insertraw="sgIf" aria-label="Подставить значение"><option value="">Подставить…</option>${refs.map(([v, n]) => opt(v.slice(4, -3), n)).join('')}</select>` : ''}<p class="hint">Например: <code>stages.step1.json.count &gt; 10</code>. Последующие этапы соедините с выходами «да» и «нет».</p>`,
     notify: () => `<label>Текст<textarea rows="3" data-s="ntext" id="sgNText">${esc(s.notify.text || '')}</textarea></label>${insert('sgNText')}<label>Адрес<input type="url" data-s="nto" value="${esc(s.notify.to || '')}" placeholder="По умолчанию для цепочки или кластера"></label><p class="hint">Поддерживаются Slack, Mattermost, Discord, собственный вебхук и Telegram: <code>https://api.telegram.org/botТОКЕН/sendMessage?chat_id=ID</code>.</p>`,
@@ -641,18 +641,42 @@ function renderWorkTabs() {
   return true;
 }
 const chainTime = (c) => (c.State === 'running' ? `<span data-since="${c.Created}">${span(now() / 1000 - c.Created)}</span>` : span((c.Finished || c.Created) - c.Created));
+const chainsShown = 25;
+let chainsAt = { page: 0, text: '', state: '' };
 function chainsPage(box) {
-  const list = (data.Chains || []).slice().reverse();
+  const all = (data.Chains || []).slice().reverse();
+  const q = chainsAt.text.trim().toLowerCase();
+  const list = all.filter((c) => (!chainsAt.state || c.State === chainsAt.state) && (!q || [c.Name, c.ID, c.Error].join(' ').toLowerCase().includes(q)));
+  const pages = Math.max(1, Math.ceil(list.length / chainsShown));
+  const at = (chainsAt.page = Math.min(chainsAt.page, pages - 1));
+  const tally = {};
+  for (const c of all) tally[c.State] = (tally[c.State] || 0) + 1;
+  const chip = (s, text, n) => `<button type="button" data-chainstate="${s}" data-focus="cs-${s}" aria-pressed="${chainsAt.state === s}"><span>${text}</span><b>${n}</b></button>`;
   put(
     box,
-    list.length
-      ? `<div class="tableWrap"><table class="jobs full chainsT"><thead><tr><th>Цепочка</th><th>Состояние</th><th>Этапы</th><th>Создана</th><th>Время</th></tr></thead><tbody>${list
-          .slice(0, 200)
+    all.length
+      ? `<div class="toolbar"><div class="chips" role="group" aria-label="Состояние">${chip('', 'Все', all.length)}${Object.keys(chainStates).filter((s) => tally[s]).map((s) => chip(s, chainStates[s], tally[s])).join('')}</div><div class="tools"><label class="field search"><span data-icon="search">${icon('search', 16)}</span><input type="search" id="chainsText" value="${esc(chainsAt.text)}" placeholder="Поиск" aria-label="Поиск по цепочкам"></label></div></div>${list.length ? '' : '<p class="quiet">Совпадений не найдено.</p>'}`
+        + (list.length ? `<div class="tableWrap"><table class="jobs full chainsT"><thead><tr><th>Цепочка</th><th>Состояние</th><th>Этапы</th><th>Создана</th><th>Время</th></tr></thead><tbody>${list
+          .slice(at * chainsShown, (at + 1) * chainsShown)
           .map((c) => `<tr data-chainrow="${c.ID}" tabindex="0"><td><div class="task"><span class="kind">${icon('share', 16)}</span><div><b>${esc(c.Name)}</b><small>${c.Origin?.startsWith('rule:') ? 'по событию' : c.Origin ? 'по расписанию' : 'вручную'}</small></div></div></td><td><span class="state ${c.State}">${chainStates[c.State]}</span>${c.Paused ? '<span class="sub">приостановлена</span>' : ''}</td><td data-label="Этапы:"><span class="stageDots">${c.Stages.map((s) => `<i class="${s.State}" title="${esc(s.Name || s.ID)}: ${stageStates[s.State]}"></i>`).join('')}</span></td><td data-label="Создана:" title="${stamp(c.Created)}">${ago(c.Created)}</td><td data-label="Время:">${chainTime(c)}</td></tr>`)
-          .join('')}</tbody></table></div>`
+          .join('')}</tbody></table></div>${pages > 1 ? `<div class="pager"><button type="button" data-chainpage="-1" ${at ? '' : 'disabled'}>Назад</button><span>${at + 1} из ${pages}</span><button type="button" data-chainpage="1" ${at + 1 < pages ? '' : 'disabled'}>Далее</button></div>` : ''}` : '')
       : `<p class="quiet">Цепочки отсутствуют. ${ownCode() ? '<a href="#new/chain">Собрать цепочку</a>' : '<a href="#new/templates">Запустить шаблон</a>'}</p>`,
   );
 }
+document.addEventListener('input', (e) => {
+  if (e.target.id !== 'chainsText') return;
+  Object.assign(chainsAt, { text: e.target.value, page: 0 });
+  chainsPage($('jobsExtra'));
+});
+document.addEventListener('click', (e) => {
+  const s = e.target.closest('[data-chainstate]'),
+    p = e.target.closest('[data-chainpage]');
+  if (!s && !p) return;
+  if (s) Object.assign(chainsAt, { state: s.dataset.chainstate, page: 0 });
+  else chainsAt.page += +p.dataset.chainpage;
+  chainsPage($('jobsExtra'));
+  if (p) scrollTo(0, 0);
+});
 let run = null; // { id, sel, detail }
 async function chainRunPage(box, id, fresh) {
   const c = (data.Chains || []).find((x) => x.ID === id);
@@ -999,7 +1023,7 @@ document.addEventListener('click', async (e) => {
     if (what === 'rule') return await openRule(structuredClone(rules.find((r) => r.ID === id)));
     if (what === 'edit') return editSchedule(data.Schedules.find((s) => s.ID === id));
     if (what === 'run') return await act('schedule-run', { ID: id }), toast('Запуск начат');
-    if (what === 'rule-delete' && !(await ask('Удалить правило?', 'События больше не будут инициировать запуски.', 'Удалить'))) return;
+    if (what === 'rule-delete' && !(await ask('Удалить правило?', 'События перестанут инициировать запуски.', 'Удалить'))) return;
     if (what === 'rule-key' && !(await ask('Выпустить новый ключ?', 'Прежний ключ прекратит действовать немедленно.', 'Выпустить'))) return;
     const out = await work(what, { ID: id });
     if (what === 'rule-key') showRuleKey(out);
@@ -1084,8 +1108,12 @@ const metricOf = (r, m) => (m === 'time' ? r.Seconds || null : (r.Metrics?.[m] ?
 const short = (v) => (v == null ? '—' : typeof v === 'number' ? (Math.abs(v) >= 1000 || Number.isInteger(v) ? nf(v, 2) : Number(v.toPrecision(4)).toLocaleString('ru-RU', { maximumSignificantDigits: 4 })) : v);
 function paintCompare(box) {
   const { d, metric } = cmp;
-  const cols = [...d.Params.map((p) => ['p:' + p, p]), ...d.Metrics.map((m) => ['m:' + m, m]), ['time', 'Время'], ['wait', 'Ожидание'], ['cpu', 'CPU·с'], ['mem', 'Память'], ['worker', 'Устройство'], ['version', 'Версия']];
+  const every = [...d.Params.map((p) => ['p:' + p, p]), ...d.Metrics.map((m) => ['m:' + m, m]), ['time', 'Время'], ['wait', 'Ожидание'], ['cpu', 'CPU·с'], ['mem', 'Память'], ['worker', 'Устройство'], ['version', 'Версия']];
   const get = (r, k) => (k.startsWith('p:') ? r.Params?.[k.slice(2)] : k.startsWith('m:') ? r.Metrics?.[k.slice(2)] : { time: r.Seconds, wait: r.Wait, cpu: r.CPUSeconds, mem: r.PeakMiB, worker: r.Worker, version: r.Version, state: r.State, name: r.Name + String(r.Part).padStart(5, '0') }[k]);
+  // A column with one value for every run compares nothing.
+  const differs = ([k]) => k === 'time' || k === cmp.sort || new Set(d.Rows.map((r) => JSON.stringify(get(r, k) ?? ''))).size > 1;
+  const cols = cmp.all || d.Rows.length < 2 ? every : every.filter(differs);
+  const alike = every.length - every.filter(differs).length;
   let rows = d.Rows.filter((r) => (!cmp.state || r.State === cmp.state) && (!cmp.text || JSON.stringify([r.Name, r.Params, r.Worker, r.Version, r.Error]).toLowerCase().includes(cmp.text.toLowerCase())));
   if (cmp.sort)
     rows = rows.slice().sort((a, b) => {
@@ -1099,16 +1127,17 @@ function paintCompare(box) {
   const best = d.Rows.find((r) => r.Best);
   const th = (k, t) => `<th aria-sort="${cmp.sort === k ? (cmp.desc ? 'descending' : 'ascending') : 'none'}"><button class="ghost" data-cmpsort="${esc(k)}">${esc(t)}${cmp.sort === k ? icon(cmp.desc ? 'down' : 'up', 12) : ''}</button></th>`;
   put(box, `<div class="ntBack"><a href="${cmp.q.back}">${icon('undo', 16)}${cmp.q.back.includes('projects') ? 'Проекты' : 'Задачи'}</a><b>${esc(cmp.q.title)}</b><span class="grow"></span><button class="ghost" data-cmp="csv">${icon('download', 16)}CSV</button><button class="ghost" data-cmp="json">${icon('download', 16)}JSON</button></div>
-<div class="toolbar"><div class="tools"><label class="inl">Лучший по <select id="cmpMetric"><option value="">не определять</option>${[...d.Metrics, 'time'].map((m) => opt(m, m === 'time' ? 'время' : m, metric)).join('')}</select></label><select id="cmpGoal" aria-label="Направление">${opt('max', 'максимум', cmp.goal)}${opt('min', 'минимум', cmp.goal)}</select><select id="cmpState" aria-label="Состояние">${opt('', 'Все состояния', cmp.state)}${['done', 'failed', 'running', 'pending', 'cancelled'].map((s) => opt(s, states[s], cmp.state)).join('')}</select><label class="field search"><span data-icon="search">${icon('search', 16)}</span><input type="search" id="cmpText" value="${esc(cmp.text)}" placeholder="Фильтр" aria-label="Фильтр запусков"></label></div></div>
-${best ? `<div class="best"><span class="lbl2">Лучший результат</span><b>${esc(metric === 'time' ? 'время' : metric)} ${short(metricOf(best, metric))}${metric === 'time' ? ' с' : ''}</b><span>${Object.entries(best.Params || {}).map(([k, v]) => `${esc(k)} = ${esc(v)}`).join(', ') || esc(best.Name)}</span><button data-cmprun="${best.Task}|${best.Part || 0}">${icon('repeat', 16)}Повторить с этими параметрами</button></div>` : ''}
+<div class="toolbar"><div class="tools"><label class="inl">Лучший по <select id="cmpMetric"><option value="">не определять</option>${[...d.Metrics, 'time'].map((m) => opt(m, m === 'time' ? 'время' : m, metric)).join('')}</select></label><select id="cmpGoal" aria-label="Направление">${opt('max', 'максимум', cmp.goal)}${opt('min', 'минимум', cmp.goal)}</select><select id="cmpState" aria-label="Состояние">${opt('', 'Все состояния', cmp.state)}${['done', 'failed', 'running', 'pending', 'cancelled'].map((s) => opt(s, states[s], cmp.state)).join('')}</select><label class="field search"><span data-icon="search">${icon('search', 16)}</span><input type="search" id="cmpText" value="${esc(cmp.text)}" placeholder="Фильтр" aria-label="Фильтр запусков"></label></div>${alike && d.Rows.length > 1 ? `<label class="check"><input type="checkbox" id="cmpAll" ${cmp.all ? 'checked' : ''}>Совпадающие столбцы (${alike})</label>` : ''}</div>
+${best ? `<div class="best"><span class="lbl2">Лучший результат</span><b>${esc(metric === 'time' ? 'время' : metric)} ${short(metricOf(best, metric))}${metric === 'time' ? ' с' : ''}</b><span>${bestText(best, d.Rows)}</span><button data-cmprun="${best.Task}|${best.Part || 0}">${icon('repeat', 16)}Повторить с этими параметрами</button></div>` : ''}
 ${metric ? scatterHTML(d.Rows, metric) : ''}
 <div class="tableWrap"><table class="files cmp"><thead><tr>${th('name', 'Запуск')}${th('state', 'Состояние')}${cols.map(([k, t]) => th(k, t)).join('')}<th></th></tr></thead><tbody>${rows
     .slice(0, 500)
-    .map((r) => `<tr class="${r.Best ? 'bestRow' : ''}"><td><button class="link" data-open="${r.Task}">${esc(r.Name)}</button>${r.Part ? ` <small class="muted">№ ${r.Part}</small>` : ''}</td><td><span class="state ${r.State}">${states[r.State] || r.State}</span>${r.Error ? `<small class="badText" title="${esc(r.Error)}">${esc(failNames[r.Fail] || '')}</small>` : ''}</td>${cols.map(([k]) => `<td>${k === 'mem' ? (r.PeakMiB ? mib(r.PeakMiB) : '—') : k === 'time' || k === 'wait' ? (get(r, k) ? span(Math.round(get(r, k))) : '—') : esc(short(get(r, k) ?? null))}</td>`).join('')}<td><button class="ghost icon" data-cmprun="${r.Task}|${r.Part || 0}" title="Повторить этот запуск" aria-label="Повторить">${icon('repeat', 16)}</button></td></tr>`)
+    .map((r) => `<tr class="${r.Best ? 'bestRow' : ''}"><td><button class="link" data-open="${r.Task}">${esc(r.Name)}</button>${r.Part ? ` <small class="muted">№ ${r.Part}</small>` : ''}</td><td><span class="state ${r.State}">${states[r.State] || r.State}</span>${r.Error ? `<small class="badText" title="${esc(r.Error)}">${esc(failNames[r.Fail] || '')}</small>` : ''}</td>${cols.map(([k]) => `<td>${k === 'mem' ? (r.PeakMiB ? mib(r.PeakMiB) : '—') : k === 'time' || k === 'wait' ? (get(r, k) ? span(Math.round(get(r, k))) : '—') : esc(short(get(r, k) === '' ? null : (get(r, k) ?? null)))}</td>`).join('')}<td><button class="ghost icon" data-cmprun="${r.Task}|${r.Part || 0}" title="Повторить этот запуск" aria-label="Повторить">${icon('repeat', 16)}</button></td></tr>`)
     .join('')}</tbody></table></div>${rows.length ? '' : `<p class="quiet">${d.Rows.length ? 'Запуски, соответствующие фильтру, отсутствуют.' : 'Запуски отсутствуют.'}</p>`}${rows.length > 500 ? `<p class="hint">Показаны первые 500 из ${rows.length}. Полный список содержится в файле CSV.</p>` : ''}`, true);
   const reload = () => ((cmp.metric = $('cmpMetric').value), (cmp.goal = $('cmpGoal').value), loadCompare(box));
   $('cmpMetric').onchange = $('cmpGoal').onchange = reload;
   $('cmpState').onchange = (e) => ((cmp.state = e.target.value), paintCompare(box));
+  if ($('cmpAll')) $('cmpAll').onchange = (e) => ((cmp.all = e.target.checked), paintCompare(box));
   $('cmpText').onchange = (e) => ((cmp.text = e.target.value), paintCompare(box));
   box.onclick = async (e) => {
     const s = e.target.closest('[data-cmpsort]'),
@@ -1134,6 +1163,13 @@ ${metric ? scatterHTML(d.Rows, metric) : ''}
     }
   };
   bindScatter(box, metric);
+}
+// bestText names the parameters that made the difference.
+function bestText(best, rows) {
+  const all = Object.entries(best.Params || {});
+  const own = all.filter(([k, v]) => v !== '' && v != null && String(v).length <= 60 && rows.some((r) => String(r.Params?.[k] ?? '') !== String(v)));
+  const shown = own.slice(0, 8);
+  return (shown.map(([k, v]) => `${esc(k)} = ${esc(v)}`).join(', ') || esc(best.Name)) + (shown.length && all.length > shown.length ? ` <span class="muted">и ещё ${all.length - shown.length}</span>` : '');
 }
 // scatterHTML shows one metric for every run in their order: one series, so
 // one colour; failed runs stand on the axis with a cross.

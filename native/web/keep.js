@@ -52,7 +52,7 @@ const readBackup = () => ({ Cron: $('kpCron').value, Zone: $('kpCron').value ? I
 const sum = (box, text) => `<details class="more"><summary>${text}</summary><div class="grid">${box}</div></details>`;
 
 function diskDialog() {
-  if (!keepDevices().length) return modal('Новый диск', '<p>Нет устройств с разрешённым хостингом. Запустите агент с параметром <code>-allow-hosting</code>.</p>');
+  if (!keepDevices().length) return modal('Новый диск', '<p>Устройства с разрешённым хостингом отсутствуют. Запустите агент с параметром <code>-allow-hosting</code>.</p>');
   formModal(
     'Новый диск',
     `<form class="grid"><label>Имя<input id="kpName" required maxlength="40" ${serviceNameHint} placeholder="Например: uploads"></label><label>Устройство${deviceSelect('kpDevice', keepDevices()[0]?.Name)}</label>
@@ -74,7 +74,7 @@ function bindAccess() {
   f();
 }
 function dbDialog(from) {
-  if (!keepDevices(true).length) return modal('Новая база', '<p>Нет устройств с хостингом и Docker. Запустите агент с параметрами <code>-allow-hosting -allow-docker</code>.</p>');
+  if (!keepDevices(true).length) return modal('Новая база', '<p>Устройства с хостингом и Docker отсутствуют. Запустите агент с параметрами <code>-allow-hosting -allow-docker</code>.</p>');
   const vers = kept().Versions,
     engine = from?.Engine || 'postgres';
   const usual = { postgres: 256, mysql: 768, redis: 128 };
@@ -341,7 +341,7 @@ ${
         ? `<div class="row"><select id="roDep" aria-label="Версия">${ready.map((d) => `<option value="${d.ID}">${esc((d.Message || 'Без описания').slice(0, 60))}, ${ago(d.Created)}</option>`).join('')}</select><label class="inl">Доля, %<input id="roShare" type="number" min="1" max="100" value="5" style="width:90px"></label><button data-canary="start">Направить часть запросов</button></div>`
         : ''
 }</section>
-${p.RolloutLog?.length ? `<section class="block"><div class="head"><h2>История публикаций</h2></div><ul class="plainList">${p.RolloutLog.slice(-15).toReversed().map((e) => `<li><b class="${e.What === 'rollback' ? 'badText' : ''}">${rolloutWords[e.What] || e.What}${e.Percent && e.What !== 'finish' ? ` ${e.Percent}%` : ''}</b> <span class="muted">${stamp(e.At)}${e.By ? ', ' + esc(e.By) : ''}: ${depName(p, e.Deployment)}${e.Back ? `, возвращена ${depName(p, e.Back)}` : ''}${e.Reason ? `. ${esc(e.Reason)}` : ''}${e.What === 'rollback' ? `. Запросов ${e.Requests || 0}, ошибок ${nf(e.ErrorPct)}%, 95% быстрее ${ms(e.P95MS || 0)}` : ''}</span></li>`).join('')}</ul></section>` : ''}`;
+${p.RolloutLog?.length ? `<section class="block"><div class="head"><h2>История публикаций</h2></div><ul class="plainList">${p.RolloutLog.slice(-15).toReversed().map((e) => `<li><b class="${e.What === 'rollback' ? 'badText' : ''}">${rolloutWords[e.What] || e.What}${e.Percent && e.What !== 'finish' ? ` ${e.Percent}%` : ''}</b> <span class="muted">${stamp(e.At)}${e.By ? ', ' + esc(e.By) : ''}: ${depName(p, e.Deployment)}${e.Back ? `, возвращена ${depName(p, e.Back)}` : ''}${e.Reason ? `. ${esc(e.Reason)}` : ''}${e.What === 'rollback' ? `. Запросов ${e.Requests || 0}, ошибок ${nf(e.ErrorPct)}%, 95-й процентиль ${ms(e.P95MS || 0)}` : ''}</span></li>`).join('')}</ul></section>` : ''}`;
 }
 function rolloutForm(p) {
   const r = p.Rollout || {},
@@ -349,13 +349,13 @@ function rolloutForm(p) {
   return `<form id="rolloutForm" class="grid"><section class="setSection"><header><h2>Публикация новых версий</h2><p>Доля запросов к новой версии увеличивается по шагам.</p></header><div class="setRows">
 ${setRow('Публиковать постепенно', 'При выключении новая версия сразу получает все запросы.', toggle('roOn', r.On, 'Публиковать постепенно'), 'roOn')}
 ${setRow('Шаги, %', 'По возрастанию, последний — 100.', `<input id="roSteps" value="${(r.Steps?.length ? r.Steps : [5, 25, 50, 100]).join(', ')}">`, 'roSteps')}
-${setRow('Минут на шаг', '0: каждый шаг подтверждается вручную.', `<input id="roMin" type="number" min="0" max="10080" value="${r.StepMinutes ?? 0}">`, 'roMin')}
+${setRow('Минут на шаг', 'При значении 0 каждый шаг подтверждается вручную.', `<input id="roMin" type="number" min="0" max="10080" value="${r.StepMinutes ?? 0}">`, 'roMin')}
 </div></section>
 <section class="setSection"><header><h2>Автоматический возврат</h2><p>Если новая версия нарушает порог, запросы возвращаются прежней.</p></header><div class="setRows">
 ${setRow('Возвращать прежнюю версию', '', toggle('roGuard', g.On, 'Возвращать прежнюю версию'), 'roGuard')}
-${setRow('Ошибок сервера больше, %', 'Пусто: не учитывается.', `<input id="roErr" type="number" min="0" max="100" step="0.1" value="${g.ErrorPct || ''}">`, 'roErr')}
-${setRow('95% ответов медленнее порога, мс', 'Пусто: не учитывается.', `<input id="roP95" type="number" min="0" value="${g.P95MS || ''}">`, 'roP95')}
-${setRow('Сбоев запуска и проверки', 'Пусто: не учитывается.', `<input id="roFails" type="number" min="0" max="100" value="${g.HealthFails || ''}">`, 'roFails')}
+${setRow('Ошибок сервера больше, %', 'При пустом поле не учитывается.', `<input id="roErr" type="number" min="0" max="100" step="0.1" value="${g.ErrorPct || ''}">`, 'roErr')}
+${setRow('95% ответов медленнее порога, мс', 'При пустом поле не учитывается.', `<input id="roP95" type="number" min="0" value="${g.P95MS || ''}">`, 'roP95')}
+${setRow('Сбоев запуска и проверки', 'При пустом поле не учитывается.', `<input id="roFails" type="number" min="0" max="100" value="${g.HealthFails || ''}">`, 'roFails')}
 ${setRow('Минимальное число запросов', 'При меньшем числе запросов оценка недостаточно надёжна.', `<input id="roReq" type="number" min="1" value="${g.MinRequests || 20}">`, 'roReq')}
 ${setRow('Период оценки, мин', '', `<input id="roWin" type="number" min="1" max="59" value="${g.WindowMin || 5}">`, 'roWin')}
 </div></section><div class="actions"><button class="primary">Сохранить</button></div></form>`;
