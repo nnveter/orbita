@@ -354,14 +354,21 @@ func TestImportFromURL(t *testing.T) {
 	if err := call(e.s.URL, "storage/import", "admin", fsRequest{Name: src.URL + "/dataset.txt", To: "imports"}, &job); err != nil {
 		t.Fatal(err)
 	}
-	n := storageNode("a")
-	n.HWIDs = []string{"pc-a"}
+	// Both devices poll in the background as well, and either may have taken
+	// the import by now: Main repeats a task to the device that holds it.
+	var n Node
 	var jobs []Job
-	call(e.s.URL, "poll", "worker", Poll{Node: n}, &jobs)
+	for _, name := range []string{"a", "b"} {
+		n = storageNode(name)
+		n.HWIDs = []string{"pc-" + name}
+		if call(e.s.URL, "poll", "worker", Poll{Node: n}, &jobs); len(jobs) > 0 {
+			break
+		}
+	}
 	if len(jobs) != 1 || jobs[0].Kind != "fetch" {
 		t.Fatal("a storage device takes the import", jobs)
 	}
-	blobDir = e.dirs["a"]
+	blobDir = e.dirs[n.Name]
 	r := execute(context.Background(), jobs[0], nil, e.s.URL, "worker", n)
 	blobDir = ""
 	if r.Error != "" {
