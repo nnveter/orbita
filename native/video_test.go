@@ -579,10 +579,10 @@ func TestVideoSurvivesRestartOfMain(t *testing.T) {
 	f.kill("a")
 	f.wg.Wait()
 	f.q.Lock()
-	before := 0
+	ready := map[string]bool{}
 	for _, j := range f.q.Jobs {
 		if j.PartID != "" && j.State == "done" {
-			before++
+			ready[j.PartID] = true
 		}
 	}
 	f.q.Unlock()
@@ -602,13 +602,21 @@ func TestVideoSurvivesRestartOfMain(t *testing.T) {
 	if len(times(t, got, "v:0")) != 600 {
 		t.Fatal(report)
 	}
-	again, total := 0, 0
+	// Part by part: a part under way may need a second attempt on a busy
+	// computer, one that was done must not start at all.
 	for p, n := range f.starts("encode") {
-		again += n - was[p]
-		total++
+		if again := n - was[p]; ready[p] && again != 0 || !ready[p] && again < 1 {
+			t.Errorf("part %s, done before the restart: %t, ran %d times after it", p, ready[p], again)
+		}
 	}
-	if again != total-before {
-		t.Errorf("%d parts, %d were done, %d ran after the restart", total, before, again)
+	if t.Failed() {
+		f.q.Lock()
+		defer f.q.Unlock()
+		for _, j := range f.q.Jobs {
+			if j.PartID != "" {
+				t.Logf("part %s: %s, attempts %+v", j.PartID, j.State, j.Tries)
+			}
+		}
 	}
 }
 
