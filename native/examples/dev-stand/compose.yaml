@@ -1,0 +1,99 @@
+# Стенд для разработчиков плагинов: Main, PostgreSQL и два доверенных агента.
+# Работает только на этом компьютере. Описание — в README.md рядом.
+name: orbita-dev
+
+x-orbita: &orbita
+  image: ${ORBITA_IMAGE:-local/cluster-node:1.11.1}
+  pull_policy: missing
+
+x-agent: &agent
+  <<: *orbita
+  # Агент подключается к Main по HTTP только через 127.0.0.1, поэтому сеть общая.
+  network_mode: service:main
+  # Права внутри контейнера нужны, чтобы кнопка установки ставила пакеты.
+  user: "0"
+  restart: unless-stopped
+  depends_on:
+    main: {condition: service_healthy}
+  entrypoint: [sh, -c]
+  command:
+    - >-
+      export CLUSTER_WORKER_TOKEN="$$(cat /keys/worker)";
+      exec cluster worker -name "$$AGENT" -cpu 2 -memory-mib 2048 -allow-code
+
+services:
+  # Случайные ключи создаются при первом запуске и лежат в томе.
+  keys:
+    <<: *orbita
+    user: "0"
+    network_mode: none
+    volumes: [keys:/keys]
+    entrypoint: [sh, -c]
+    command:
+      - >-
+        for k in admin worker; do
+        test -s /keys/$$k || { cluster key > /keys/$$k.new && mv /keys/$$k.new /keys/$$k; };
+        done;
+        chmod 644 /keys/admin /keys/worker
+
+  postgres:
+    image: postgres:17-alpine
+    environment: {POSTGRES_USER: orbita, POSTGRES_PASSWORD: orbita, POSTGRES_DB: orbita}
+    networks: [database] # наружу база не открыта
+    volumes: [database:/var/lib/postgresql/data]
+    healthcheck:
+      test: [CMD, pg_isready, -h, 127.0.0.1, -U, orbita, -d, orbita]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  main:
+    <<: *orbita
+    restart: unless-stopped
+    depends_on:
+      keys: {condition: service_completed_successfully}
+      postgres: {condition: service_healthy}
+    networks: [default, database]
+    ports: ["127.0.0.1:${ORBITA_DEV_PORT:-18190}:8080"]
+    environment:
+      ORBITA_DATABASE_URL: postgresql://orbita:orbita@postgres:5432/orbita?sslmode=disable
+    volumes: [main:/data, "keys:/keys:ro"]
+    entrypoint: [sh, -c]
+    command:
+      - >-
+        export CLUSTER_ADMIN_TOKEN="$$(cat /keys/admin)" CLUSTER_WORKER_TOKEN="$$(cat /keys/worker)";
+        exec cluster main -listen :8080
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request as u; u.urlopen('http://127.0.0.1:8080/', timeout=2)"]
+      interval: 2s
+      timeout: 4s
+      retries: 30
+
+  agent-1:
+    <<: *agent
+    environment: {AGENT: agent-1, ORBITA_HWID: dev-stand-agent-1}
+    volumes: [agent-1:/data, "keys:/keys:ro"]
+
+  agent-2:
+    <<: *agent
+    environment: {AGENT: agent-2, ORBITA_HWID: dev-stand-agent-2}
+    volumes: [agent-2:/data, "keys:/keys:ro"]
+
+  # Отмечает агентов доверенными: без этого программы плагинов не запускаются.
+  ready:
+    <<: *orbita
+    network_mode: service:main
+    depends_on:
+      main: {condition: service_healthy}
+    volumes: ["keys:/keys:ro", "./ready.py:/ready.py:ro"]
+    entrypoint: [python, /ready.py]
+
+networks:
+  database: {internal: true}
+
+volumes:
+  keys: {}
+  database: {}
+  main: {}
+  agent-1: {}
+  agent-2: {}

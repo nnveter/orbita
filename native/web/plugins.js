@@ -221,7 +221,7 @@ ${(p.Warnings || []).map((w) => `<p class="fit wait">${esc(w)}</p>`).join('')}
 ${ch ? `<section><h3>Изменения относительно версии ${esc(ch.From)}</h3>${ch.Tools?.length ? `<p class="fit wait">Удалены инструменты: ${ch.Tools.map(esc).join(', ')}.</p>` : ''}${files.length ? `<dl class="facts plugFiles">${files.map(([t, l]) => `<dt>${t}: ${l.length}</dt><dd>${l.map(esc).join(', ')}</dd>`).join('')}</dl>` : '<p class="hint">Содержимое пакета не изменилось.</p>'}${ch.Manifest?.length ? `<details class="more"><summary>Изменения в plugin.yaml</summary><pre class="diff">${ch.Manifest.map((l) => `<span class="${l[0] === '+' ? 'add' : 'del'}">${esc(l)}</span>`).join('\n')}</pre></details>` : ''}</section>` : ''}
 <section><h3>Разрешения</h3>${m.permissions?.length ? permGrid(m.permissions, fresh) : '<p class="hint">Дополнительные разрешения не требуются.</p>'}</section>
 <section><h3>Состав</h3><ul class="plugParts">${(p.Tools || []).map((t) => `<li><span>${esc(t.Name)}</span><small>${[t.Kind === 'chain' ? 'цепочка' : 'инструмент', plugKinds[t.Isolation]].map(esc).join(', ')}</small></li>`).join('')}${(m.ui || []).map((u) => `<li><span>${esc(u.name)}</span><small>страница</small></li>`).join('')}</ul></section>
-${p.Needs?.length ? `<section><h3>Требования к устройствам</h3><ul class="plugParts">${p.Needs.map((n) => `<li><span>${esc(needName(n))}</span><small>${[needWant(n), n.License].filter(Boolean).map(esc).join(', ')}</small></li>`).join('')}</ul></section>` : ''}
+${p.Needs?.length ? `<section><h3>Требования к устройствам</h3><ul class="plugParts">${p.Needs.map((n) => `<li><span>${esc(needName(n))}</span><small>${[n.Optional ? 'необязательно' : '', needWant(n), n.License].filter(Boolean).map(esc).join(', ')}</small></li>`).join('')}</ul></section>` : ''}
 ${p.Images?.length || p.Packages?.length || p.Setup?.length ? `<details class="more"><summary>Компоненты, загружаемые на устройства</summary><ul class="codeList">${[...(p.Images || []).map((x) => 'Образ ' + x), ...(p.Packages || []).map((x) => 'Пакет Python ' + x), ...(p.Setup || []).map((x) => 'Команда ' + x)].map((x) => `<li><code>${esc(x)}</code></li>`).join('')}</ul></details>` : ''}
 ${p.Readme ? `<details class="more"><summary>Описание</summary><pre class="readme">${esc(p.Readme)}</pre></details>` : ''}
 <p class="hint">Файлов: ${p.Files}, ${size(p.Size)}. SHA-256 <code>${p.Hash.slice(0, 16)}…</code></p>
@@ -272,7 +272,7 @@ async function pluginCard(box, id) {
     on = !p.Disabled && !p.Removed && !p.Problem && plugHas(p, 'run'),
     [tone, text] = plugState(p),
     a = p.Available;
-  const block = (title, html) => `<div class="block"><div class="head"><h2>${title}</h2></div>${html}</div>`;
+  const block = (title, html, more = '') => `<div class="block"><div class="head"><h2>${title}</h2>${more}</div>${html}</div>`;
   const btn = (k, t, ic, extra = '') => `<button type="button" data-plug="${k}" ${extra}>${icon(ic, 16)}${t}</button>`;
   put(box, `<div class="plugTop"><p class="ntBack"><a href="#plugins">${icon('undo', 16)}Плагины</a></p><header>${pluginMark(p)}<div><h1>${esc(p.Name)}</h1><p class="muted">${esc(p.Version || '')} <span class="state ${tone}">${text}</span></p></div></header>
 <p class="lead">${esc(p.Description || '')}</p>
@@ -281,13 +281,14 @@ ${a ? `<div class="fit ${a.Problem ? 'wait' : 'ok'} plugNew"><span>${esc(a.Versi
 <div class="row">${on ? (p.Pages || []).filter((x) => x.placement !== 'dialog').map((x) => `<a class="button primary" href="#plugins/${esc(p.ID)}/ui/${esc(x.id)}">${plugIcon(x.icon, 'chart')}${esc(x.name)}</a>`).join('') : ''}${manage && p.Disabled ? btn('enable', 'Включить', 'play', 'class="primary"') : ''}
 ${p.Settings?.length && !p.Removed ? btn('settings', 'Настройки', 'settings') : ''}${btn('readme', 'Описание', 'journal')}
 ${manage ? `<button type="button" id="plugMore">${icon('more', 16)}Действия</button>` : ''}${p.Removed && plugHas(p, 'manage') ? btn('purge', 'Удалить данные', 'trash') : ''}</div></div>
-${block('Инструменты', p.Tools.length ? `<ul class="plugTools">${p.Tools.map((t) => `<li><span class="ic">${plugIcon(t.Icon, t.Kind === 'chain' ? 'share' : 'tasks')}</span><div><b>${esc(t.Name)}</b><small>${esc(t.Description || '')}</small><small class="muted">${[t.Kind === 'chain' ? 'цепочка' : '', plugKinds[t.Isolation], t.Hidden ? 'служебный' : ''].filter(Boolean).map(esc).join(', ')}</small></div>${on && t.May && !t.Hidden ? `<a class="button" href="#new/templates/${esc(t.ID)}">Открыть</a>` : ''}</li>`).join('')}</ul>` : '<p class="hint">Доступные инструменты отсутствуют.</p>')}
+${block('Инструменты', p.Tools.length ? `<ul class="plugTools">${p.Tools.map((t) => `<li><span class="ic">${plugIcon(t.Icon, t.Kind === 'chain' ? 'share' : 'tasks')}</span><div><b>${esc(t.Name)}</b><small>${esc(t.Description || '')}</small><small class="muted">${[t.Kind === 'chain' ? 'цепочка' : '', plugKinds[t.Isolation], plugOS(t), t.Hidden ? 'служебный' : ''].filter(Boolean).map(esc).join(', ')}</small></div>${on && t.May && !t.Hidden ? `<a class="button" href="#new/templates/${esc(t.ID)}">Открыть</a>` : ''}</li>`).join('')}</ul>` : '<p class="hint">Доступные инструменты отсутствуют.</p>')}
 ${p.Permissions?.length ? block('Разрешения', permGrid(p.Permissions)) : ''}
-${p.Needs?.length ? block('Требования к устройствам', plugNeeds(p, manage)) : ''}
+${p.Needs?.length ? block('Требования к устройствам', plugNeeds(p, manage), needsAll(p, manage)) : ''}
 ${manage && p.Uses?.length ? block('Использование', `<ul class="plugParts">${p.Uses.map((u) => `<li><span>${esc(u.Name || u.ID.slice(0, 8))}</span><small>${{ rule: 'правило событий', schedule: 'расписание', template: 'шаблон', chain: 'активная цепочка', task: 'активная задача' }[u.Kind]}</small></li>`).join('')}</ul>`) : ''}
 ${manage && p.Source.Kind === 'github' ? block('Обновления', `<div class="setRows">${setRow('Проверка новых версий', p.CheckError ? 'Последняя проверка завершилась ошибкой: ' + esc(p.CheckError) : p.Checked ? 'Выполнена ' + ago(p.Checked) + '.' : 'Выполняется каждые 6 часов.', toggle('puCheck', p.AutoCheck, 'Проверка новых версий'))}${setRow('Автоматическая установка', 'Кроме версий с дополнительными разрешениями.', toggle('puAuto', p.AutoUpdate, 'Автоматическая установка'))}${setRow('Предварительные версии', 'Версии вида 2.0.0-rc.1.', toggle('puPre', p.Previews, 'Предварительные версии'))}</div>`) : ''}
-${p.Versions?.length ? block('Версии', `<div class="tableWrap"><table class="files plugVersions"><thead><tr><th>Версия</th><th>Источник</th><th>Дата установки</th><th></th></tr></thead><tbody>${p.Versions.map((v) => `<tr><td><span><b>${esc(v.Version)}</b>${v.Current ? '<i>текущая</i>' : ''}</span><small class="muted" title="${v.Hash}">SHA-256 ${v.Hash.slice(0, 12)}, ${size(v.Size)}</small></td><td>${plugSource(v.Source)}<small class="muted">${plugRef(v.Source)}</small></td><td>${stamp(v.Installed)}<small class="muted">${esc(v.InstalledBy)}</small></td><td>${!v.Current && manage ? `<button class="ghost" data-plugback="${v.N}" data-v="${esc(v.Version)}">Восстановить</button>` : ''}</td></tr>`).join('')}</tbody></table></div>`) : ''}
+${p.Versions?.length ? block('Версии', `<div class="tableWrap"><table class="files plugVersions"><thead><tr><th>Версия</th><th>Источник</th><th>Дата установки</th><th></th></tr></thead><tbody>${p.Versions.map((v) => `<tr><td><span><b>${esc(v.Version)}</b>${v.Current ? '<i>текущая</i>' : ''}${v.Dev ? '<i>разработка</i>' : ''}</span><small class="muted" title="${v.Hash}">SHA-256 ${v.Hash.slice(0, 12)}, ${size(v.Size)}</small></td><td>${plugSource(v.Source)}<small class="muted">${plugRef(v.Source)}</small></td><td>${stamp(v.Installed)}<small class="muted">${esc(v.InstalledBy)}</small></td><td>${!v.Current && manage ? `<button class="ghost" data-plugback="${v.N}" data-v="${esc(v.Version)}">Восстановить</button>` : ''}</td></tr>`).join('')}</tbody></table></div>`) : ''}
 ${p.Log?.length ? `<details class="block more"><summary>Журнал операций</summary><ul class="plugParts log">${p.Log.slice(0, 50).map((e) => `<li><span>${plugEvents[e.What] || esc(e.What)}</span><small>${stamp(e.At)}, ${esc(e.By)}${e.Detail ? '. ' + esc(e.Detail) : ''}${e.Error ? `. <span class="badText">${esc(e.Error)}</span>` : ''}</small></li>`).join('')}</ul></details>` : ''}`, true);
+  if (p.Permissions?.includes('files.read.selected') && !p.Removed) givenBlock(box, p);
   box.onclick = (e) => {
     const b = e.target.closest('[data-plug],[data-plugback],[data-plugtool]');
     if (e.target.closest('#plugMore'))
@@ -324,33 +325,157 @@ ${p.Log?.length ? `<details class="block more"><summary>Журнал опера�
         }
       };
 }
+// plugOS names the systems a tool is bound to by resources.os.
+const plugOS = (t) => (t.Resources || []).filter((x) => x.startsWith('ОС ')).map((x) => 'только ' + ({ windows: 'Windows', linux: 'Linux', darwin: 'macOS' }[x.slice(3)] || x.slice(3))).join(', ');
 const plugAgain = () => ((templates = null), renderPlugins(true));
+const osNames = { windows: 'Windows', linux: 'Linux', darwin: 'macOS', android: 'Android' };
+// needsAll is the button for everything a plugin lacks.
+const needsAll = (p, manage) => (manage && p.Needs.length > 1 && plugMissing(p.Needs).length > 1 ? `<button type="button" class="primary" data-plugtool="all" data-tool="">${icon('download', 16)}Установить недостающие</button>` : '');
 function plugNeeds(p, manage) {
   return `<ul class="plugTools needs">${p.Needs.map((n) => {
     const have = Object.entries(n.Have || {}),
       lack = Object.entries(n.Lack || {}),
       all = have.length + lack.length;
-    const about = [needWant(n), n.Platforms?.join(', '), n.License].filter(Boolean).map(esc);
+    const about = [n.Optional ? 'необязательно' : '', needWant(n), n.Platforms?.map((x) => osNames[x] || x).join(', '), n.License].filter(Boolean).map(esc);
     if (n.Homepage) about.push(`<a href="${esc(n.Homepage)}" target="_blank" rel="noreferrer">сайт</a>`);
+    const tone = !manage || !lack.length ? '' : have.length || n.Optional ? 'wait' : 'bad';
+    // How to install it by hand, for the systems of devices without it.
+    const systems = new Set(lack.map(([d]) => data.Nodes.find((x) => x.Name === d)).flatMap((x) => (x ? [x.OS, `${x.OS}-${x.Arch || 'amd64'}`] : [])));
+    const hints = manage ? Object.entries(n.Hint || {}).filter(([k]) => systems.has(k)).map(([k, v]) => `<small class="muted">${esc(osNames[k] || k)}: <code>${esc(v)}</code></small>`).join('') : '';
+    const act = (what, d, t) => `<button type="button" class="link" data-plugtool="${what}" data-tool="${esc(n.Tool)}" data-device="${esc(d)}" aria-label="${t}: ${esc(needName(n))}, ${esc(d)}">${t}</button>`;
+    const here = manage ? plugMissing([n]) : [];
+    const every = here.length ? `<button type="button" data-plugtool="all" data-tool="${esc(n.Tool)}" aria-label="Установить ${esc(needName(n))}: ${esc(here.map((x) => x.device).join(', '))}">${icon('download', 16)}Установить${here.length > 1 ? ' на ' + count(here.length, 'устройство', 'устройства', 'устройств') : ''}</button>` : '';
+    const add = (d) => (!n.Choices?.[d] ? '' : n.Orders?.[d] === undefined ? act('install', d, n.Choices[d].length > 1 ? 'Выбрать сборку' : 'Установить') : n.Orders[d].startsWith('ошибка') ? act('install', d, 'Повторить') : '');
+    const why = (d, text) => n.Orders?.[d] || (text === 'нет ' + n.Tool ? 'отсутствует' : text);
     // Devices are listed when there is something to do about them.
-    const act = (what, d, t) => ` <button class="link" data-plugtool="${what}" data-tool="${esc(n.Tool)}" data-device="${esc(d)}">${t}</button>`;
-    const rows = manage && all ? `<details ${lack.length ? 'open' : ''}><summary>${have.length === all ? 'Доступно на всех устройствах' : have.length ? `Доступно на ${have.length} из ${all} устройств` : 'Недоступно ни на одном устройстве'}</summary><ul class="planDevs">${have.map(([d, v]) => `<li><i class="dot idle"></i><span>${esc(d)}</span><small>${esc(v)}${n.Orders?.[d] !== undefined ? act('remove', d, 'Удалить') : ''}</small></li>`).join('')}${lack.map(([d, why]) => `<li class="off"><i class="dot paused"></i><span>${esc(d)}</span><small>${esc(n.Orders?.[d] || why)}${n.Install && n.Orders?.[d] === undefined ? act('install', d, 'Установить') : ''}</small></li>`).join('')}</ul></details>` : '';
-    return `<li><span class="ic ${manage && all && !have.length ? 'bad' : ''}">${icon(manage && all && !have.length ? 'close' : 'check', 18)}</span><div><b>${esc(needName(n))}</b>${about.length ? `<small class="muted">${about.join(', ')}</small>` : ''}${rows}</div></li>`;
+    const rows = manage && all ? `<details ${lack.length ? 'open' : ''}><summary>${have.length === all ? 'Доступно на всех устройствах' : have.length ? `Доступно на ${have.length} из ${all} устройств` : 'Отсутствует на всех устройствах'}</summary><ul class="planDevs">${have.map(([d, v]) => `<li><i class="dot idle"></i><span>${esc(d)}</span><small>${esc(v)}${n.Orders?.[d] !== undefined ? act('remove', d, 'Удалить') : ''}</small></li>`).join('')}${lack.map(([d, text]) => `<li class="off"><i class="dot paused"></i><span>${esc(d)}</span><small>${esc(why(d, text))}${add(d)}</small></li>`).join('')}</ul></details>` : '';
+    return `<li><span class="ic ${tone}">${icon(tone && !have.length ? 'close' : 'check', 18)}</span><div><b>${esc(needName(n))}</b>${about.length ? `<small class="muted">${about.join(', ')}</small>` : ''}${n.Optional && n.Purpose ? `<small class="muted">Назначение: ${esc(n.Purpose)}</small>` : ''}${hints}</div>${every}${rows}</li>`;
   }).join('')}</ul>`;
 }
-async function plugTool(p, d) {
+// pickBuild: which of the files that suit a device, null for none.
+function pickBuild(n, device, list) {
+  return new Promise((ok) => {
+    const d = over(`Выбор сборки: ${needName(n)}`, `<form class="grid"><fieldset class="plain"><legend>Устройство ${esc(device)}</legend>${list.map((x, i) => `<label class="check"><input type="radio" name="build" value="${i}" ${i ? '' : 'checked'}>${esc(x.manager ? `Пакет ${x.package} (${x.manager})` : x.title || 'Обычная')}${i ? '' : ' (рекомендуется)'}</label>`).join('')}</fieldset><div class="actions"><button class="primary">Далее</button></div></form>`);
+    let chosen = null;
+    d.querySelector('form').onsubmit = (e) => {
+      e.preventDefault();
+      chosen = list[+e.target.build.value];
+      d.close();
+    };
+    d.addEventListener('close', () => ok(chosen));
+  });
+}
+// givenBlock lists the files a person has left to the plugin.
+async function givenBlock(box, p) {
+  const list = await work('plugin-given', { ID: p.ID }).catch(() => []);
+  if (!list.length || box._card !== p.ID || !box.querySelector('.plugTop')) return;
+  box.querySelector('.givenBlock')?.remove();
+  const el = document.createElement('div');
+  el.className = 'block givenBlock';
+  put(el, `<div class="head"><h2>Доступ к файлам</h2>${list.length > 1 ? '<button type="button" class="ghost" data-given="">Отозвать полностью</button>' : ''}</div><ul class="plugParts">${list.map((f) => `<li><span>${f.folder ? 'Папка ' : ''}${esc(f.path || f.name)}</span><small><button type="button" class="link" data-given="${esc(f.id)}" aria-label="Отозвать доступ: ${esc(f.name)}">Отозвать</button></small></li>`).join('')}</ul>`, true);
+  el.onclick = async (e) => {
+    const b = e.target.closest('[data-given]');
+    if (!b) return;
+    b.disabled = true;
+    try {
+      await work('plugin-forget', { ID: p.ID, Plugin: b.dataset.given ? { Files: [b.dataset.given] } : {} });
+      el.remove();
+      toast('Доступ отозван');
+      givenBlock(box, p);
+    } catch (err) {
+      b.disabled = false;
+      fail(err);
+    }
+  };
+  box.append(el);
+}
+// needsDialog shows the same over a page of the plugin.
+async function needsDialog(plugin, tool) {
+  const read = async () => {
+    const p = await work('plugin', { ID: plugin });
+    return { ...p, Needs: (p.Needs || []).filter((n) => !tool || n.Tool === tool) };
+  };
+  let p = await read();
+  if (!p.Needs.length) throw Error('Такой программы нет среди требований плагина');
+  const manage = may('plugins.manage');
+  const d = over('Требования к устройствам: ' + p.Name, `<div class="needsBox"></div>${manage ? '' : '<p class="hint">Установка программ выполняется администратором.</p>'}`);
+  const box = d.querySelector('.needsBox'),
+    error = d.querySelector('.error');
+  const paint = () => {
+    const all = needsAll(p, manage);
+    put(box, (all ? `<div class="needsAll">${all}</div>` : '') + plugNeeds(p, manage));
+  };
+  const again = async () => {
+    p = await read();
+    if (d.open) paint();
+  };
+  paint();
+  box.onclick = async (e) => {
+    const b = e.target.closest('[data-plugtool]');
+    if (!b) return;
+    b.disabled = true;
+    error.textContent = '';
+    try {
+      await plugTool(p, b.dataset, again);
+    } catch (err) {
+      error.textContent = err.message;
+    }
+    b.disabled = false;
+  };
+  const timer = manage && setInterval(() => document.hidden || again().catch(() => {}), 3000);
+  await new Promise((ok) => d.addEventListener('close', ok, { once: true }));
+  clearInterval(timer);
+  return true;
+}
+// plugMissing lists what one button installs: every device without a program,
+// with the first of the files and packages that suit it.
+const plugMissing = (needs) => needs.flatMap((n) => Object.keys(n.Lack || {}).filter((d) => n.Choices?.[d] && (n.Orders?.[d] === undefined || n.Orders[d].startsWith('ошибка'))).map((device) => ({ n, device, x: n.Choices[device][0] })));
+const buildFrom = (x) => (x.manager ? `пакет ${x.package} (${x.manager})` : `${x.title ? x.title + ', ' : ''}${x.url.split('/')[2]}, SHA-256 ${x.sha256.slice(0, 12)}…`);
+// plugEverywhere asks once and installs on all devices.
+async function plugEverywhere(p, tool, again) {
+  const list = plugMissing(p.Needs.filter((n) => !tool || n.Tool === tool));
+  if (!list.length) return again();
+  const agreed = await new Promise((ok) => {
+    // A line for every source, under the programs that come from it alone.
+    const programs = new Map();
+    for (const { n, device, x } of list) {
+      const p1 = programs.get(n.Tool) || programs.set(n.Tool, { names: [needName(n)], license: n.License, from: new Map() }).get(n.Tool);
+      p1.from.set(x.sha256, { x, devices: [...(p1.from.get(x.sha256)?.devices || []), device] });
+    }
+    const groups = new Map(); // FFmpeg and FFprobe are one package
+    for (const p1 of programs.values()) {
+      const k = JSON.stringify([...p1.from].map(([sha, f]) => [sha, f.devices]));
+      groups.has(k) ? groups.get(k).names.push(...p1.names) : groups.set(k, p1);
+    }
+    const d = over(tool ? `Установка ${needName(list[0].n)}` : 'Установка программ', `<ul class="srcList">${[...groups.values()].map((g) => `<li><b>${esc(g.names.join(', '))}</b>${[...g.from.values()].map(({ x, devices }) => `<small>${devices.map(esc).join(', ')}: ${esc(buildFrom(x))}</small>`).join('')}${g.license ? `<small>Лицензия: ${esc(g.license)}</small>` : ''}</li>`).join('')}</ul><p class="hint">Программы выполняются без изоляции.${list.some((y) => y.x.manager) ? ' Пакеты сохраняются после удаления плагина.' : ''}</p><div class="actions"><button type="button" class="ghost" data-no>Отмена</button><button type="button" class="primary" data-yes>Установить</button></div>`);
+    let yes = false;
+    d.querySelector('[data-no]').onclick = () => d.close();
+    d.querySelector('[data-yes]').onclick = () => ((yes = true), d.close());
+    d.addEventListener('close', () => ok(yes));
+  });
+  if (!agreed) return;
+  const failed = [];
+  for (const { n, device, x } of list)
+    await work('plugin-tool-install', { ID: p.ID, Plugin: { Tool: n.Tool, Device: device, Hash: x.sha256 } }).catch((e) => failed.push(`${needName(n)}, ${device}: ${e.message}`));
+  await again();
+  if (failed.length) throw Error(failed.join('; '));
+  toast('Установка началась');
+}
+async function plugTool(p, d, again = plugAgain) {
+  if (d.plugtool === 'all') return plugEverywhere(p, d.tool, again);
   const n = p.Needs.find((x) => x.Tool === d.tool);
   if (d.plugtool === 'remove') {
     await work('plugin-tool-remove', { ID: p.ID, Plugin: { Tool: d.tool, Device: d.device } });
-    return plugAgain();
+    return again();
   }
-  const dev = data.Nodes.find((x) => x.Name === d.device),
-    x = n.Install[`${dev?.OS}-${dev?.Arch || 'amd64'}`];
+  const list = n.Choices?.[d.device] || [];
+  const x = list.length > 1 ? await pickBuild(n, d.device, list) : list[0];
+  if (x === null) return;
   if (!x) throw Error(`Файл для платформы этого устройства отсутствует. Программа ${needName(n)} устанавливается вручную`);
-  if (!(await ask(`Установить ${needName(n)} на устройство ${d.device}?`, `Источник: ${x.url}. SHA-256: ${x.sha256}. Лицензия: ${n.License || 'не указана'}. Программа выполняется без изоляции.`, 'Установить'))) return;
+  if (!(await ask(`Установить ${needName(n)} на устройство ${d.device}?`, x.manager ? `Пакет ${x.package} (${x.manager}). Лицензия: ${n.License || 'не указана'}. Программа выполняется без изоляции и сохраняется после удаления плагина.` : `${x.title ? `Сборка: ${x.title}. ` : ''}Источник: ${x.url}. SHA-256: ${x.sha256}. Лицензия: ${n.License || 'не указана'}. Программа выполняется без изоляции.`, 'Установить'))) return;
   await work('plugin-tool-install', { ID: p.ID, Plugin: { Tool: d.tool, Device: d.device, Hash: x.sha256 } });
-  toast('Загрузка поставлена в очередь');
-  plugAgain();
+  toast('Установка началась');
+  return again();
 }
 async function plugBack(p, n, v) {
   if (!(await ask(`Восстановить версию ${v}?`, 'Версия применяется к новым запускам; принятые задачи завершаются с прежней. Автоматическая установка обновлений отключается.', 'Восстановить'))) return;
@@ -669,7 +794,7 @@ function pageLook() {
     colors[name] = getComputedStyle(probe).color;
   }
   probe.remove();
-  return { theme: rendered(), locale: 'ru', colors };
+  return { theme: rendered(), locale: navigator.language || 'ru', colors };
 }
 const frames = new Set();
 const relook = () => frames.forEach((f) => f.look());
@@ -678,7 +803,7 @@ systemDark.addEventListener('change', relook);
 
 // What a page may ask of Main as it is; the rest is done here. Anything else
 // is refused before it leaves the browser, and Main checks it all again.
-const serverCalls = new Set(['tools.run', 'runs.get', 'runs.list', 'runs.log', 'runs.cancel', 'files.info', 'files.list', 'files.read', 'files.url', 'files.save', 'store.get', 'store.set', 'store.remove', 'store.keys']);
+const serverCalls = new Set(['tools.run', 'tools.runMany', 'tools.requirements', 'runs.get', 'runs.list', 'runs.log', 'runs.cancel', 'files.info', 'files.granted', 'files.forget', 'files.list', 'files.read', 'files.url', 'files.save', 'store.get', 'store.set', 'store.remove', 'store.keys']);
 const isText = (v, most) => typeof v === 'string' && v.length <= most;
 const isMap = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
 
@@ -712,12 +837,22 @@ function frameHost(box, { plugin, page, files = [], context = null, finish }) {
   };
   const refuse = (message, code = 'invalid') => Object.assign(Error(message), { code });
   const name = () => open.Plugin;
+  const mayRead = () => {
+    if (!open.Context.permissions?.includes('files.read.selected')) throw refuse('Плагину не разрешено читать файлы', 'forbidden');
+  };
+  const typesOf = (p) => (Array.isArray(p.types) ? p.types.filter((x) => isText(x, 12)).map((x) => x.toLowerCase()) : []);
+  const titleOf = (p) => (isText(p.title, 100) ? p.title : '');
   const own = {
     async 'files.pick'(p) {
-      if (!open.Context.permissions?.includes('files.read.selected')) throw refuse('Плагину не разрешено читать файлы', 'forbidden');
-      const types = Array.isArray(p.types) ? p.types.filter((x) => isText(x, 12)).map((x) => x.toLowerCase()) : null;
-      const id = await pickForPage(isText(p.title, 100) ? p.title : '', name(), !!p.folder, types);
-      return id ? send('plugin-ui-grant', { Files: [id] }) : [];
+      mayRead();
+      const { ids, keep } = await pickForPage(titleOf(p), name(), !!p.folder, typesOf(p), !!p.multiple && !p.folder, plugin);
+      return ids.length ? send('plugin-ui-grant', { Files: ids, Keep: keep }) : [];
+    },
+    async 'files.upload'(p) {
+      mayRead();
+      const { files, keep } = await uploadForPage(titleOf(p), name(), typesOf(p), !!p.multiple, plugin);
+      const done = files.length ? await uploadFor(files, `Плагины/${name().replaceAll('/', '-')}/Загрузки`) : [];
+      return done.length ? send('plugin-ui-grant', { Files: done.map((f) => f.ID), Keep: keep }) : [];
     },
     async 'files.download'(p) {
       const [f] = await server('files.info', { ids: [p.id] });
@@ -771,9 +906,20 @@ function frameHost(box, { plugin, page, files = [], context = null, finish }) {
     },
     'ui.closeDialog': (p) => (finish ? setTimeout(() => finish(p.result ?? null)) : null, true),
     'ui.resize'(p) {
-      if (Number.isFinite(p.height)) frame.style.height = Math.min(20000, Math.max(200, p.height)) + 'px';
+      if (!Number.isFinite(p.height)) return true;
+      frame.style.minHeight = '0';
+      frame.style.height = Math.min(20000, Math.max(200, p.height)) + 'px';
       return true;
     },
+    'ui.scrollTo'(p) {
+      if (!Number.isFinite(p.y)) return true;
+      const at = frame.getBoundingClientRect(),
+        body = frame.closest('dialog .body'), // a dialog scrolls inside
+        top = body ? body.getBoundingClientRect().top : 0;
+      (body || window).scrollBy({ top: at.top - top + Math.min(at.height, Math.max(0, p.y)) - 12, behavior: 'instant' });
+      return true;
+    },
+    'ui.openRequirements': (p) => needsDialog(plugin, isText(p.tool, 40) ? p.tool : ''),
   };
   async function server(Method, Args) {
     const go1 = (Confirmed) => send('plugin-ui-call', { Method, Args, Confirmed }, 120000);
@@ -783,7 +929,7 @@ function frameHost(box, { plugin, page, files = [], context = null, finish }) {
     } catch (e) {
       if (e.field !== 'Consent') throw e;
       if (!(await ask('Требуется подтверждение', e.message, 'Разрешить'))) throw refuse('Запуск не подтверждён', 'cancelled');
-      localStorage.setItem(seen, '1');
+      if (seen) localStorage.setItem(seen, '1');
       return go1(true);
     }
   }
@@ -856,18 +1002,79 @@ function frameHost(box, { plugin, page, files = [], context = null, finish }) {
 }
 const clipText = (v, n) => (typeof v === 'string' ? v : '').slice(0, n);
 // pickForPage: the person chooses, and only then the page learns about a file.
-function pickForPage(title, who, folder, types) {
+const typeFits = (types, name) => !types.length || types.includes(name.split('.').pop().toLowerCase());
+const mostPicked = 100; // as many as Main grants at once
+// keepBox offers to leave the files to the plugin for good; the last answer
+// for this plugin is remembered.
+const keepBox = (plugin) => `<label class="check"><input type="checkbox" name="keep" ${localStorage.getItem('plug-keep:' + plugin) ? 'checked' : ''}>Сохранить доступ после закрытия страницы</label>`;
+function keepAnswer(d, plugin) {
+  const on = d.querySelector('[name=keep]').checked;
+  on ? localStorage.setItem('plug-keep:' + plugin, '1') : localStorage.removeItem('plug-keep:' + plugin);
+  return on;
+}
+function pickForPage(title, who, folder, types, multiple, plugin) {
   return new Promise((ok) => {
-    const d = over(title || (folder ? 'Папка хранилища' : 'Файл хранилища'), `<div class="picker"><p class="hint">Доступ предоставляется плагину «${esc(who)}».</p><input type="search" placeholder="Найти" aria-label="Найти"><div class="pickList"></div></div>`);
-    const box = d.querySelector('.pickList');
-    let chosen = '';
-    const fits = (x) => !types?.length || folder || types.includes(x.Name.split('.').pop().toLowerCase());
-    itemSearch(d.querySelector('input'), box, folder, (x) => (fits(x) ? pickItemRow(x) : ''), 'Подходящие файлы отсутствуют.');
-    box.onclick = (e) => {
-      const b = e.target.closest('[data-ps]');
-      if (b) (chosen = b.dataset.ps), d.close();
+    const d = over(title || (folder ? 'Папка хранилища' : multiple ? 'Файлы хранилища' : 'Файл хранилища'), `<div class="stack"><p class="hint">Доступ предоставляется плагину «${esc(who)}».</p><div class="picker"><input type="search" placeholder="Найти" aria-label="Найти" autofocus><div class="pickList"></div></div>${keepBox(plugin)}</div>${multiple ? '<div class="actions"><button class="primary" disabled>Выбрать</button></div>' : ''}`);
+    const box = d.querySelector('.pickList'),
+      go1 = d.querySelector('.actions button');
+    const chosen = new Set();
+    let result = { ids: [] };
+    const fits = (x) => folder || typeFits(types, x.Name);
+    const row = multiple ? (x) => `<label class="pickRow"><input type="checkbox" value="${esc(x.ID)}" ${chosen.has(x.ID) ? 'checked' : ''}>${icon('file', 16)}<span>${esc(x.Name)}</span><small>${itemNote(x)}</small></label>` : pickItemRow;
+    itemSearch(d.querySelector('input'), box, folder, (x) => (fits(x) ? row(x) : ''), 'Подходящие файлы отсутствуют.');
+    const finish = (list) => ((result = { ids: list, keep: keepAnswer(d, plugin) }), d.close());
+    if (multiple) {
+      box.onchange = (e) => {
+        const x = e.target;
+        if (x.checked && chosen.size >= mostPicked) {
+          x.checked = false;
+          return toast(`Допускается не более ${mostPicked} файлов`);
+        }
+        chosen[x.checked ? 'add' : 'delete'](x.value);
+        go1.disabled = !chosen.size;
+        go1.textContent = chosen.size ? `Выбрать: ${chosen.size}` : 'Выбрать';
+      };
+      go1.onclick = () => finish([...chosen]);
+    } else
+      box.onclick = (e) => {
+        const b = e.target.closest('[data-ps]');
+        if (b) finish([b.dataset.ps]);
+      };
+    d.addEventListener('close', () => ok(result));
+  });
+}
+// uploadForPage: files of the computer, chosen or dropped here.
+function uploadForPage(title, who, types, multiple, plugin) {
+  return new Promise((ok) => {
+    const what = multiple ? 'файлы' : 'файл';
+    const d = over(title || 'Загрузка с компьютера', `<div class="stack"><div class="dropzone"><b>Перетащите ${what} сюда</b><label class="button">${icon('upload', 16)}<span>Выбрать ${what}</span><input type="file" class="sr" ${multiple ? 'multiple' : ''} ${types.length ? `accept="${esc(types.map((x) => '.' + x).join(','))}"` : ''}></label></div><p class="hint">Файлы сохраняются в хранилище. Доступ предоставляется плагину «${esc(who)}».</p>${keepBox(plugin)}</div>`);
+    const zone = d.querySelector('.dropzone'),
+      error = d.querySelector('.error');
+    let result = { files: [] };
+    const take = (list) => {
+      const files = list.filter((f) => typeFits(types, f.name));
+      error.textContent = !files.length ? `Подходящие файлы отсутствуют${types.length ? '. Допустимые форматы: ' + types.join(', ') : ''}` : files.length > (multiple ? mostPicked : 1) ? `Допускается не более ${multiple ? mostPicked + ' файлов' : 'одного файла'}` : '';
+      if (error.textContent) return;
+      result = { files, keep: keepAnswer(d, plugin) };
+      d.close();
     };
-    d.addEventListener('close', () => ok(chosen));
+    d.querySelector('input[type=file]').onchange = (e) => take([...e.target.files]);
+    // A file dropped beside the zone must not open instead of the panel.
+    d.ondragover = (e) => {
+      e.preventDefault();
+      zone.classList.toggle('droptarget', zone.contains(e.target));
+    };
+    d.ondragleave = (e) => zone.contains(e.relatedTarget) || zone.classList.remove('droptarget');
+    d.ondrop = (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      zone.classList.remove('droptarget');
+      // A folder comes as a file that cannot be read.
+      const folders = [...e.dataTransfer.items].filter((x) => x.webkitGetAsEntry?.()?.isDirectory).length;
+      if (folders) return void (error.textContent = 'Загрузка папок не поддерживается');
+      take([...e.dataTransfer.files]);
+    };
+    d.addEventListener('close', () => ok(result));
   });
 }
 

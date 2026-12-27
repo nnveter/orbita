@@ -24,7 +24,7 @@ const version = "1.11.1"
 
 // agentLevel grows with what agents can do (storage, encryption per chunk,
 // disk encryption reports…); the panel asks to update agents below it.
-const agentLevel = 15
+const agentLevel = 16
 const leaseTTL = 30 * time.Second
 
 // Main fails a leased task once its own timeout plus this grace has elapsed,
@@ -348,6 +348,8 @@ type Node struct {
 	ToolsAt int64               `json:",omitempty"`
 	// ToolNotes tell how the preparation of a plugin's program goes.
 	ToolNotes map[string]string `json:",omitempty"`
+	// Managers are the package managers the agent may use (packages.go).
+	Managers []string `json:",omitempty"`
 	// Senses is what the device knows about its owner's use of it.
 	Senses *senses `json:",omitempty"`
 	// Bench is the last speed test.
@@ -533,8 +535,9 @@ type queue struct {
 	checkingPlugins atomic.Bool
 	pages           uiSessions
 	toolsLive       liveTools
-	gitTokens       sync.Map // connection and installation -> gitToken
-	gitFlows        sync.Map // state -> gitFlow
+	chainStages     map[string][]Stage // chainprogress.go
+	gitTokens       sync.Map           // connection and installation -> gitToken
+	gitFlows        sync.Map           // state -> gitFlow
 	edgeOnly        bool
 	hits            []siteHit // with edgeOnly: requests to report to Main
 	gatewayKey      string

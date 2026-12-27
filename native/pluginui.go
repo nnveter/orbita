@@ -9,10 +9,12 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"crypto/rand"
 	_ "embed"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -50,6 +52,9 @@ type uiRequest struct {
 	Method  string          `json:",omitempty"`
 	Args    json.RawMessage `json:",omitempty"`
 	Files   []string        `json:",omitempty"`
+	// Keep: the plugin may use the files in later pages too, until the person
+	// takes that back.
+	Keep bool `json:",omitempty"`
 	// Confirmed: the person has agreed to what the tool asks about.
 	Confirmed bool `json:",omitempty"`
 }
@@ -122,7 +127,11 @@ func (q *queue) uiAction(action, id string, r pluginRequest, user string, now ti
 		}
 		q.Lock()
 		defer q.Unlock()
-		return q.grantFiles(s, r.Files)
+		out, err := q.grantFiles(s, r.Files)
+		if err == nil && r.Keep {
+			err = q.keepGiven(s, r.Files)
+		}
+		return out, err
 	case "plugin-ui-call":
 		if !s.take(&q.pages, now) {
 			return nil, limitError("Страница отправляет слишком много запросов")
@@ -183,6 +192,13 @@ func (q *queue) openPage(id string, r pluginRequest, user string, now time.Time)
 		var err error
 		if files, err = q.grantFiles(s, r.Files); err != nil {
 			return nil, err
+		}
+	}
+	if v.Manifest.allows(allowFiles) {
+		for _, f := range q.givenFiles(p, user) {
+			if len(s.reach.files) < uiFilesGranted {
+				q.grantFiles(s, []string{f.ID})
+			}
 		}
 	}
 	q.pages.Lock()
@@ -247,6 +263,11 @@ func panelFrames(r *http.Request) string {
 	return "'self'"
 }
 
+// pagePolicy is what a page may load: its own files and those it was given.
+func pagePolicy(own, given string) string {
+	return "sandbox allow-scripts; default-src 'none'; script-src " + own + " 'wasm-unsafe-eval'; style-src " + own + " 'unsafe-inline'; font-src " + own + " data:; img-src " + own + " " + given + " data: blob:; media-src " + own + " " + given + " data: blob:; worker-src blob:; connect-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors 'self'"
+}
+
 // servePage sends files of an open page: /plugin-ui/TOKEN/a/PATH from the
 // package and /plugin-ui/TOKEN/f/ID chosen by the person.
 func (q *queue) servePage(w http.ResponseWriter, r *http.Request) {
@@ -263,7 +284,7 @@ func (q *queue) servePage(w http.ResponseWriter, r *http.Request) {
 	if base == "'self'" {
 		own, given = base, ""
 	}
-	h.Set("Content-Security-Policy", "sandbox allow-scripts; default-src 'none'; script-src "+own+" 'wasm-unsafe-eval'; style-src "+own+" 'unsafe-inline'; font-src "+own+" data:; img-src "+own+" "+given+" data: blob:; media-src "+own+" "+given+" data: blob:; worker-src blob:; connect-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors 'self'")
+	h.Set("Content-Security-Policy", pagePolicy(own, given))
 	// The frame has no origin of its own, so modules and fonts are foreign
 	// requests for it. Without the token there is nothing to read.
 	h.Set("Access-Control-Allow-Origin", "*")
@@ -389,6 +410,64 @@ func (s *uiSession) viewer() *string {
 	return &s.user
 }
 
+const maxGiven = 1000 // files and folders a person leaves to a plugin
+
+// givenFiles are the files and folders a person has left to a plugin, as far
+// as they are still there and theirs to read. Called with q locked.
+func (q *queue) givenFiles(p *Plugin, user string) []uiFile {
+	out := []uiFile{}
+	probe := &uiSession{user: user, reach: pluginReach{files: map[string]bool{}}}
+	for _, x := range p.Given[user] {
+		if f, err := q.grantFiles(probe, []string{x}); err == nil {
+			out = append(out, f...)
+		}
+	}
+	return out
+}
+
+// keepGiven remembers a choice for later pages. Called with q locked.
+func (q *queue) keepGiven(s *uiSession, refs []string) error {
+	p := q.plugin(s.plugin)
+	var next []string
+	for _, f := range q.givenFiles(p, s.user) { // without those that are gone
+		next = append(next, f.ID)
+	}
+	for _, x := range refs {
+		next = addOnce(next, x)
+	}
+	if len(next) > maxGiven {
+		return bad(fmt.Sprintf("Плагину предоставлено наибольшее число файлов и папок: %d. Отзовите лишние в карточке плагина", maxGiven))
+	}
+	return q.setGiven(s.plugin, s.user, next)
+}
+
+// setGiven replaces what a person has left to a plugin. Called with q locked.
+func (q *queue) setGiven(plugin, user string, refs []string) error {
+	return q.updatePlugin(plugin, func(p *Plugin) {
+		p.Given = maps.Clone(p.Given)
+		if p.Given == nil {
+			p.Given = map[string][]string{}
+		}
+		if p.Given[user] = refs; len(refs) == 0 {
+			delete(p.Given, user)
+		}
+	})
+}
+
+// forgetGiven takes files back, all of them without names. Called with q
+// locked.
+func (q *queue) forgetGiven(plugin, user string, refs []string) error {
+	p := q.plugin(plugin)
+	if p == nil {
+		return errNoPlugin
+	}
+	var left []string
+	if len(refs) > 0 {
+		left = slices.DeleteFunc(slices.Clone(p.Given[user]), func(x string) bool { return slices.Contains(refs, x) })
+	}
+	return q.setGiven(plugin, user, left)
+}
+
 // pageFile finds a file the page was given; its reader must still see it.
 // Called with q locked.
 func (q *queue) pageFile(s *uiSession, m PluginManifest, id string) (StoredFile, error) {
@@ -420,7 +499,51 @@ type uiRun struct {
 	Created  int64              `json:"created"`
 	Finished int64              `json:"finished,omitempty"`
 	Parts    map[string]int     `json:"parts,omitempty"`
+	Live     []uiPart           `json:"live,omitempty"` // parts running now
 	Stages   []uiStage          `json:"stages,omitempty"`
+}
+
+// uiPart is what a running part of a group says.
+type uiPart struct {
+	Part     string             `json:"part"`
+	Progress *float64           `json:"progress,omitempty"`
+	Step     string             `json:"step,omitempty"`
+	Message  string             `json:"message,omitempty"`
+	Metrics  map[string]float64 `json:"metrics,omitempty"`
+}
+
+const maxLiveParts = 50
+
+// partsSay gathers what running parts say: each by itself, and for the group
+// the step most of them are at, the message of the first and the sums of
+// their numbers. Called with q locked.
+func (q *queue) partsSay(r *uiRun, parts []*Job) {
+	parts = slices.Clone(parts)
+	slices.SortFunc(parts, func(a, b *Job) int { return a.Index - b.Index })
+	steps := map[string]int{}
+	for _, p := range parts {
+		x, ok := q.live[p.ID]
+		if !ok || p.State != "pending" {
+			continue
+		}
+		if len(r.Live) < maxLiveParts {
+			r.Live = append(r.Live, uiPart{orText(p.PartID, fmt.Sprint(p.Index)), x.Progress, x.Step, x.Message, x.Metrics})
+		}
+		if x.Step != "" {
+			if steps[x.Step]++; steps[x.Step] > steps[r.Step] {
+				r.Step = x.Step
+			}
+		}
+		if r.Message == "" {
+			r.Message = x.Message
+		}
+		for k, v := range x.Metrics {
+			if r.Metrics == nil {
+				r.Metrics = map[string]float64{}
+			}
+			r.Metrics[k] += v
+		}
+	}
 }
 
 type uiStage struct {
@@ -453,18 +576,19 @@ func (q *queue) pageRun(s *uiSession, id string, whole bool) (uiRun, error) {
 		}
 		_, tool, _ := splitToolID(c.Template)
 		r := uiRun{ID: c.ID, Kind: "chain", Name: c.Name, Tool: tool, Version: c.Version, State: c.State, Error: c.Error, Created: c.Created, Finished: c.Finished}
-		over, live := 0.0, 0.0
+		live := map[string]float64{}
 		for i := range c.Stages {
 			x := &c.Stages[i]
 			title := x.Name
 			r.Stages = append(r.Stages, uiStage{x.ID, orText(title, x.ID), x.State, x.Error})
-			if x.over() {
-				over++
-			} else if x.Job != "" {
+			if !x.over() && x.Job != "" {
 				if j, ok := q.find(x.Job); ok {
 					if t := q.jobRun(j, false); t.Progress != nil {
-						live += *t.Progress
-						r.Step, r.Message = t.Step, t.Message
+						live[x.ID] = *t.Progress
+						r.Step, r.Message, r.Metrics, r.Live = t.Step, t.Message, t.Metrics, t.Live
+						if t.Parts != nil {
+							r.Parts = t.Parts
+						}
 					}
 				}
 			}
@@ -475,8 +599,8 @@ func (q *queue) pageRun(s *uiSession, id string, whole bool) (uiRun, error) {
 				}
 			}
 		}
-		if n := float64(len(c.Stages)); n > 0 && c.State == "running" {
-			v := (over + live) / n
+		if len(c.Stages) > 0 && c.State == "running" {
+			v := q.chainProgress(c, live)
 			r.Progress = &v
 		}
 		return r, nil
@@ -515,6 +639,8 @@ func (q *queue) jobRun(j Job, whole bool) uiRun {
 			}
 			share /= float64(max(1, j.Plan.Parts))
 			r.Progress = &share
+			r.Step, r.Message, r.Metrics = "", "", nil
+			q.partsSay(&r, busy)
 		}
 	} else if _, ok := q.leases[j.ID]; ok && j.State == "pending" {
 		r.State = "running"
@@ -528,6 +654,12 @@ func (q *queue) jobRun(j Job, whole bool) uiRun {
 	}
 	return r
 }
+
+// uiPermissions is what every call of a page takes, "" when it depends on the
+// file.
+var uiPermissions = map[string]string{"tools.run": allowSubmit, "tools.runMany": allowSubmit, "tools.requirements": allowSubmit, "runs.get": allowRead, "runs.list": allowRead, "runs.log": allowRead, "runs.cancel": allowCancel,
+	"files.info": allowFiles, "files.granted": allowFiles, "files.forget": allowFiles, "files.list": allowFiles, "files.read": "", "files.url": "", "files.save": allowOutputs,
+	"store.get": allowData, "store.set": allowData, "store.remove": allowData, "store.keys": allowData}
 
 // pageCall does what a page asks for. Every branch names the permission it
 // takes; an unknown method is refused. Called without the lock.
@@ -545,6 +677,9 @@ func (q *queue) pageCall(s *uiSession, m PluginManifest, r pluginRequest, now ti
 		Data      []byte          `json:"data"`
 		Key       string          `json:"key"`
 		Value     json.RawMessage `json:"value"`
+		Items     []uiStart       `json:"items"`
+		Before    *uiCursor       `json:"before"`
+		Limit     int             `json:"limit"`
 	}
 	if len(r.Args) > 0 {
 		if len(r.Args) > maxUISave*3/2 {
@@ -556,10 +691,7 @@ func (q *queue) pageCall(s *uiSession, m PluginManifest, r pluginRequest, now ti
 			return nil, bad("Некорректные аргументы вызова " + clipName(r.Method, 40))
 		}
 	}
-	need := map[string]string{"tools.run": allowSubmit, "runs.get": allowRead, "runs.list": allowRead, "runs.log": allowRead, "runs.cancel": allowCancel,
-		"files.info": allowFiles, "files.list": allowFiles, "files.read": "", "files.url": "", "files.save": allowOutputs,
-		"store.get": allowData, "store.set": allowData, "store.remove": allowData, "store.keys": allowData}
-	perm, known := need[r.Method]
+	perm, known := uiPermissions[r.Method]
 	if !known {
 		return nil, bad("Неизвестный вызов " + clipName(r.Method, 40))
 	}
@@ -577,11 +709,6 @@ func (q *queue) pageCall(s *uiSession, m PluginManifest, r pluginRequest, now ti
 	defer unlock()
 	switch r.Method {
 	case "tools.run":
-		p := q.plugin(s.plugin)
-		_, tool, ok := p.version(0).tool(a.Tool)
-		if !ok || !q.pluginRight(p, s.user, "run", a.Tool) {
-			return nil, bad("Инструмент плагина не найден или недоступен")
-		}
 		q.pages.Lock()
 		s.runs = slices.DeleteFunc(s.runs, func(t time.Time) bool { return now.Sub(t) > time.Minute })
 		busy := len(s.runs) >= uiRunsPerMin
@@ -592,61 +719,71 @@ func (q *queue) pageCall(s *uiSession, m PluginManifest, r pluginRequest, now ti
 		if busy {
 			return nil, limitError("Страница запускает слишком много задач. Повторите через минуту")
 		}
-		head := templateHead(tool.Text)
-		for _, x := range head.params {
-			v, given := a.Params[x.Name].(string)
-			if !given || v == "" {
-				continue
-			}
-			switch x.Type {
-			case "file", "folder":
-				if x.Type == "folder" && !strings.HasPrefix(v, "folder:") {
-					v = "folder:" + v
-				}
-				if q.pluginMay(&s.reach, v, s.user) != nil {
-					return nil, bad("Файл для «" + x.title() + "» не выбран пользователем")
-				}
-			case "secret":
-				return nil, bad("Секрет выбирает пользователь: откройте форму инструмента (ui.openTool)")
-			}
-		}
-		if head.about != nil && head.about.Consent != "" && !r.Confirmed {
-			return nil, badAt("Consent", head.about.Consent)
-		}
-		l, err := q.resolveLaunch(workRequest{Template: pluginToolID(s.plugin, a.Tool), Version: s.n, Params: a.Params, Name: clipName(a.Name, 110), RequestID: clip(a.RequestID, 100)}, s.user)
+		l, consent, err := q.pageLaunch(s, uiStart{a.Tool, a.Params, a.Name, a.RequestID})
 		if err != nil {
 			return nil, err
 		}
+		if consent != "" && !r.Confirmed {
+			return nil, badAt("Consent", consent)
+		}
 		unlock()
-		out, err := q.begin(l, nil)
-		if err != nil {
-			return nil, l.place(err, "task")
+		return q.pageBegin(l)
+	case "tools.runMany":
+		if len(a.Items) == 0 || len(a.Items) > uiRunsAtOnce {
+			return nil, bad(fmt.Sprintf("За один вызов запускается от 1 до %d задач", uiRunsAtOnce))
 		}
-		if out.Chain != "" {
-			return map[string]any{"id": out.Chain, "kind": "chain"}, nil
+		// The person agrees to every such call, so it is not counted with the
+		// others. The launches fail one by one: the rest still run.
+		out := make([]any, len(a.Items))
+		list := make([]*launch, len(a.Items))
+		var names, consents []string
+		count := map[string]int{}
+		refuse := func(i int, err error) { out[i] = map[string]any{"error": pageError(err)} }
+		for i, x := range a.Items {
+			l, consent, err := q.pageLaunch(s, x)
+			if err != nil {
+				refuse(i, err)
+				continue
+			}
+			t, _, _ := q.plugin(s.plugin).version(0).tool(x.Tool)
+			names, list[i] = addOnce(names, t.Name), l
+			if count[t.Name]++; consent != "" {
+				consents = addOnce(consents, consent)
+			}
 		}
-		return map[string]any{"id": out.ID, "kind": "task"}, nil
+		if len(names) == 0 {
+			return out, nil
+		}
+		if !r.Confirmed {
+			total := 0
+			for i, n := range names {
+				total += count[n]
+				names[i] = fmt.Sprintf("%s — %d", n, count[n])
+			}
+			text := fmt.Sprintf("Плагин «%s» запускает задачи: %s.", m.Name, strings.Join(names, ", "))
+			if len(names) > 1 {
+				text += fmt.Sprintf(" Всего: %d.", total)
+			}
+			return nil, badAt("Consent", strings.Join(append([]string{text}, consents...), " "))
+		}
+		unlock()
+		for i, l := range list {
+			if l == nil {
+				continue
+			}
+			if x, err := q.pageBegin(l); err != nil {
+				refuse(i, err)
+			} else {
+				out[i] = x
+			}
+		}
+		return out, nil
+	case "tools.requirements":
+		return q.pageNeeds(s), nil
 	case "runs.get":
 		return q.pageRun(s, a.ID, true)
 	case "runs.list":
-		out := []uiRun{}
-		for i := len(q.Chains) - 1; i >= 0 && len(out) < 50; i-- {
-			if c := &q.Chains[i]; c.Owner == s.user && pluginOf(c.Template) == s.plugin {
-				if x, err := q.pageRun(s, c.ID, false); err == nil {
-					out = append(out, x)
-				}
-			}
-		}
-		tops := q.index().tops
-		for i, n := len(tops)-1, 0; i >= 0 && n < 50; i-- {
-			if j := &q.Jobs[tops[i]]; j.Chain == "" && j.Owner == s.user && j.Plugin != nil && j.Plugin.ID == s.plugin {
-				if x, err := q.pageRun(s, j.ID, false); err == nil {
-					out, n = append(out, x), n+1
-				}
-			}
-		}
-		slices.SortStableFunc(out, func(a, b uiRun) int { return int(b.Created - a.Created) })
-		return out[:min(50, len(out))], nil
+		return q.pageRuns(s, a.Before, a.Limit), nil
 	case "runs.log":
 		if _, err := q.pageRun(s, a.ID, false); err != nil {
 			return nil, err
@@ -691,6 +828,22 @@ func (q *queue) pageCall(s *uiSession, m PluginManifest, r pluginRequest, now ti
 			out = append(out, aboutFile(f))
 		}
 		return out, nil
+	case "files.granted":
+		return q.givenFiles(q.plugin(s.plugin), s.user), nil
+	case "files.forget":
+		if len(a.IDs) == 0 {
+			return nil, bad("Укажите файлы")
+		}
+		if err := q.forgetGiven(s.plugin, s.user, a.IDs); err != nil {
+			return nil, err
+		}
+		for _, x := range a.IDs {
+			delete(s.reach.files, x)
+			if p, ok := strings.CutPrefix(x, "folder:"); ok {
+				s.reach.folders = slices.DeleteFunc(s.reach.folders, func(f string) bool { return f == p })
+			}
+		}
+		return true, nil
 	case "files.list":
 		p, ok := cleanStorePath(strings.TrimPrefix(a.ID, "folder:"))
 		if !ok || !s.reach.folder(p) {
@@ -761,6 +914,181 @@ func (q *queue) pageCall(s *uiSession, m PluginManifest, r pluginRequest, now ti
 		return aboutFile(f), nil
 	}
 	return q.pageStore(s, r.Method, a.Key, a.Value)
+}
+
+// uiStart is one run a page asks for.
+type uiStart struct {
+	Tool      string         `json:"tool"`
+	Params    map[string]any `json:"params"`
+	Name      string         `json:"name"`
+	RequestID string         `json:"requestId"`
+}
+
+// uiRunsAtOnce are the runs of one tools.runMany.
+const uiRunsAtOnce = 100
+
+// pageLaunch checks what a page may start and tells what the person has to
+// agree to. Called with q locked.
+func (q *queue) pageLaunch(s *uiSession, a uiStart) (*launch, string, error) {
+	p := q.plugin(s.plugin)
+	if p == nil {
+		return nil, "", errPageOver
+	}
+	_, tool, ok := p.version(0).tool(a.Tool)
+	if !ok || !q.pluginRight(p, s.user, "run", a.Tool) {
+		return nil, "", bad("Инструмент плагина не найден или недоступен")
+	}
+	head := templateHead(tool.Text)
+	for _, x := range head.params {
+		v, given := a.Params[x.Name].(string)
+		if !given || v == "" {
+			continue
+		}
+		switch x.Type {
+		case "file", "folder":
+			if x.Type == "folder" && !strings.HasPrefix(v, "folder:") {
+				v = "folder:" + v
+			}
+			if q.pluginMay(&s.reach, v, s.user) != nil {
+				return nil, "", bad("Файл для «" + x.title() + "» не выбран пользователем")
+			}
+		case "secret":
+			return nil, "", bad("Секрет выбирает пользователь: откройте форму инструмента (ui.openTool)")
+		}
+	}
+	consent := ""
+	if head.about != nil {
+		consent = head.about.Consent
+	}
+	l, err := q.resolveLaunch(workRequest{Template: pluginToolID(s.plugin, a.Tool), Version: s.n, Params: a.Params, Name: clipName(a.Name, 110), RequestID: clip(a.RequestID, 100)}, s.user)
+	return l, consent, err
+}
+
+// pageBegin starts it. Called without the lock.
+func (q *queue) pageBegin(l *launch) (any, error) {
+	out, err := q.begin(l, nil)
+	if err != nil {
+		return nil, l.place(err, "task")
+	}
+	if out.Chain != "" {
+		return map[string]any{"id": out.Chain, "kind": "chain"}, nil
+	}
+	return map[string]any{"id": out.ID, "kind": "task"}, nil
+}
+
+// pageError is an error of one launch among many, as the SDK gives others.
+func pageError(err error) map[string]any {
+	fields := []map[string]string{}
+	var list specErrors
+	if errors.As(err, &list) {
+		for _, x := range list {
+			fields = append(fields, map[string]string{"field": x.Field, "message": x.Text})
+		}
+	}
+	return map[string]any{"code": "error", "message": clip(err.Error(), 2000), "fields": fields}
+}
+
+// uiCursor is the last run of the page before.
+type uiCursor struct {
+	ID      string `json:"id"`
+	Created int64  `json:"created"`
+}
+
+// pageRuns lists the runs of a page's reader, the newest first. Called with q
+// locked.
+func (q *queue) pageRuns(s *uiSession, before *uiCursor, limit int) []uiRun {
+	if limit <= 0 {
+		limit = 50
+	}
+	limit = min(limit, 200)
+	type entry struct {
+		id      string
+		created int64
+	}
+	var all []entry
+	for i := len(q.Chains) - 1; i >= 0; i-- {
+		if c := &q.Chains[i]; c.Owner == s.user && pluginOf(c.Template) == s.plugin {
+			all = append(all, entry{c.ID, c.Created})
+		}
+	}
+	tops := q.index().tops
+	for i := len(tops) - 1; i >= 0; i-- {
+		if j := &q.Jobs[tops[i]]; j.Chain == "" && j.Owner == s.user && j.Plugin != nil && j.Plugin.ID == s.plugin {
+			all = append(all, entry{j.ID, j.Created})
+		}
+	}
+	slices.SortStableFunc(all, func(a, b entry) int { return cmp.Compare(b.created, a.created) })
+	if before != nil {
+		i := slices.IndexFunc(all, func(x entry) bool { return x.id == before.ID })
+		if i < 0 { // removed meanwhile: those of the same second come again rather than get lost
+			i = slices.IndexFunc(all, func(x entry) bool { return x.created <= before.Created }) - 1
+			if i < -1 {
+				i = len(all) - 1
+			}
+		}
+		all = all[i+1:]
+	}
+	out := []uiRun{}
+	for _, x := range all[:min(limit, len(all))] {
+		if r, err := q.pageRun(s, x.id, false); err == nil {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+// uiNeed is a program the tools of the plugin need. Devices are counted, not
+// named: names are for those who manage them.
+type uiNeed struct {
+	Tool     string `json:"tool"`
+	Title    string `json:"title"`
+	Want     string `json:"want"`
+	Homepage string `json:"homepage,omitempty"`
+	Devices  int    `json:"devices"` // the reader may use
+	Found    int    `json:"found"`   // of them have it
+	// Installable are devices the plugin has a file for, Preparing those
+	// already told to install it.
+	Installable int    `json:"installable"`
+	Preparing   int    `json:"preparing"`
+	Optional    bool   `json:"optional"`
+	Purpose     string `json:"purpose,omitempty"`
+	Failed      int    `json:"failed"` // to install it
+	// CanInstall: the reader may agree to an installation.
+	CanInstall bool `json:"canInstall"`
+}
+
+// pageNeeds tells a page which programs are there. Called with q locked.
+func (q *queue) pageNeeds(s *uiSession) []uiNeed {
+	p := q.plugin(s.plugin)
+	v := p.version(0)
+	f := factsOf(v.Manifest, v.Tools, "")
+	q.fillNeeds(&f, p.ID)
+	manage := q.pluginRight(p, s.user, "manage", "")
+	out := []uiNeed{}
+	for _, x := range f.Needs {
+		n := uiNeed{Tool: x.Tool, Title: orText(x.Title, x.Tool), Want: x.Want, Homepage: x.Homepage, CanInstall: manage, Optional: x.Optional, Purpose: x.Purpose}
+		seen := map[string]bool{}
+		for _, d := range q.nodes {
+			if seen[d.Name] || s.user != "" && !q.Shared[d.Name] {
+				continue
+			}
+			seen[d.Name] = true
+			n.Devices++
+			if _, ok := x.Have[d.Name]; ok {
+				n.Found++
+			} else if note, ok := x.Orders[d.Name]; ok {
+				if strings.HasPrefix(note, "ошибка") {
+					n.Failed++
+				} else {
+					n.Preparing++
+				}
+			} else if len(x.Choices[d.Name]) > 0 {
+				n.Installable++
+			}
+		}
+		out = append(out, n)
+	}
+	return out
 }
 
 // pageStore keeps small values of a page for its reader. Called with q

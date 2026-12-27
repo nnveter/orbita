@@ -382,6 +382,7 @@ cluster gateway -listen 127.0.0.1:8081 -controllers https://main-a.example.net,h
 | `CLUSTER_CHECKPOINTS`, `CLUSTER_RESTORE` | Папка новых контрольных точек и папка с последней готовой |
 | `CLUSTER_MOUNTS`, `CLUSTER_MOUNT` | Папка с подключёнными папками хранилища и первая из них ([5.9](#59-папки-хранилища-внутри-задачи)) |
 | `CLUSTER_STREAMS`, `CLUSTER_STREAM` | Адреса файлов, которые читаются по диапазонам: JSON «имя: адрес» и первый из них ([4.13](#413-разделение-работы-программой)) |
+| `CLUSTER_PARAMS` | Файл JSON со всеми параметрами шаблона, кроме секретов. Появляется с `environment: {params_file: true}` и заменяет переменные `PARAM_*`, поэтому предел в 64 переменные на параметры не распространяется. Размер — до 256 КиБ; нужен агент 1.12 |
 | `CLUSTER_FILES_MAP` | Файл JSON с путями и адресами приложенных файлов по их ID ([4.13](#413-разделение-работы-программой)) |
 | `CLUSTER_PART_ID` | Постоянный идентификатор части манифеста |
 | `CLUSTER_GPU_MIB` | Доля видеопамяти запуска |
@@ -1268,4 +1269,4 @@ clang --target=wasm32 -O3 -nostdlib -Wl,--no-entry -Wl,--export=_start -Wl,--str
 
 Код Орбиты распространяется по [лицензии MIT](https://github.com/nnveter/orbita/blob/main/LICENSE). © 2026 nnveter.
 
-Лицензии используемых компонентов приведены в файлах `LICENSE-Go.txt`, `LICENSE-wazero.txt`, `LICENSE-x-sys.txt`, `LICENSE-x-crypto.txt` (также x/net и x/text), `LICENSE-PostgreSQL-client.txt`, `LICENSE-yaml.txt`, `LICENSE-go-fuse.txt` и `LICENSE-Manrope.txt`.
+Лицензии используемых компонентов приведены в файлах `LICENSE-Go.txt`, `LICENSE-wazero.txt`, `LICENSE-x-sys.txt`, `LICENSE-x-crypto.txt` (также x/net и x/text), `LICENSE-PostgreSQL-client.txt`, `LICENSE-yaml.txt`, `LICENSE-xz.txt`, `LICENSE-go-fuse.txt` и `LICENSE-Manrope.txt`.

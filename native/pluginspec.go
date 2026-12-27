@@ -109,8 +109,15 @@ type PluginDepend struct {
 	License  string `json:"license,omitempty"`
 	// Platforms: windows, linux, darwin, or with a processor: linux-arm64.
 	Platforms []string `json:"platforms,omitempty"`
+	// Optional: only what Purpose names needs it.
+	Optional bool   `json:"optional,omitempty"`
+	Purpose  string `json:"purpose,omitempty"`
+	// Hint is a command or a sentence on installing it by hand, by system.
+	Hint map[string]string `json:"hint,omitempty"`
 	// Check tells how to find the program; one Orbita knows needs none.
 	Check *ToolCheck `json:"check,omitempty"`
+	// Packages of the managers of systems, e.g. apt: mkvtoolnix.
+	Packages map[string]string `json:"packages,omitempty"`
 	// Install by platform, e.g. windows-amd64.
 	Install map[string]ToolInstall `json:"install,omitempty"`
 }
@@ -119,10 +126,14 @@ type PluginDepend struct {
 // bare name with one harmless argument: a plugin cannot run code this way.
 type ToolCheck struct {
 	Command string `json:"command"`
-	Arg     string `json:"arg,omitempty"`
-	Pattern string `json:"pattern,omitempty"`
+	// Arg is --version unless given. An empty one starts the program bare, so
+	// it is only for the file of Install.
+	Arg     *string `json:"arg,omitempty"`
+	Pattern string  `json:"pattern,omitempty"`
 	// Paths are other places to look, inside folders for programs.
 	Paths []string `json:"paths,omitempty"`
+	// Codes are the exit codes of an answer, 0 unless given.
+	Codes []int `json:"codes,omitempty"`
 }
 
 // ToolInstall is a file of one exact content.
@@ -131,6 +142,15 @@ type ToolInstall struct {
 	SHA256 string `json:"sha256"`
 	// Exe is the program inside the archive; without it the file itself.
 	Exe string `json:"exe,omitempty"`
+	// Variants are other builds for the same platform, for devices with cards
+	// of a maker or with programs such as cuda>=12.
+	Variants []ToolInstall `json:"variants,omitempty"`
+	Title    string        `json:"title,omitempty"`
+	GPU      string        `json:"gpu,omitempty"`
+	Tools    []string      `json:"tools,omitempty"`
+	// Manager and Package stand for a package instead of a file.
+	Manager string `json:"manager,omitempty"`
+	Package string `json:"package,omitempty"`
 }
 
 // Permissions of plugins. Those of pages are checked at every call, those of
@@ -313,12 +333,26 @@ func readPluginManifest(text []byte) (PluginManifest, error) {
 		deps[d.Tool] = true
 		text1(at+".title", d.Title, 80, false)
 		text1(at+".license", d.License, 60, len(d.Install) > 0)
+		text1(at+".purpose", d.Purpose, 200, d.Optional)
+		for _, k := range slices.Sorted(maps.Keys(d.Hint)) {
+			if !platformName.MatchString(k) {
+				add(at+".hint."+k, "система — windows, linux, darwin или android")
+			}
+			text1(at+".hint."+k, d.Hint[k], 200, true)
+		}
 		if d.Homepage != "" && !webLink(d.Homepage) {
 			add(at+".homepage", "ссылка начинается с https://")
 		}
 		for k, p := range d.Platforms {
 			if !platformName.MatchString(p) {
 				add(fmt.Sprintf("%s.platforms[%d]", at, k), "платформа — windows, linux, darwin или android, можно с процессором: linux-arm64")
+			}
+		}
+		for _, k := range slices.Sorted(maps.Keys(d.Packages)) {
+			if packageManagers[k] == nil {
+				add(at+".packages."+k, "менеджер пакетов — "+strings.Join(managerNames, ", "))
+			} else if !systemPackage.MatchString(d.Packages[k]) {
+				add(at+".packages."+k, "имя одного пакета без пути, версии и ключей")
 			}
 		}
 		if known := knownTool(d.Tool); known && (d.Check != nil || len(d.Install) > 0) {
@@ -330,8 +364,17 @@ func readPluginManifest(text []byte) (PluginManifest, error) {
 			if !bareProgram.MatchString(c.Command) || interpreter.MatchString(strings.TrimSuffix(strings.ToLower(c.Command), ".exe")) {
 				add(at+".check.command", "имя программы без пути; интерпретаторы не допускаются")
 			}
-			if c.Arg != "" && !slices.Contains(versionArgs, c.Arg) {
+			if c.Arg != nil && *c.Arg == "" {
+				if len(d.Install) == 0 {
+					add(at+".check.arg", "без аргумента проверяется только программа из install; для остальных укажите аргумент и коды ответа codes")
+				}
+			} else if c.Arg != nil && !slices.Contains(versionArgs, *c.Arg) {
 				add(at+".check.arg", "аргумент — "+strings.Join(versionArgs, ", "))
+			}
+			if len(c.Codes) > 8 || slices.ContainsFunc(c.Codes, func(x int) bool { return x < 0 || x > 255 }) {
+				add(at+".check.codes", "коды ответа — до 8 чисел от 0 до 255")
+			} else if c.Pattern == "" && slices.ContainsFunc(c.Codes, func(x int) bool { return x != 0 }) {
+				add(at+".check.pattern", "с кодами ответа, кроме 0, укажите pattern: иначе версией станет число из текста ошибки")
 			}
 			if c.Pattern != "" {
 				if re, err := regexp.Compile(c.Pattern); err != nil || len(c.Pattern) > 200 || re.NumSubexp() < 1 {
@@ -350,14 +393,50 @@ func readPluginManifest(text []byte) (PluginManifest, error) {
 			if !platformName.MatchString(platform) || !strings.Contains(platform, "-") {
 				add(where, "платформа с процессором: windows-amd64")
 			}
-			if !webLink(x.URL) {
-				add(where+".url", "ссылка начинается с https://")
+			sums := map[string]bool{}
+			source := func(where string, x ToolInstall) {
+				if !webLink(x.URL) {
+					add(where+".url", "ссылка начинается с https://")
+				}
+				if !sha256Text.MatchString(x.SHA256) {
+					add(where+".sha256", "SHA-256 файла: 64 строчные шестнадцатеричные цифры")
+				} else if sums[x.SHA256] {
+					add(where+".sha256", "этот файл уже указан")
+				}
+				sums[x.SHA256] = true
+				if x.Exe != "" {
+					file(where+".exe", x.Exe, true)
+				}
+				text1(where+".title", x.Title, 60, false)
+				if x.Manager != "" || x.Package != "" {
+					add(where, "пакеты систем указываются в поле packages зависимости")
+				}
 			}
-			if !sha256Text.MatchString(x.SHA256) {
-				add(where+".sha256", "SHA-256 файла: 64 строчные шестнадцатеричные цифры")
+			source(where, x)
+			if x.GPU != "" || len(x.Tools) > 0 {
+				add(where, "условия gpu и tools указываются у вариантов variants, а основной файл подходит всем")
 			}
-			if x.Exe != "" {
-				file(where+".exe", x.Exe, true)
+			if len(x.Variants) > 5 {
+				add(where+".variants", "не больше 5 вариантов")
+			}
+			for k, v := range x.Variants {
+				at := fmt.Sprintf("%s.variants[%d]", where, k)
+				source(at, v)
+				text1(at+".title", v.Title, 60, true)
+				if len(v.Variants) > 0 {
+					add(at+".variants", "у варианта не может быть своих вариантов")
+				}
+				if v.GPU == "" && len(v.Tools) == 0 {
+					add(at, "укажите, каким устройствам подходит вариант: gpu или tools")
+				}
+				if v.GPU != "" && !slices.Contains(gpuVendors, v.GPU) {
+					add(at+".gpu", "производитель видеокарты — "+strings.Join(gpuVendors, ", "))
+				}
+				for _, t := range v.Tools {
+					if name, _, _, ok := parseTool(t); !ok || !knownTool(name) {
+						add(at+".tools", "требование к программе, которую Орбита находит сама, например cuda>=12")
+					}
+				}
 			}
 		}
 	}
@@ -892,7 +971,8 @@ func (p *pluginPackage) tool(t PluginTool, text []byte) (pluginTool, []Param, er
 			}
 		}
 		for i, x := range items(child(env, "tools")) {
-			for _, one := range strings.Split(x.Value, "|") {
+			need, _ := toolCondition(x.Value)
+			for _, one := range strings.Split(need, "|") {
 				name, _, _, ok := parseTool(one)
 				if ok && !knownTool(name) && !slices.ContainsFunc(p.m.Dependencies, func(d PluginDepend) bool { return d.Tool == name }) {
 					add(fmt.Sprintf("%s.environment.tools[%d]", at, i), "опишите программу «"+name+"» в dependencies файла "+pluginFile)

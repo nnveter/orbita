@@ -169,7 +169,9 @@ type EnvSpec struct {
 	// Env holds plain values, Secrets names of secrets by variable.
 	Env     map[string]string `json:"env,omitempty"`
 	Secrets map[string]string `json:"secrets,omitempty"`
-	Files   []string          `json:"files,omitempty"` // next to the program
+	// ParamsFile gives the parameters in one JSON file instead of variables.
+	ParamsFile bool     `json:"params_file,omitempty"`
+	Files      []string `json:"files,omitempty"` // next to the program
 	// Streams are files a program reads in ranges over HTTP from its own
 	// device (stream.go), without waiting for the whole.
 	Streams []string `json:"streams,omitempty"`
@@ -798,6 +800,57 @@ type evalOptions struct {
 
 // expand replaces placeholders in a copy of the tree. A value that is one
 // placeholder takes the type of the parameter; inside text it becomes text.
+var (
+	toolsPath = regexp.MustCompile(`(^|\.)environment\.tools$`)
+	toolItem  = regexp.MustCompile(`(^|\.)environment\.tools\[\d+\]$`)
+	toolWhen  = regexp.MustCompile(`^\s*(.+?)\s+when\s+(.+?)\s*$`)
+)
+
+// toolCondition splits "whisper-cli>=1.9 when params.engine == 'whisper'".
+func toolCondition(s string) (tool, cond string) {
+	m := toolWhen.FindStringSubmatch(s)
+	if m == nil {
+		return s, ""
+	}
+	if x := placeholder.FindStringSubmatch(m[2]); x != nil && x[0] == m[2] {
+		m[2] = x[1]
+	}
+	return m[1], m[2]
+}
+
+// conditionalTool decides whether a requirement with a condition counts: the
+// plain requirement, nil, or the same again while its stages are not over.
+func conditionalTool(n *yaml.Node, path string, o evalOptions, errs *specErrors) *yaml.Node {
+	tool, cond := toolCondition(n.Value)
+	if cond == "" {
+		return n
+	}
+	out := *n
+	if err := checkExpr(cond); err != nil {
+		*errs = append(*errs, specError{n.Line, path, "условие: " + err.Error()})
+		return &out
+	}
+	later := false
+	v, err := evalExpr(cond, exprEnv{calls: exprCalls(), look: func(p string) (any, error) {
+		v, err := o.look(p)
+		if s, ok := v.(string); ok && strings.HasPrefix(s, "${{") {
+			later = true
+		}
+		return v, err
+	}})
+	switch {
+	case later:
+		out.Value = tool + " when ${{ " + cond + " }}"
+	case err != nil:
+		*errs = append(*errs, specError{n.Line, path, "условие: " + err.Error()})
+	case !truth(v):
+		return nil
+	default:
+		out.Value = tool
+	}
+	return &out
+}
+
 func expand(n *yaml.Node, path string, o evalOptions, errs *specErrors) *yaml.Node {
 	switch n.Kind {
 	case yaml.MappingNode, yaml.SequenceNode:
@@ -819,10 +872,27 @@ func expand(n *yaml.Node, path string, o evalOptions, errs *specErrors) *yaml.No
 				c.Content = append(c.Content, expand(x, p, o, errs))
 				continue
 			}
-			c.Content = append(c.Content, expand(x, fmt.Sprintf("%s[%d]", path, i), o, errs))
+			at := fmt.Sprintf("%s[%d]", path, i)
+			if toolsPath.MatchString(path) && x.Kind == yaml.ScalarNode {
+				if x = conditionalTool(x, at, o, errs); x == nil {
+					continue // not needed this time
+				}
+			}
+			c.Content = append(c.Content, expand(x, at, o, errs))
 		}
 		return &c
 	case yaml.ScalarNode:
+		if toolsPath.MatchString(path) { // one tool without a list
+			if n = conditionalTool(n, path, o, errs); n == nil {
+				return &yaml.Node{Kind: yaml.SequenceNode, Tag: "!!seq"}
+			}
+			if _, cond := toolCondition(n.Value); cond != "" {
+				return n
+			}
+		}
+		if _, cond := toolCondition(n.Value); cond != "" && toolItem.MatchString(path) {
+			return n // decided when the stages it asks about are over
+		}
 		if !hasPlaceholder(n.Value) {
 			return n
 		}

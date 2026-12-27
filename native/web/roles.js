@@ -17,7 +17,7 @@ const permGroups = [
   ['Задачи и проекты', [
     ['tasks.view', 'Просмотр всех задач', 'Задачи других пользователей с параметрами и результатами.'],
     ['tasks.manage', 'Управление всеми задачами', 'Отмена, приоритет, повтор, удаление и расписания.'],
-    ['templates.approve', 'Утверждение шаблонов', 'Разрешение запускать версию шаблона тем, у кого нет права на собственный код.', true],
+    ['templates.approve', 'Утверждение шаблонов', 'Разрешение запуска версии шаблона пользователями без права на собственный код.', true],
     ['hosting.view', 'Просмотр всех проектов', 'Состояние, статистика и журналы; значения переменных скрыты.'],
     ['hosting.manage', 'Управление всеми проектами', 'Публикация, настройки, домены, остановка и удаление.'],
   ]],
@@ -41,7 +41,7 @@ const permGroups = [
     ['cluster.backup', 'Резервная копия', 'Содержит ключ шифрования и предоставляет доступ ко всем данным.', true],
   ]],
   ['Полный доступ', [
-    ['administrator', 'Администратор', 'Все права сразу. Недоступны только безопасность входа владельца и роли не ниже своей.', true],
+    ['administrator', 'Администратор', 'Все права, кроме безопасности входа владельца и ролей не ниже собственной.', true],
   ]],
 ];
 const permNames = Object.fromEntries(permGroups.flatMap(([, ps]) => ps.map(([k, t]) => [k, t])));
@@ -143,7 +143,7 @@ function rolesTab() {
   const staff = (hs().Tenants || []).filter((t) => (t.Roles || []).length);
   const bare = staff.filter((t) => !t.TwoFactor);
   const rule = me().Owner
-    ? `<div class="block codeRule">${setRow('Вход с кодом для ролей', `Права ролей действуют только при включённом входе с кодом из приложения.${bare.length ? ` Сейчас без кода: ${esc(bare.map((t) => t.Name).join(', '))}${me().StaffTwoFactor ? '; их роли не действуют' : ''}.` : staff.length ? ' Код включён у всех, у кого есть роль.' : ''}`, toggle('staffCode', me().StaffTwoFactor, 'Вход с кодом для ролей'), 'staffCode')}</div>`
+    ? `<div class="block codeRule">${setRow('Вход с кодом для ролей', `Права ролей действуют только при включённом входе с кодом из приложения.${bare.length ? ` Сейчас без кода: ${esc(bare.map((t) => t.Name).join(', '))}${me().StaffTwoFactor ? '; их роли не действуют' : ''}.` : staff.length ? ' Вход с кодом включён у всех пользователей с ролями.' : ''}`, toggle('staffCode', me().StaffTwoFactor, 'Вход с кодом для ролей'), 'staffCode')}</div>`
     : '';
   return `${rule}<div class="block"><div class="head"><h2>Роли ${tip('Права нескольких ролей суммируются. Порядок в списке определяет старшинство: управлять можно только нижестоящими ролями и пользователями.')}</h2><button class="primary" data-role-new>${icon('plus', 16)}Создать роль</button></div>
 ${roles.length ? `<div class="roleList">${rows}</div>` : `<div class="roleEmpty"><b>Роли не созданы</b><span>Без роли пользователю доступны только собственные проекты, задачи и файлы.</span></div>`}
@@ -216,7 +216,7 @@ function userRoles(id) {
   formModal('Роли: ' + t.Name, `<form class="grid"><div class="rolePicks">${rolePicker(t.Roles)}</div><p class="hint">Права вступают в силу немедленно, повторный вход не требуется.</p><div class="actions"><button class="primary">Сохранить</button></div></form>`, async () => {
     const Roles = pickedRoles();
     const strong = allRoles().some((r) => Roles.includes(r.ID) && !(t.Roles || []).includes(r.ID) && r.Perms?.includes('administrator'));
-    if (strong && !(await ask(`Дать «${t.Name}» полный доступ?`, 'Администратор управляет всем кластером, видит все файлы и задачи и может удалить данные.', 'Дать доступ'))) return;
+    if (strong && !(await ask(`Предоставить «${t.Name}» полный доступ?`, 'Администратор управляет всем кластером, видит все файлы и задачи и может удалить данные.', 'Предоставить'))) return;
     await hostApi('admin', { Action: 'tenant-roles', ID: id, Roles });
     closeLayer($('modal'));
     toast('Роли сохранены');

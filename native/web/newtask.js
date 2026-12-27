@@ -653,7 +653,7 @@ const canMesh = () => ['sweep', 'files', 'each'].includes(draft.scenario) && !is
 function problem() {
   const d = draft;
   if (hasProgram()) {
-    if (d.prog === 'code' && !codeText().trim()) return ['Напишите код программы', 'ntCode'];
+    if (d.prog === 'code' && !codeText().trim()) return ['Введите код программы', 'ntCode'];
     if (d.prog === 'upload' && !d.file && !d.module) return [d.lostFile ? `Повторно выберите файл ${d.lostFile}: содержимое файлов в черновике не сохраняется` : 'Выберите файл программы', 'ntFile'];
     if (d.prog === 'upload' && d.file && programTooLarge(d.file)) return [programTooLarge(d.file), 'ntFile'];
     if (d.prog === 'image' && !d.image.trim()) return ['Укажите образ контейнера', 'ntImage'];
@@ -670,7 +670,7 @@ function problem() {
   if (usesFiles() && picked() === undefined) return ['Загрузка сведений о данных', 'ntPick'];
   if (usesFiles() && !picked() && !isPh(d.dataset)) return ['Выбранный файл удалён или недоступен. Выберите другой', 'ntPick'];
   if (d.scenario === 'search' && !d.pattern) return ['Введите искомый текст', 'ntPattern'];
-  if (d.scenario === 'search' && d.searchIn === 'text' && !d.text) return ['Вставьте текст, в котором искать', 'ntText'];
+  if (d.scenario === 'search' && d.searchIn === 'text' && !d.text) return ['Вставьте текст для поиска', 'ntText'];
   if (d.scenario === 'sweep') {
     const n = sweepCount();
     const at = d.values === 'list' ? 'ntList' : d.values === 'range' ? 'ntTo' : 'ntMatrix';
@@ -799,7 +799,7 @@ function attachField() {
       return `<span class="fileChip ${x === null && !isPh(id) ? 'gone' : ''}">${icon(x?.folder || String(id).startsWith('folder:') ? 'folder' : 'file', 14)}${esc(x ? baseName(x.Name) : isPh(id) ? id : x === null ? 'файл удалён' : 'загрузка…')}${x ? `<small>${size(x.Size)}</small>` : ''}<button type="button" data-ntdetach="${esc(id)}" aria-label="Убрать ${esc(x?.Name || id)}">${icon('close', 12)}</button></span>`;
     })
     .join('')}
-<button type="button" class="ghost" data-ntattach>${icon('plus', 16)}Из хранилища</button><label class="button ghost">${icon('upload', 16)}С компьютера<input type="file" multiple hidden id="ntAttachUp"></label></div><p class="hint">Дополнительные данные, доступные ${isMany() ? 'каждому запуску' : 'программе'}. ${draft.prog === 'image' ? 'В контейнере находятся в папке <code>/input</code>.' : draft.prog === 'code' ? 'Доступны по имени в рабочем каталоге.' : 'Папка с ними указана в переменной <code>CLUSTER_FILES</code>.'}</p></div>`;
+<button type="button" class="ghost" data-ntattach>${icon('plus', 16)}Из хранилища</button><label class="button ghost">${icon('upload', 16)}С компьютера<input type="file" multiple hidden id="ntAttachUp"></label></div><p class="hint">Дополнительные данные, доступные ${isMany() ? 'каждому запуску' : 'программе'}. ${draft.prog === 'image' ? 'В контейнере находятся в папке <code>/input</code>.' : draft.prog === 'code' ? 'Доступны по имени в рабочем каталоге.' : 'Путь к папке указан в переменной <code>CLUSTER_FILES</code>.'}</p></div>`;
 }
 
 const sourceKinds = { code: 'Написать код', upload: 'Загрузить файл', git: 'GitHub', image: 'Контейнер', local: 'Программа на устройстве' };
@@ -831,7 +831,7 @@ ${isWasm() ? '' : command() + (/\.zip$/i.test(draft.file?.name || draft.module?.
     local: () =>
       profiles.length || draft.profile
         ? `<label>Программа<select id="ntProfile" data-d="profile">${[...new Set([...profiles, draft.profile].filter(Boolean))].map((p) => opt(p, p + (profiles.includes(p) ? '' : ' (не найдена)'), draft.profile)).join('')}</select></label><p class="hint">Программы установлены владельцами устройств; команда запуска задана там же.</p>`
-        : `<p class="fit wait" id="ntProfile">На устройствах нет готовых программ. Их описывает файл профилей агента (параметр <code>-profiles</code>).</p>`,
+        : `<p class="fit wait" id="ntProfile">Готовые программы на устройствах отсутствуют. Их описывает файл профилей агента (параметр <code>-profiles</code>).</p>`,
   }[draft.prog]();
   return ['Источник программы', '', tabsRow('ntProg', list, draft.prog, 'Источник программы') + body + (canAttach() ? attachField() : '')];
 }
@@ -922,7 +922,7 @@ function previewHTML() {
 }
 
 function concField() {
-  return `<label>Одновременных запусков, не больше<input id="ntConc" data-d="conc" type="number" min="1" max="${maxRuns()}" value="${draft.conc}" placeholder="Без ограничения"></label>`;
+  return `<label>Предел одновременных запусков<input id="ntConc" data-d="conc" type="number" min="1" max="${maxRuns()}" value="${draft.conc}" placeholder="Без ограничения"></label>`;
 }
 function sectMerge() {
   const list = Object.entries(mergeCards).filter(([k]) => (k !== 'separate' && k !== 'table') || draft.scenario === 'sweep');
@@ -1466,7 +1466,7 @@ async function chooseTrial(n) {
     const name = (i) => (files.length ? files[i]?.Name.slice(src.Name.length + 1) : draft.scenario === 'sweep' ? sweepValue(i) : 'Часть ' + (i + 1));
     formModal(
       'Пробный запуск',
-      `<form class="grid"><label>Данные для пробного запуска<select id="trPick">${Array.from({ length: Math.min(n, 200) }, (_, i) => opt(i + 1, `${i + 1}. ${name(i) || ''}`.slice(0, 120), 1)).join('')}</select></label>${n > 200 ? `<label>или номер запуска<input id="trNum" type="number" min="1" max="${n}"></label>` : ''}<p class="fit wait slim">Программа будет действительно выполнена, включая отправку писем, запись в базы данных и обращения к внешним системам.</p><p class="hint">Результат сохранится отдельно, расписание и уведомления не применяются.</p><div class="actions"><button class="primary">Начать пробный запуск</button></div></form>`,
+      `<form class="grid"><label>Данные для пробного запуска<select id="trPick">${Array.from({ length: Math.min(n, 200) }, (_, i) => opt(i + 1, `${i + 1}. ${name(i) || ''}`.slice(0, 120), 1)).join('')}</select></label>${n > 200 ? `<label>или номер запуска<input id="trNum" type="number" min="1" max="${n}"></label>` : ''}<p class="fit wait slim">Программа выполняется в полном объёме, включая отправку писем, запись в базы данных и обращения к внешним системам.</p><p class="hint">Результат сохранится отдельно, расписание и уведомления не применяются.</p><div class="actions"><button class="primary">Начать пробный запуск</button></div></form>`,
       async () => {
         value = +$('trNum')?.value || +$('trPick').value;
         closeLayer($('modal'));

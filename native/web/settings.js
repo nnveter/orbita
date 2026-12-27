@@ -329,7 +329,7 @@ const securityActions = {
   tfaOff: () =>
     formModal(
       'Отключить вход с кодом?',
-      `<form class="grid"><p>Ваш ключ снова будет действовать без кода. Токены доступа сохранятся.</p>${codeInput('tfaOffCode', 'Код из приложения или резервный код')}<div class="actions"><button type="button" class="ghost" data-close-modal>Отмена</button><button class="danger">Отключить</button></div></form>`,
+      `<form class="grid"><p>Ключ вновь действует без кода. Токены доступа сохранятся.</p>${codeInput('tfaOffCode', 'Код из приложения или резервный код')}<div class="actions"><button type="button" class="ghost" data-close-modal>Отмена</button><button class="danger">Отключить</button></div></form>`,
       async () => {
         await api('auth/disable', { Code: $('tfaOffCode').value });
         closeLayer($('modal'));

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"maps"
 	"os"
 	"os/exec"
@@ -73,30 +74,43 @@ type probe struct {
 	// commands to try; every one that answers adds a version.
 	commands [][]string
 	pattern  *regexp.Regexp
+	// codes are the exit codes of an answer, only 0 when there are none.
+	codes []int
+}
+
+// answered tells whether the program ended the way it should.
+func (p probe) answered(err error) bool {
+	code := 0
+	if e := (*exec.ExitError)(nil); errors.As(err, &e) {
+		code = e.ExitCode()
+	} else if err != nil {
+		return false
+	}
+	return code == 0 && len(p.codes) == 0 || slices.Contains(p.codes, code)
 }
 
 var anyVersion = regexp.MustCompile(`(\d+(?:\.\d+){1,3})`)
 
 func probes() []probe {
 	p := []probe{
-		{"node", [][]string{{"node", "--version"}}, nil},
-		{"ffmpeg", [][]string{{"ffmpeg", "-version"}}, regexp.MustCompile(`version n?(\d+(?:\.\d+){0,3})`)},
-		{"ffprobe", [][]string{{"ffprobe", "-version"}}, regexp.MustCompile(`version n?(\d+(?:\.\d+){0,3})`)},
-		{"blender", append([][]string{{"blender", "--version"}}, blenderPaths()...), regexp.MustCompile(`Blender (\d+(?:\.\d+){1,3})`)},
-		{"rocm", append([][]string{{"hipconfig", "--version"}}, installed("--version", "/opt/rocm*/bin/hipconfig", filepath.Join(os.Getenv("ProgramFiles"), "AMD", "ROCm", "*", "bin", "hipconfig.exe"))...), nil},
-		{"oneapi", append([][]string{{"icpx", "--version"}}, installed("--version", "/opt/intel/oneapi/compiler/latest/bin/icpx", filepath.Join(os.Getenv("ProgramFiles(x86)"), "Intel", "oneAPI", "compiler", "latest", "bin", "icpx.exe"))...), nil},
-		{"docker", [][]string{{"docker", "version", "--format", "{{.Server.Version}}"}}, nil},
-		{"git", [][]string{{"git", "--version"}}, nil},
-		{"go", [][]string{{"go", "version"}}, regexp.MustCompile(`go(\d+(?:\.\d+){1,3})`)},
-		{"java", [][]string{{"java", "-version"}}, regexp.MustCompile(`version "(\d+(?:\.\d+){0,3})`)},
-		{"rust", [][]string{{"rustc", "--version"}}, nil},
-		{"tesseract", [][]string{{"tesseract", "--version"}}, nil},
-		{"r", [][]string{{"Rscript", "--version"}}, nil},
-		{"dotnet", [][]string{{"dotnet", "--version"}}, nil},
-		{"php", [][]string{{"php", "--version"}}, nil},
-		{"ruby", [][]string{{"ruby", "--version"}}, nil},
-		{"pandoc", [][]string{{"pandoc", "--version"}}, nil},
-		{"imagemagick", [][]string{{"magick", "--version"}}, nil},
+		{"node", [][]string{{"node", "--version"}}, nil, nil},
+		{"ffmpeg", [][]string{{"ffmpeg", "-version"}}, regexp.MustCompile(`version n?(\d+(?:\.\d+){0,3})`), nil},
+		{"ffprobe", [][]string{{"ffprobe", "-version"}}, regexp.MustCompile(`version n?(\d+(?:\.\d+){0,3})`), nil},
+		{"blender", append([][]string{{"blender", "--version"}}, blenderPaths()...), regexp.MustCompile(`Blender (\d+(?:\.\d+){1,3})`), nil},
+		{"rocm", append([][]string{{"hipconfig", "--version"}}, installed("--version", "/opt/rocm*/bin/hipconfig", filepath.Join(os.Getenv("ProgramFiles"), "AMD", "ROCm", "*", "bin", "hipconfig.exe"))...), nil, nil},
+		{"oneapi", append([][]string{{"icpx", "--version"}}, installed("--version", "/opt/intel/oneapi/compiler/latest/bin/icpx", filepath.Join(os.Getenv("ProgramFiles(x86)"), "Intel", "oneAPI", "compiler", "latest", "bin", "icpx.exe"))...), nil, nil},
+		{"docker", [][]string{{"docker", "version", "--format", "{{.Server.Version}}"}}, nil, nil},
+		{"git", [][]string{{"git", "--version"}}, nil, nil},
+		{"go", [][]string{{"go", "version"}}, regexp.MustCompile(`go(\d+(?:\.\d+){1,3})`), nil},
+		{"java", [][]string{{"java", "-version"}}, regexp.MustCompile(`version "(\d+(?:\.\d+){0,3})`), nil},
+		{"rust", [][]string{{"rustc", "--version"}}, nil, nil},
+		{"tesseract", [][]string{{"tesseract", "--version"}}, nil, nil},
+		{"r", [][]string{{"Rscript", "--version"}}, nil, nil},
+		{"dotnet", [][]string{{"dotnet", "--version"}}, nil, nil},
+		{"php", [][]string{{"php", "--version"}}, nil, nil},
+		{"ruby", [][]string{{"ruby", "--version"}}, nil, nil},
+		{"pandoc", [][]string{{"pandoc", "--version"}}, nil, nil},
+		{"imagemagick", [][]string{{"magick", "--version"}}, nil, nil},
 	}
 	py := [][]string{{"python3", "--version"}, {"python", "--version"}}
 	for v := 8; v <= 15; v++ {
@@ -106,7 +120,7 @@ func probes() []probe {
 			py = append(py, []string{"python3." + strconv.Itoa(v), "--version"})
 		}
 	}
-	return append(p, probe{"python", py, regexp.MustCompile(`Python (\d+(?:\.\d+){1,3})`)})
+	return append(p, probe{"python", py, regexp.MustCompile(`Python (\d+(?:\.\d+){1,3})`), nil})
 }
 
 // installed finds programs that are not on PATH.
@@ -153,6 +167,8 @@ type toolChest struct {
 	ordersOf string
 	notes    map[string]string
 	again    bool
+	// tried tells how installing a package went, by its order.
+	tried map[string]string
 }
 
 var toolbox toolChest
@@ -183,6 +199,9 @@ func (c *toolChest) look(every time.Duration) {
 	}()
 }
 
+// bareAppImage lets an AppImage run where there is no FUSE.
+const bareAppImage = "APPIMAGE_EXTRACT_AND_RUN=1"
+
 func findTools(list []probe) map[string][]foundTool {
 	out := map[string][]foundTool{}
 	var mu sync.Mutex
@@ -199,6 +218,7 @@ func findTools(list []probe) map[string][]foundTool {
 				defer cancel()
 				c := exec.CommandContext(ctx, cmd[0], cmd[1:]...)
 				c.WaitDelay = time.Second
+				c.Env = append(os.Environ(), bareAppImage)
 				b, err := c.CombinedOutput()
 				if err != nil && len(b) == 0 || ctx.Err() != nil {
 					return
@@ -208,14 +228,14 @@ func findTools(list []probe) map[string][]foundTool {
 					re = anyVersion
 				}
 				m := re.FindSubmatch(b)
-				if m == nil || err != nil {
+				if m == nil || !p.answered(err) {
 					return
 				}
 				mu.Lock()
 				defer mu.Unlock()
 				v := string(m[1])
 				if !slices.ContainsFunc(out[p.name], func(f foundTool) bool { return f.version == v }) {
-					out[p.name] = append(out[p.name], foundTool{v, cmd[:len(cmd)-1]})
+					out[p.name] = append(out[p.name], foundTool{v, cmd[:max(1, len(cmd)-1)]})
 				}
 			}()
 		}

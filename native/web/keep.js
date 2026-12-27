@@ -155,7 +155,7 @@ function copiesDialog(x) {
       if (b.dataset.copyop === 'get') return await download({ IDs: [c.File] });
       if (b.dataset.copyop === 'new') return dbDialog({ ...c, Engine: x.Engine });
       if (b.dataset.copyop === 'restore') {
-        if (!(await ask('Восстановить из копии?', `Текущие данные «${x.Name}» заменятся данными от ${stamp(c.At)}. Рекомендуется предварительно создать копию текущих данных.`, 'Восстановить'))) return;
+        if (!(await ask('Восстановить из копии?', `Текущие данные «${x.Name}» заменятся данными от ${stamp(c.At)}. Рекомендуется предварительно создать копию текущих данных.`, 'Восстановить', true))) return;
         await keepApi('keep-restore', { ID: x.ID, File: c.File });
         toast('Восстановление началось');
       } else {

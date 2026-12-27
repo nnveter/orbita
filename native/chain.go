@@ -47,9 +47,12 @@ type Stage struct {
 	Notify   *NotifySpec    `json:"notify,omitempty"`
 	// Redo is how many times this stage may send unusable parts of a stage
 	// before it back: it fails and names them in CLUSTER_PROGRESS.
-	Redo int     `json:"redo,omitempty"`
-	X    float64 `json:"x,omitempty"`
-	Y    float64 `json:"y,omitempty"`
+	Redo int `json:"redo,omitempty"`
+	// Weight is its share of the progress next to the other stages, 1 unless
+	// given.
+	Weight float64 `json:"weight,omitempty"`
+	X      float64 `json:"x,omitempty"`
+	Y      float64 `json:"y,omitempty"`
 }
 
 // FilesSpec works with files of the storage without moving their data
@@ -59,6 +62,8 @@ type FilesSpec struct {
 	From []string `json:"from,omitempty"`
 	To   string   `json:"to,omitempty"`
 	Text string   `json:"text,omitempty"`
+	// Tree keeps the folders inside a copied or moved folder.
+	Tree bool `json:"tree,omitempty"`
 }
 
 // MergeSpec joins the results of the stages before it.
@@ -239,6 +244,12 @@ func (s Spec) checkStages(add func(field, text string)) {
 			if (f.Do == "copy" || f.Do == "move" || f.Do == "write") && f.To == "" {
 				add(at+".files.to", "укажите, куда сохранить")
 			}
+		}
+		if x.Weight < 0 || x.Weight > 1000 {
+			add(at+".weight", "вес этапа — положительное число до 1000")
+		}
+		if f := x.Files; f != nil && f.Tree && f.Do != "copy" && f.Do != "move" {
+			add(at+".files.tree", "подпапки сохраняют copy и move")
 		}
 		if m := x.Merge; m != nil {
 			if !slices.Contains([]string{"", "lines", "json", "sum"}, m.How) {
@@ -1190,6 +1201,7 @@ func (q *queue) stageFiles(run ChainRun, s Stage, finish func(func(*StageRun)) e
 		viewer = nil
 	}
 	var list []StoredFile
+	inside := map[string]string{} // folders of files below the chosen one
 	for _, ref := range f.From {
 		if ref == "" {
 			continue
@@ -1198,6 +1210,15 @@ func (q *queue) stageFiles(run ChainRun, s Stage, finish func(func(*StageRun)) e
 		if err != nil {
 			q.Unlock()
 			return err
+		}
+		if p, ok := strings.CutPrefix(ref, "folder:"); ok && f.Tree {
+			if p, ok = cleanStorePath(p); ok {
+				for _, x := range got {
+					if _, twice := inside[x.ID]; !twice {
+						inside[x.ID] = strings.Trim(strings.TrimPrefix(parentOf(x.Name), p), "/")
+					}
+				}
+			}
 		}
 		list = append(list, got...)
 	}
@@ -1210,6 +1231,7 @@ func (q *queue) stageFiles(run ChainRun, s Stage, finish func(func(*StageRun)) e
 		}
 		o := OutputFile{Name: path.Base(x.Name), File: x.ID, Size: x.Size}
 		if f.Do != "list" {
+			to := path.Join(to, inside[x.ID])
 			if f.Do != "delete" && parentOf(x.Name) == to && x.Owner == run.Owner {
 				files = append(files, o)
 				continue // it is there already

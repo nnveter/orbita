@@ -150,9 +150,9 @@ function projectsTab(h) {
   const ps = h.Projects || [];
   if (!ps.length)
     return `<div class="start"><h2>Как опубликовать проект</h2><ol>
-<li><span class="n">1</span><div><b>Импортируйте репозиторий</b><span>Конфигурация проекта определяется автоматически.</span></div></li>
+<li><span class="n">1</span><div><b>Импорт репозитория</b><span>Конфигурация проекта определяется автоматически.</span></div></li>
 <li><span class="n">2</span><div><b>Автоматическое развёртывание</b><span>Остальные ветки и запросы на слияние получают отдельные адреса для предварительного просмотра.</span></div></li>
-<li><span class="n">3</span><div><b>Подключите домен</b><span>Сертификаты HTTPS выпускаются автоматически.</span></div></li>
+<li><span class="n">3</span><div><b>Подключение домена</b><span>Сертификаты HTTPS выпускаются автоматически.</span></div></li>
 </ol></div>`;
   return `<div class="projects">${ps
     .map((p) => {
@@ -175,7 +175,7 @@ function devicesTab(h) {
   if (!hosts.length && !data.Nodes.some((n) => n.CanHosting))
     return `<div class="start"><h2>Устройства с хостингом отсутствуют</h2><ol>
 <li><span class="n">1</span><div><b>Разрешите хостинг на устройстве</b><span>При подключении устройства отметьте параметр «Разрешить хостинг сайтов и приложений» или запустите агент с флагом <code>-allow-hosting</code>.</span></div><button data-pair>Подключить устройство</button></li>
-<li><span class="n">2</span><div><b>Откройте порт (необязательно)</b><span>С флагом <code>-host-listen :8790</code> Main проверяет возможность прямого подключения к устройству. В противном случае трафик передаётся через исходящий туннель, публичный IP-адрес не требуется.</span></div></li>
+<li><span class="n">2</span><div><b>Открытие порта (необязательно)</b><span>С флагом <code>-host-listen :8790</code> Main проверяет возможность прямого подключения к устройству. В противном случае трафик передаётся через исходящий туннель, публичный IP-адрес не требуется.</span></div></li>
 </ol></div>`;
   const seen = new Set(hosts.map((x) => x.Name));
   const off = data.Nodes.filter((n) => !seen.has(n.Name) && n.CanHosting);
@@ -350,8 +350,8 @@ ${group(
     'Ресурсы и копии',
     `${mib(v.MiB || 128)}, копий ${range}`,
     `<div class="cols"><label>Памяти на копию, МиБ<input id="sMiB" type="number" min="16" value="${v.MiB || 128}"></label><label>Копий, от<input id="sReplicas" type="number" min="1" value="${v.Replicas || 1}"></label><label>до<input id="sMax" type="number" min="1" value="${Math.max(v.MaxReplicas || 0, v.Replicas || 1)}"></label></div>
-<label>Когда добавлять копии<select id="sScale" style="width:100%"><option value="">Пока есть свободное место</option><option value="load" ${v.Scale?.Mode === 'load' ? 'selected' : ''}>Когда растёт нагрузка</option></select></label>
-<div class="cols scaleRow"><label>Запросов в секунду на копию<input id="sRPS" type="number" min="0" step="1" value="${v.Scale?.RPS || ''}" placeholder="Не учитывается"></label><label>Одновременных запросов<input id="sConc" type="number" min="0" step="1" value="${v.Scale?.Concurrency || (v.Scale?.Mode === 'load' ? '' : 10)}" placeholder="Не учитывается"></label><label>Убирать лишние через, мин<input id="sCool" type="number" min="1" max="1440" value="${v.Scale?.CooldownMin || 5}"></label></div>
+<label>Условие добавления копий<select id="sScale" style="width:100%"><option value="">При наличии свободных ресурсов</option><option value="load" ${v.Scale?.Mode === 'load' ? 'selected' : ''}>При росте нагрузки</option></select></label>
+<div class="cols scaleRow"><label>Запросов в секунду на копию<input id="sRPS" type="number" min="0" step="1" value="${v.Scale?.RPS || ''}" placeholder="Не учитывается"></label><label>Одновременных запросов<input id="sConc" type="number" min="0" step="1" value="${v.Scale?.Concurrency || (v.Scale?.Mode === 'load' ? '' : 10)}" placeholder="Не учитывается"></label><label>Задержка удаления копий, мин<input id="sCool" type="number" min="1" max="1440" value="${v.Scale?.CooldownMin || 5}"></label></div>
 <p class="hint" id="scaleHint"></p>
 <label class="check"><input type="checkbox" id="sSleep" ${v.Sleep ? 'checked' : ''}>Остановка при отсутствии посетителей; первый запрос возобновляет работу</label>`,
     !wizard,
@@ -472,7 +472,7 @@ document.addEventListener('change', async (e) => {
   if (!up?.files[0] || !p) return;
   try {
     await projectApi({ Action: 'deploy', ID: p.ID, Module: (await sendProgram(up.files[0])).Module, File: up.files[0].name });
-    toast('Версия загружена, идёт развёртывание');
+    toast('Версия загружена, выполняется развёртывание');
   } catch (err) {
     fail(err);
   } finally {

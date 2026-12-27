@@ -142,7 +142,7 @@ function mapPaths() {
     peers = data.Nodes.filter((n) => n.Peer),
     shut = peers.filter((n) => peerState(n).closed);
   const lead = `<b>${esc(c.Host || 'Main')}</b>`;
-  const where = hosts.length ? `устройства с сайтами: ${nameList(hosts.map((n) => n.Name), 'и')}` : 'устройства с сайтами (отсутствуют)';
+  const where = hosts.length ? `устройства с сайтами: ${nameList(hosts.map((n) => n.Name), 'и')}` : 'устройства с сайтами';
   return [
     [
       'site',
@@ -330,7 +330,7 @@ function netAttention(add) {
   const open = (what, name = '') => `data-net="${what}" data-name="${esc(name)}"`;
   if (c.HA && !spares().length) add('bad', 'Резервный управляющий узел отсутствует', 'При отказе Main управление не будет передано.', open('settings'), 'Открыть');
   for (const m of mains().filter((m) => m.State !== 'leader' && m.Age >= quietAfter && spares().length)) add('warn', `Резервный Main ${m.Host} не отвечает`, `Нет связи ${span(m.Age)}.`, open('settings'), 'Открыть');
-  for (const g of (c.Gateways || []).filter((g) => g.Lost)) add('bad', `Шлюз ${g.Name} не отвечает`, `Последний раз на связи ${since(g.Seen)}.${(c.Gateways || []).some((x) => !x.Lost) ? ' Запросы принимают остальные шлюзы при наличии балансировки.' : ''}`, open('settings'), 'Открыть');
+  for (const g of (c.Gateways || []).filter((g) => g.Lost)) add('bad', `Шлюз ${g.Name} не отвечает`, `Последнее соединение: ${since(g.Seen)}.${(c.Gateways || []).some((x) => !x.Lost) ? ' Запросы принимают остальные шлюзы при наличии балансировки.' : ''}`, open('settings'), 'Открыть');
   for (const name of Object.keys(c.Edges || {})) {
     const w = edgeSteps(name);
     const now = w.online && !w.done && w.steps.find(([k]) => k === 'bad' || k === 'todo');
@@ -447,7 +447,7 @@ ORBITA
 systemctl daemon-reload
 systemctl enable orbita-gateway >/dev/null 2>&1
 systemctl restart orbita-gateway
-# HTTPS: Caddy получает сертификаты сам. Другой веб-сервер не трогаем.
+# HTTPS: Caddy получает сертификаты сам. Настройки другого веб-сервера не изменяются.
 busy=$(ss -ltnpH '( sport = :443 )' 2>/dev/null | grep -v '"caddy"' || true)
 if ! command -v caddy >/dev/null && [ -z "$busy" ] && command -v apt-get >/dev/null; then
   echo "Установка Caddy..."
@@ -468,7 +468,7 @@ ORBITA
     echo "HTTPS настроен через Caddy"
   else
     cat /etc/caddy/Caddyfile.before-orbita >/etc/caddy/Caddyfile
-    echo "Caddy не принял настройку, прежняя возвращена. Направьте ${o.host} на http://127.0.0.1:8081 сами"
+    echo "Caddy не принял настройку, прежняя восстановлена. Направьте ${o.host} на http://127.0.0.1:8081 вручную"
   fi
 else
   echo "Направьте ${o.host} на http://127.0.0.1:8081 в веб-сервере (без буферизации, с WebSocket)"
@@ -537,7 +537,7 @@ function edgeSteps(name) {
   const want = c.Want || '';
   const dnsOK = c.Ready || c.Open;
   const record = `<dl class="facts"><dt>Тип</dt><dd>A</dd><dt>Имя</dt><dd>${esc(c.Host)}</dd><dt>Значение</dt><dd>${want ? cmdBox('gdRecord', want) : 'публичный адрес сети, в которой находится устройство'}</dd></dl>`;
-  const other = c.DNS?.length ? `Сейчас домен указывает на ${esc(c.DNS.join(', '))}. ` : '';
+  const other = c.DNS?.length ? `Домен указывает на ${esc(c.DNS.join(', '))}. ` : '';
   const steps = [];
   steps.push([
     dnsOK ? 'ok' : 'todo',
@@ -589,10 +589,10 @@ function gatewayProgress(name, host = '') {
 function gatewayWizard() {
   const direct = net().Direct || [];
   if (!direct.length)
-    return modal('Новый шлюз', '<p class="prose">Отдельному серверу требуется адрес, по которому он найдёт Main. Укажите публичный адрес с HTTPS: «Настройки → Общие».</p><div class="actions"><a class="button primary" href="#settings">Открыть настройки</a></div>');
+    return modal('Новый шлюз', '<p class="prose">Отдельному серверу требуется адрес Main. Укажите публичный адрес с HTTPS: «Настройки → Общие».</p><div class="actions"><a class="button primary" href="#settings">Открыть настройки</a></div>');
   formModal(
     'Шлюз на отдельном сервере',
-    `<form class="devSet"><p class="prose">Для сервера Linux с публичным адресом, на котором не нужен агент. Настройку выполняет сценарий; адреса Main он получает автоматически.</p>
+    `<form class="devSet"><p class="prose">Для сервера Linux с публичным адресом без агента. Настройку выполняет сценарий; адреса Main он получает автоматически.</p>
 <section class="setSection"><div class="setRows">
 ${setRow('Название', '', '<input id="gwName" maxlength="64" pattern="[A-Za-z0-9][A-Za-z0-9._\\-]*" required placeholder="gw-1" autocomplete="off">', 'gwName')}
 ${setRow('Домен шлюза', 'Доменное имя сервера шлюза.', '<input id="gwURL" required placeholder="gw1.example.com" autocomplete="off" spellcheck="false">', 'gwURL')}
@@ -603,7 +603,7 @@ ${setRow('Домен шлюза', 'Доменное имя сервера шлю
         url = originOf($('gwURL').value.trim());
       const list = direct;
       if (!url) throw Error('Проверьте адрес шлюза: требуется имя вида gw1.example.com');
-      if (list.includes(url)) throw Error('Адрес шлюза совпадает с адресом Main. Возникла бы циклическая переадресация');
+      if (list.includes(url)) throw Error('Адрес шлюза совпадает с адресом Main. Это приводит к циклической переадресации');
       const { Token } = await act('gateway-issue', { Name: name });
       const o = { name, url, host: new URL(url).host, key: Token, mains: list };
       const text = gatewayScript(o);

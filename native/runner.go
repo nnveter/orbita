@@ -112,6 +112,14 @@ func startRunner(base, key string, node Node, j Job, outDir string) (*runner, er
 		f.Close()
 		os.Chmod(filepath.Join(dir, "progress"), 0o666)
 	}
+	if j.ParamFile != "" {
+		at := filepath.Join(dir, "params.json")
+		if err := os.WriteFile(at, []byte(j.ParamFile), 0o644); err != nil {
+			os.RemoveAll(dir)
+			return nil, err
+		}
+		os.Chmod(at, 0o644)
+	}
 	r := &runner{base: base, key: key, node: node, j: j, dir: dir, outDir: outDir, stop: make(chan struct{}), mask: func(s string) string { return s }}
 	if len(j.SecretEnv) > 0 {
 		rep, _ := secretReplacer(j.SecretEnv)
@@ -133,6 +141,9 @@ func (r *runner) env(dir string) []string {
 	out := []string{"CLUSTER_PROGRESS=" + at("progress")}
 	if len(r.j.Attach) > 0 {
 		out = append(out, "CLUSTER_FILES_MAP="+at("files.json"))
+	}
+	if r.j.ParamFile != "" {
+		out = append(out, "CLUSTER_PARAMS="+at("params.json"))
 	}
 	if r.j.Checkpoints {
 		out = append(out, "CLUSTER_CHECKPOINTS="+at("checkpoints"))

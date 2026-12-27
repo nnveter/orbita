@@ -64,6 +64,8 @@ type TaskExtra struct {
 	PartID string   `json:",omitempty"`
 	Weight float64  `json:",omitempty"`
 	Near   []string `json:",omitempty"`
+	// ParamFile is JSON the run finds in the file CLUSTER_PARAMS names.
+	ParamFile string `json:",omitempty"`
 	// Plugin the task runs a tool of, in one of its versions (pluginrun.go).
 	Plugin *PluginRun `json:",omitempty"`
 }
@@ -116,7 +118,7 @@ type launch struct {
 // fromOutside drops what only Main itself may set.
 func (x TaskExtra) fromOutside() TaskExtra {
 	x.SecretEnv, x.Template, x.TemplateVersion, x.Params, x.Chain, x.Stage, x.GPUCards, x.Git, x.Vars = nil, "", 0, nil, "", "", nil, nil, nil
-	x.PartID, x.Weight, x.Near, x.Plugin = "", 0, nil, nil
+	x.PartID, x.Weight, x.Near, x.Plugin, x.ParamFile = "", 0, nil, nil, ""
 	return x
 }
 
@@ -206,6 +208,9 @@ type trialPick struct {
 	Index int
 	File  string
 }
+
+// maxParamFile bounds the parameters kept with every task.
+const maxParamFile = 256 << 10
 
 func (l *launch) request(q *queue, now time.Time) (request, error) {
 	return l.taskRequest(q, *l.spec.Task, "task", l.node, now)
@@ -328,7 +333,28 @@ func (l *launch) taskRequest(q *queue, s TaskSpec, at string, n *yaml.Node, now 
 
 	// Values of parameters reach programs as PARAM_NAME.
 	if t.Kind == "program" || t.Kind == "image" || t.Kind == "local" {
-		if len(l.params) > 0 {
+		if e.ParamsFile {
+			if t.Kind == "local" {
+				return r, fail("environment.params_file", "файл параметров получают программы и контейнеры")
+			}
+			given := maps.Clone(l.params)
+			if given == nil {
+				given = map[string]any{}
+			}
+			for _, p := range l.spec.Params {
+				if p.Type == "secret" {
+					delete(given, p.Name)
+				}
+			}
+			b, err := json.Marshal(given)
+			if err != nil {
+				return r, err
+			}
+			if len(b) > maxParamFile {
+				return r, fail("environment.params_file", fmt.Sprintf("параметры занимают больше %d КиБ: передайте их файлом хранилища", maxParamFile>>10))
+			}
+			t.ParamFile = string(b)
+		} else if len(l.params) > 0 {
 			if t.Env == nil {
 				t.Env = map[string]string{}
 			}
@@ -362,6 +388,8 @@ func (l *launch) taskRequest(q *queue, s TaskSpec, at string, n *yaml.Node, now 
 			}
 			t.Secrets[name] = sec.ID
 		}
+	} else if e.ParamsFile {
+		return r, fail("environment.params_file", "файл параметров получают программы и контейнеры")
 	} else if len(e.Secrets) > 0 {
 		return r, fail("environment.secrets", "секреты получают только программы и контейнеры")
 	}

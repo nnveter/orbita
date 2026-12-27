@@ -56,6 +56,8 @@ func (q *queue) refusal(j Job, n Node) refused {
 		return no("agent", "агент устарел, требуется обновление")
 	case j.Plugin != nil && j.Kind == "image" && n.Level < sandboxLevel:
 		return no("agent", "агент устарел: контейнеры плагинов требуют обновления")
+	case j.ParamFile != "" && n.Level < paramFileLevel:
+		return no("agent", "агент устарел: файл параметров требует обновления")
 	case j.Plugin != nil && j.Kind == "program" && !q.Agents[n.Name].Trusted:
 		return no("trust", "не отмечено доверенным, а программа плагина выполняется без изоляции")
 	case len(j.Secrets) > 0 && !q.Agents[n.Name].Trusted:

@@ -59,6 +59,9 @@ type Plugin struct {
 
 	Created, Updated int64
 	Log              []pluginEvent `json:",omitempty"`
+	// Given are files and folders people have left to the plugin until they
+	// take them back, by user.
+	Given map[string][]string `json:",omitempty"`
 	// Data is what pages keep, by user.
 	Data map[string]map[string]json.RawMessage `json:",omitempty"`
 }
@@ -93,6 +96,8 @@ type PluginVersion struct {
 	Installed   int64
 	InstalledBy string
 	Token       string `json:",omitempty"` // of the preview, for a repeated request
+	// Dev: installed by "cluster plugin dev"; the next one takes its place.
+	Dev bool `json:",omitempty"`
 }
 
 // PluginRelease is a newer version found at the source.
@@ -439,9 +444,10 @@ func (q *queue) prunePlugin(p *Plugin) {
 	var out []PluginVersion
 	for i := len(p.Versions) - 1; i >= 0; i-- {
 		v := p.Versions[i]
-		if v.N == p.Current && p.Removed == 0 || need[v.N] || keep > 0 && p.Removed == 0 {
-			out = append(out, v)
-			keep--
+		if v.N == p.Current && p.Removed == 0 || need[v.N] || keep > 0 && p.Removed == 0 && !v.Dev {
+			if out = append(out, v); !v.Dev {
+				keep--
+			}
 		}
 	}
 	slices.Reverse(out)
@@ -596,6 +602,8 @@ type pluginRequest struct {
 	File        string         `json:",omitempty"`
 	// Changed are single rights given (true) or taken; the others stay.
 	Changed map[string]map[string]bool
+	// Dev marks a version its author is still working on.
+	Dev bool `json:",omitempty"`
 	// Merge keeps settings that are not named.
 	Merge bool `json:",omitempty"`
 	auto  *autoInstall
@@ -678,6 +686,11 @@ type pluginDependView struct {
 	License    string   `json:",omitempty"`
 	Platforms  []string `json:",omitempty"`
 	Known      bool     `json:",omitempty"`
+	// Optional: the plugin works without it, except for Purpose. Hint is how
+	// to install it by hand, by system.
+	Optional bool              `json:",omitempty"`
+	Purpose  string            `json:",omitempty"`
+	Hint     map[string]string `json:",omitempty"`
 	// Install lists platforms it can be prepared for.
 	Install map[string]ToolInstall `json:",omitempty"`
 	// Have and Lack are devices with and without it.
@@ -685,6 +698,8 @@ type pluginDependView struct {
 	Lack map[string]string `json:",omitempty"`
 	// Orders are devices told to prepare it, with their answers.
 	Orders map[string]string `json:",omitempty"`
+	// Choices are the files for each device, the best one first.
+	Choices map[string][]ToolInstall `json:",omitempty"`
 }
 
 func factsOf(m PluginManifest, tools []pluginTool, icon string) pluginFacts {
@@ -728,6 +743,7 @@ func factsOf(m PluginManifest, tools []pluginTool, icon string) pluginFacts {
 				f.Setup = addOnce(f.Setup, x)
 			}
 			for _, x := range s.Environment.Tools {
+				x, _ = toolCondition(x)
 				for _, one := range strings.Split(x, "|") {
 					if n, _, _, ok := parseTool(one); ok {
 						want[n] = addOnce(want[n], strings.TrimSpace(one))
@@ -770,6 +786,7 @@ func factsOf(m PluginManifest, tools []pluginTool, icon string) pluginFacts {
 		for _, d := range m.Dependencies {
 			if d.Tool == name {
 				v.Title, v.Homepage, v.License, v.Platforms, v.Install = d.Title, d.Homepage, d.License, d.Platforms, d.Install
+				v.Optional, v.Purpose, v.Hint = d.Optional, d.Purpose, d.Hint
 			}
 		}
 		f.Needs = append(f.Needs, v)
@@ -1065,11 +1082,14 @@ func (q *queue) installPlugin(r pluginRequest, user, author string) (any, error)
 		// Rights are given anew: whoever removed the plugin took them away.
 		what, p.Removed, p.Disabled, p.Access, p.AutoUpdate = "install", 0, false, nil, false
 	}
+	if !p.Source.same(s.source) {
+		p.Given = nil // they trusted another author
+	}
 	from := ""
 	if cur := p.version(0); cur != nil {
 		from = cur.Manifest.Version
 	}
-	next := PluginVersion{Hash: s.pkg.hash, Source: s.source, Manifest: m, Tools: s.pkg.tools, Icon: s.pkg.icon, Size: s.pkg.size, Files: s.pkg.files, Installed: now.Unix(), InstalledBy: author, Token: r.Token}
+	next := PluginVersion{Hash: s.pkg.hash, Source: s.source, Manifest: m, Tools: s.pkg.tools, Icon: s.pkg.icon, Size: s.pkg.size, Files: s.pkg.files, Installed: now.Unix(), InstalledBy: author, Token: r.Token, Dev: r.Dev}
 	if k := slices.IndexFunc(p.Versions, func(v PluginVersion) bool { return v.Hash == next.Hash }); k >= 0 {
 		next.N, p.Versions[k] = p.Versions[k].N, next // the very same content: its tasks stay with it
 		p.Versions[k].N = next.N
@@ -1178,7 +1198,7 @@ func (q *queue) pluginAction(a workRequest, t *Tenant) (any, error) {
 		return q.pluginViews(user), nil
 	}
 	// Everything but looking and settings needs the right to manage.
-	right := map[string]string{"plugin": "view", "plugin-file": "view", "plugin-settings": "configure"}[a.Action]
+	right := map[string]string{"plugin": "view", "plugin-file": "view", "plugin-settings": "configure", "plugin-given": "view", "plugin-forget": "view"}[a.Action]
 	if right == "" {
 		right = "manage"
 	}
@@ -1221,6 +1241,20 @@ func (q *queue) pluginAction(a workRequest, t *Tenant) (any, error) {
 		q.Lock()
 		defer q.Unlock()
 		return q.pluginDetail(a.ID, user)
+	case "plugin-given": // everybody sees and takes back their own
+		q.Lock()
+		defer q.Unlock()
+		return q.givenFiles(q.plugin(a.ID), user), nil
+	case "plugin-forget":
+		q.Lock()
+		defer q.Unlock()
+		if err := q.forgetGiven(a.ID, user, r.Files); err != nil {
+			return nil, err
+		}
+		q.pages.Lock()
+		defer q.pages.Unlock()
+		q.pages.list = slices.DeleteFunc(q.pages.list, func(s *uiSession) bool { return s.plugin == a.ID && s.user == user })
+		return true, nil
 	case "plugin-file":
 		v := p.version(a.Version)
 		if v == nil {
@@ -1410,6 +1444,7 @@ func (q *queue) pluginAction(a workRequest, t *Tenant) (any, error) {
 			if r.Data {
 				p.Data, p.Settings = nil, nil
 			}
+			p.Given = nil // whoever installs it again asks anew
 			note(p, "remove", p.version(0).Manifest.Version)
 			q.prunePlugin(p)
 		}); err != nil {
@@ -1424,7 +1459,7 @@ func (q *queue) pluginAction(a workRequest, t *Tenant) (any, error) {
 	case "plugin-purge":
 		if p.Removed == 0 {
 			// Only the data: the plugin goes on.
-			return true, q.updatePlugin(p.ID, func(p *Plugin) { p.Data = nil; note(p, "purge", "") })
+			return true, q.updatePlugin(p.ID, func(p *Plugin) { p.Data, p.Given = nil, nil; note(p, "purge", "") })
 		}
 		if err := q.updatePlugin(p.ID, func(p *Plugin) { p.Data, p.Settings = nil, nil }); err != nil {
 			return nil, err
@@ -1607,6 +1642,7 @@ func (q *queue) pluginDetail(id, user string) (any, error) {
 		InstalledBy string
 		Size        int64
 		Current     bool
+		Dev         bool `json:",omitempty"`
 		Permissions []string
 	}
 	out := struct {
@@ -1643,13 +1679,13 @@ func (q *queue) pluginDetail(id, user string) (any, error) {
 	}
 	if !manage {
 		for i := range out.Needs { // names of devices are not everybody's business
-			out.Needs[i].Have, out.Needs[i].Lack, out.Needs[i].Orders, out.Needs[i].Install = nil, nil, nil, nil
+			out.Needs[i].Have, out.Needs[i].Lack, out.Needs[i].Orders, out.Needs[i].Install, out.Needs[i].Choices = nil, nil, nil, nil, nil
 		}
 		return out, nil
 	}
 	for i := len(p.Versions) - 1; i >= 0; i-- {
 		v := p.Versions[i]
-		out.Versions = append(out.Versions, version{N: v.N, Files: v.Files, Version: v.Manifest.Version, Hash: v.Hash, Source: v.Source, Installed: v.Installed, InstalledBy: v.InstalledBy, Size: v.Size, Current: v.N == p.Current, Permissions: v.Manifest.Permissions})
+		out.Versions = append(out.Versions, version{N: v.N, Files: v.Files, Version: v.Manifest.Version, Hash: v.Hash, Source: v.Source, Installed: v.Installed, InstalledBy: v.InstalledBy, Size: v.Size, Current: v.N == p.Current, Dev: v.Dev, Permissions: v.Manifest.Permissions})
 	}
 	out.Checked, out.CheckError, out.Access, out.HasData = p.Checked, p.CheckError, p.Access, len(p.Data) > 0 || len(p.Settings) > 0
 	out.Log = slices.Clone(p.Log)
