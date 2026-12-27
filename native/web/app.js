@@ -1581,7 +1581,7 @@ ${range ? `<button type="button" class="link" data-piece="">${icon('undo', 16)}�
       j.Dataset ? ['Файл', esc(storedItem(j.Dataset)?.Name || j.Dataset)] : null,
       j.After?.length ? ['После', j.After.map((id) => `<button class="link" data-open="${id}">${esc(jobName(data.Jobs.find((x) => x.ID === id) || { ID: id }))}</button>`).join(', ') + (j.InputFrom ? ', получает её результат' : '')] : null,
       j.Labels?.length ? ['Метки устройств', esc(j.Labels.join(', '))] : null,
-      j.Env && Object.keys(j.Env).length ? ['Переменные', `<code>${esc(Object.keys(j.Env).join(', '))}</code>`] : null,
+      j.Env && Object.keys(j.Env).length ? ['Переменные', nameFacts(Object.keys(j.Env))] : null,
       j.Git ? ['Репозиторий', `<code>${esc(j.Git.repo)}</code>${j.Git.ref ? ` ${esc(j.Git.ref)}` : ''}, коммит <code title="${esc(j.Git.sha || '')}">${esc((j.Git.sha || '').slice(0, 10))}</code>`] : null,
       j.Template ? ['Шаблон', `<a href="#new/templates/${esc(j.Template)}">версия ${j.TemplateVersion}</a>`] : null,
       j.Chain ? ['Цепочка', `<a href="#jobs/chains/${esc(j.Chain)}">этап ${esc(j.Stage)}</a>`] : null,
@@ -1631,6 +1631,11 @@ ${range ? `<button type="button" class="link" data-piece="">${icon('undo', 16)}�
   } finally {
     detailBusy = false;
   }
+}
+// nameFacts lists names; a long list is folded.
+function nameFacts(names) {
+  const line = (list) => `<code>${esc(list.join(', '))}</code>`;
+  return names.length <= 8 ? line(names) : `${line(names.slice(0, 5))}<details class="more"><summary>Остальные (${names.length - 5})</summary>${line(names.slice(5))}</details>`;
 }
 // paramFacts lists the answers; empty ones are only counted.
 function paramFacts(params) {
