@@ -7046,13 +7046,21 @@ a:is(.tplCard, .autoCard):hover {
   overflow: auto;
   border: 1px solid var(--line);
   border-radius: 14px;
-  background: radial-gradient(circle at 1px 1px, var(--line) 1px, transparent 0) 0 0 / 20px 20px var(--surface);
+  background: radial-gradient(circle at 1px 1px, var(--line) 1px, transparent 0) 0 0 / 20px 20px local var(--surface);
+}
+.panning,
+.panning * {
+  cursor: grabbing !important;
 }
 #runCanvas {
   height: clamp(280px, 50vh, 560px);
 }
 .graph {
   position: relative;
+  /* Free space to move the graph into; it appears with the first move. */
+  box-sizing: content-box;
+  border: solid transparent;
+  border-width: var(--room-y, 0) var(--room-x, 0);
   & > svg {
     position: absolute;
     inset: 0;

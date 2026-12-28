@@ -150,22 +150,21 @@ function linkStages(from, branch, to) {
   touchChain(true);
 }
 function bindCanvas(c) {
+  c.scrollTo(0, 0); // the room of an earlier visit is gone
   c.onpointerdown = (e) => {
+    // The right button opens the menu, the middle one moves the picture.
+    if (e.button || e.ctrlKey) return;
     const port = e.target.closest('[data-out]'),
       node = e.target.closest('[data-node]');
     if (e.target.closest('[data-edge]')) {
-      const [to, ref] = e.target.closest('[data-edge]').dataset.edge.split('|');
-      mark();
-      const s = stageOf(to);
-      s.after = s.after.filter((a) => a !== ref);
-      if (!s.after.length) delete s.after;
-      return touchChain(true);
+      return dropEdge(e.target.closest('[data-edge]').dataset.edge);
     }
     if (!node) return;
     const id = node.dataset.node,
       s = stageOf(id),
-      g = c.querySelector('.graph').getBoundingClientRect(),
-      at = (ev) => [ev.clientX - g.left, ev.clientY - g.top];
+      graph = c.querySelector('.graph'),
+      g = graph.getBoundingClientRect(),
+      at = (ev) => [ev.clientX - g.left - graph.clientLeft, ev.clientY - g.top - graph.clientTop];
     e.preventDefault();
     c.setPointerCapture(e.pointerId);
     if (port) {
@@ -228,6 +227,140 @@ function bindCanvas(c) {
     else return;
     c.querySelector(`[data-node="${CSS.escape(id)}"]`)?.focus({ preventScroll: true });
   };
+}
+/* Both pictures of a chain, the editor and a run */
+// roomy adds free space around the graph, so that it can be moved even when
+// it fits. The graph stays where it is seen.
+function roomy(c) {
+  if (c.style.getPropertyValue('--room-x')) return;
+  const x = Math.max(0, c.clientWidth - 80),
+    y = Math.max(0, c.clientHeight - 80);
+  const [left, top] = [c.scrollLeft, c.scrollTop];
+  if (c.id === 'runCanvas') c.style.height = c.offsetHeight + 'px'; // else it grows with the room
+  c.style.setProperty('--room-x', x + 'px');
+  c.style.setProperty('--room-y', y + 'px');
+  c.scrollTo(left + x, top + y);
+  if (c.id === 'runCanvas') run.room = c.getAttribute('style');
+}
+function noRoom(c) {
+  c.removeAttribute('style');
+  c.scrollTo(0, 0);
+}
+// Without it the browser starts scrolling by itself on the middle button.
+document.addEventListener('mousedown', (e) => {
+  if (e.button === 1 && e.target.closest?.('.canvas')?.querySelector('.graph')) e.preventDefault();
+});
+document.addEventListener('pointerdown', (e) => {
+  const c = e.button === 1 && e.target.closest?.('.canvas');
+  if (!c || !c.querySelector('.graph')) return;
+  let from = null;
+  const move = (ev) => {
+    if (ev.pointerId !== e.pointerId) return;
+    if (!from) {
+      if (Math.hypot(ev.clientX - e.clientX, ev.clientY - e.clientY) < 4) return;
+      roomy(c);
+      from = [c.scrollLeft, c.scrollTop];
+      document.documentElement.classList.add('panning');
+    }
+    c.scrollTo(from[0] - ev.clientX + e.clientX, from[1] - ev.clientY + e.clientY);
+  };
+  const end = (ev) => {
+    if (ev.pointerId !== e.pointerId) return;
+    document.documentElement.classList.remove('panning');
+    c.removeEventListener('pointermove', move);
+    for (const t of ['pointerup', 'pointercancel', 'lostpointercapture']) c.removeEventListener(t, end);
+  };
+  c.setPointerCapture(e.pointerId);
+  c.addEventListener('pointermove', move);
+  for (const t of ['pointerup', 'pointercancel', 'lostpointercapture']) c.addEventListener(t, end);
+});
+document.addEventListener('contextmenu', (e) => {
+  const c = e.target.closest?.('#ceCanvas, #runCanvas'),
+    node = c && e.target.closest('[data-node]'),
+    edge = c && e.target.closest('[data-edge]');
+  if (!node && !edge) return;
+  e.preventDefault();
+  c.onpointercancel?.(e); // a long press has begun to carry the stage
+  let at = { x: e.clientX, y: e.clientY };
+  if (node) {
+    // From the keyboard the menu opens at the stage.
+    const r = node.getBoundingClientRect();
+    if (at.x < r.left || at.x > r.right || at.y < r.top || at.y > r.bottom) at = { x: r.left + 24, y: r.bottom - 12 };
+  }
+  if (edge) edgeMenu(edge.dataset.edge, at);
+  else if (c.id === 'ceCanvas') stageMenu(node.dataset.node, at);
+  else runMenu(node.dataset.node, at);
+});
+function selectStage(id) {
+  ce.sel = id;
+  paintChain();
+  paintSide();
+  $('ceCanvas').querySelector(`[data-node="${CSS.escape(id)}"]`)?.focus({ preventScroll: true });
+}
+function stageMenu(id, at) {
+  const s = stageOf(id),
+    [title, ic] = stageKinds[kindOf(s)];
+  selectStage(id);
+  const linked = s.after?.length || ce.doc.stages.some((o) => o.after?.some((a) => afterID(a) === id));
+  popMenu(
+    [
+      ['next', 'Добавить следующий этап', 'plus'],
+      ['dup', 'Дублировать', 'copy'],
+      ['stageYaml', 'Все настройки этапа', 'settings'],
+      ...(linked ? [null, ['unlink', 'Удалить связи', 'link']] : []),
+      null,
+      ['delete', 'Удалить', 'trash', 'Del'],
+    ],
+    at,
+    (k) => {
+      if (!stageOf(id)) return; // gone while the menu was open
+      ce.sel = id;
+      if (k === 'next') return popMenu(Object.entries(stageKinds).map(([kind, [t, i]]) => [kind, t, i]), at, (kind) => addStage(kind), { icon: 'plus', title: 'Следующий этап', note: s.name || id });
+      if (k === 'unlink') return unlinkStage(id);
+      if (k === 'delete') return dropStage(id);
+      return chainAct(k);
+    },
+    { icon: ic, title: s.name || id, note: s.name === title ? id : title },
+  );
+}
+function dropEdge(key) {
+  const [to, ref] = key.split('|'),
+    s = stageOf(to);
+  if (!s?.after?.includes(ref)) return;
+  mark();
+  s.after = s.after.filter((a) => a !== ref);
+  if (!s.after.length) delete s.after;
+  touchChain(true);
+}
+function edgeMenu(key, at) {
+  const [to, ref] = key.split('|'),
+    named = (id) => stageOf(id)?.name || id;
+  popMenu([['delete', 'Удалить связь', 'trash']], at, () => dropEdge(key), { icon: 'link', title: `${named(afterID(ref))} → ${named(to)}`, note: 'Связь этапов' });
+}
+function unlinkStage(id) {
+  mark();
+  for (const s of ce.doc.stages) {
+    if (!s.after) continue;
+    s.after = s.id === id ? [] : s.after.filter((a) => afterID(a) !== id);
+    if (!s.after.length) delete s.after;
+  }
+  touchChain(true);
+}
+// runMenu offers what the card of the stage does.
+function runMenu(id, at) {
+  run.sel = id;
+  paintRun($('jobsExtra'));
+  const g = run.detail.Graph.find((x) => x.ID === id),
+    card = document.querySelector('.ceBody.alone .inspector');
+  if (!g || !card) return;
+  const icons = { 'chain-retry': 'repeat', 'chain-skip': 'close' };
+  const label = (b) => esc(b.textContent.trim());
+  const jobs = [...card.querySelectorAll('[data-open]')].slice(0, 8).map((b) => ['open:' + b.dataset.open, label(b), 'external']);
+  const steps = [...card.querySelectorAll('[data-run]')].map((b) => ['run:' + b.dataset.run, label(b), icons[b.dataset.run]]);
+  const acts = [...jobs, ...(jobs.length && steps.length ? [null] : []), ...steps];
+  if (!acts.length) return;
+  const [title, ic] = stageKinds[g.Kind] || stageKinds.task;
+  popMenu(acts, at, (k) => document.querySelector(`.ceBody.alone .inspector [data-${k.split(':')[0]}="${CSS.escape(k.slice(k.indexOf(':') + 1))}"]`)?.click(), { icon: ic, title: g.Title || title, note: stageStates[g.State] });
 }
 function freeID(base) {
   for (let i = 1; ; i++) if (!stageOf(base + i)) return base + i;
@@ -315,7 +448,7 @@ function paintSide() {
   if (!box) return;
   const s = stageOf(ce.sel);
   if (!s) {
-    put(box, `<h2>Цепочка</h2><form class="grid"><label>Описание<textarea rows="2" data-c="description">${esc(ce.doc.description || '')}</textarea></label><label>Адрес уведомления о завершении<input data-c="notify" type="url" value="${esc(ce.doc.notify || '')}" placeholder="https://…"></label></form><p class="hint">Для настройки выберите этап. Для удаления связи нажмите на неё.</p><details class="more"><summary>Передача данных между этапами</summary><p class="hint">Вывод этапа — <code>\${{ stages.ИМЯ.output }}</code>, файлы — <code>\${{ stages.ИМЯ.files }}</code>, поле из JSON — <code>\${{ stages.ИМЯ.json.поле }}</code>. Вывод большого объёма передаётся ссылкой: вход <code>from: \${{ stages.ИМЯ.job }}</code>.</p><p class="hint">В условиях работают <code>== != &lt; &gt; &amp;&amp; || !</code>, <code>contains()</code>, <code>starts()</code>, <code>ends()</code>, <code>length()</code>, <code>success()</code>, <code>failure()</code>, <code>always()</code>.</p></details>`, true);
+    put(box, `<h2>Цепочка</h2><form class="grid"><label>Описание<textarea rows="2" data-c="description">${esc(ce.doc.description || '')}</textarea></label><label>Адрес уведомления о завершении<input data-c="notify" type="url" value="${esc(ce.doc.notify || '')}" placeholder="https://…"></label></form><p class="hint">Для настройки выберите этап. Для удаления связи нажмите на неё. Правая кнопка мыши открывает меню этапа или связи, средняя перемещает схему.</p><details class="more"><summary>Передача данных между этапами</summary><p class="hint">Вывод этапа — <code>\${{ stages.ИМЯ.output }}</code>, файлы — <code>\${{ stages.ИМЯ.files }}</code>, поле из JSON — <code>\${{ stages.ИМЯ.json.поле }}</code>. Вывод большого объёма передаётся ссылкой: вход <code>from: \${{ stages.ИМЯ.job }}</code>.</p><p class="hint">В условиях работают <code>== != &lt; &gt; &amp;&amp; || !</code>, <code>contains()</code>, <code>starts()</code>, <code>ends()</code>, <code>length()</code>, <code>success()</code>, <code>failure()</code>, <code>always()</code>.</p></details>`, true);
     box.oninput = (e) => {
       const k = e.target.dataset.c;
       if (k) (e.target.value ? (ce.doc[k] = e.target.value) : delete ce.doc[k]), saveChainDraft();
@@ -542,6 +675,7 @@ async function chainAct(what, b) {
     case 'tidy':
       mark();
       for (const x of ce.doc.stages) x.x = x.y = 0;
+      noRoom($('ceCanvas'));
       return touchChain();
     case 'params':
       return paramsEditor(ce.doc.params, (list) => {
@@ -722,8 +856,10 @@ function paintRun(box) {
     `<div class="ntBack"><a href="#jobs/chains">${icon('undo', 16)}Цепочки</a><b>${esc(d.Name)}</b><span class="state ${d.State}">${chainStates[d.State]}</span>${d.Paused ? '<span class="warnText">приостановлена</span>' : ''}<span class="muted">${doneN} из ${d.Stages.length}, ${chainTime(d)}</span></div>
 ${d.Error ? `<p class="fit wait slim">${esc(d.Error)}</p>` : ''}
 ${own ? `<div class="row">${active ? `<button data-run="${d.Paused ? 'chain-resume' : 'chain-pause'}">${icon(d.Paused ? 'play' : 'pause', 16)}${d.Paused ? 'Продолжить' : 'Приостановить'}</button><button class="danger" data-run="chain-cancel">${icon('stop', 16)}Отменить</button>` : `<button data-run="relaunch">${icon('repeat', 16)}Запустить снова</button>`}${d.Source ? `<button data-run="edit">${icon('settings', 16)}Открыть в конструкторе</button>` : ''}<button data-run="logs">${icon('logs', 16)}Журнал</button>${active ? '' : `<button class="danger" data-run="chain-delete">${icon('trash', 16)}Удалить</button>`}</div>` : ''}
-<div class="ceBody alone"><div class="canvas" id="runCanvas">${graphHTML(stages, { state: st, note, sel: run.sel })}</div>${sel ? `<aside class="inspector">${stageCard(sel, own, active)}</aside>` : ''}</div>${runFacts(d)}<section id="runParts" class="block" aria-label="Части" data-own></section>`,
+<div class="ceBody alone"><div class="canvas" id="runCanvas" ${run.room ? `style="${run.room}"` : ''}>${graphHTML(stages, { state: st, note, sel: run.sel })}</div>${sel ? `<aside class="inspector">${stageCard(sel, own, active)}</aside>` : ''}</div>${runFacts(d)}<section id="runParts" class="block" aria-label="Части" data-own></section>`,
   );
+  const c = $('runCanvas');
+  if (c._run !== run) (c._run = run), c.scrollTo(0, 0); // another run is seen from its beginning
   paintParts(d, own);
 }
 // runFacts: what the run was asked for, in the words of its form.

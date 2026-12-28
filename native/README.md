@@ -500,6 +500,8 @@ The built-in templates: video conversion, [distributed video processing](#414-di
 
 A stage of a chain is a program, template, action with files, merge, condition or notification. An arrow means "after"; a condition has two outputs. Conditions are expressions over parameters and results: `stages.count.json.words > 10 && contains(stages.a.output, "ok")`; `when: failure()` runs a stage after a failure, `when: always()` in any case. Results of earlier stages are inserted as `${{ stages.NAME.output }}`, `.json.field`, `.files`.
 
+In the builder the right mouse button (or Shift+F10 on a selected stage) opens the menu of a stage or a link, and the middle button moves the diagram. On the page of a run the menu of a stage contains its task, repeating and skipping.
+
 The page of a run displays the status of each stage and permits the chain to be suspended and cancelled, repeated from a stage, or a stage to be skipped with its result specified manually. Finished stages are not run again. A chain keeps a full copy of the description and the version numbers of templates selected when it was created: a new version of a template affects neither a chain already started nor a repeat of its stage. A new run takes the new version, an exact repeat the previous one. If access to a template is revoked, the stage ends with an explanation.
 
 A stage with `mode: separate` runs its values as separate tasks and is completed when all of them have. If any fails, the stage fails, unless `on_error: continue` is set. Its `output` is a JSON list with the outputs of the tasks in the order of values, `files` are the files of all tasks; the reference `.job` does not work for such a stage. Loops are rejected during the check.
