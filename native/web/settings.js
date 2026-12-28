@@ -76,7 +76,12 @@ async function loadGitState() {
   if (view === 'settings') renderSettings();
 }
 const backupText = (b = {}) =>
-  `Зашифрованная копия рядом с состоянием Main, хранится 7 последних. ${b.Password ? 'Открывается паролем из ORBITA_BACKUP_PASSWORD.' : 'Открывается действующим ключом администратора: сохраните его отдельно от сервера.'}`;
+  `Зашифрованная копия сохраняется на сервере Main; хранятся 7 последних. ${b.Password ? 'Для восстановления требуется пароль из переменной ORBITA_BACKUP_PASSWORD.' : 'Для восстановления требуется действующий ключ администратора; его следует хранить отдельно от сервера.'}`;
+// bucketControl offers the buckets Main may write to, and the one chosen.
+const bucketControl = (chosen) => {
+  const list = (data.Storage?.S3Targets || []).filter((t) => t.Write || t.Store || t.ID === chosen);
+  return list.length ? options('csBackupBucket', [['', 'Не используется'], ...list.map((t) => [t.ID, esc(t.Name)])], chosen) : '<button type="button" data-cs-s3>Подключить S3</button>';
+};
 function renderSettings() {
   if (!gitAsked) {
     // Opened anew: the row of sections has lost its place while hidden.
@@ -121,7 +126,7 @@ ${section(
     ) +
     setRow('Хранение журналов запусков', 'Журналы могут удаляться раньше самих задач.', options('csLogDays', [[0, 'Вместе с задачей'], [3, '3 дня'], [7, '7 дней'], [30, '30 дней'], [90, '90 дней']], s.Raw?.LogDays || 0), 'csLogDays') +
     setRow('Журнал одного запуска', 'При превышении сохраняется только начало.', unitInput('csLogMiB', s.Raw?.LogMiB || '', 'МиБ', 'min="1" max="1024" placeholder="8"'), 'csLogMiB') +
-    setRow('Автоматическое обновление агентов', 'Выполняется при отсутствии задач: сначала одно устройство, через 5 минут успешной работы остальные по очереди. Агенты в Docker обновляются вместе с образом.', toggle('csUpdates', s.AgentUpdates !== false, 'Автоматическое обновление агентов'), 'csUpdates'),
+    setRow('Автоматическое обновление агентов', 'Выполняется при отсутствии задач: сначала на одном устройстве, через 5 минут успешной работы на остальных поочерёдно. Агенты в Docker обновляются вместе с образом.', toggle('csUpdates', s.AgentUpdates !== false, 'Автоматическое обновление агентов'), 'csUpdates'),
 )}
 ${section(
   'storage',
@@ -180,13 +185,13 @@ ${section(
 <section class="setSection" id="set-system"><header><h2>Система</h2></header><div class="setRows">
 ${setRow('Резервная копия', 'Содержит состояние кластера и ключ шифрования. Без ключа восстановление данных невозможно.', `<button type="button" data-cs-backup>${icon('download', 16)}Скачать</button>`)}
 ${setRow('Ежедневная копия', backupText(s.Backup), toggle('csBackups', !s.Raw?.NoBackups, 'Ежедневная копия'), 'csBackups')}
-${setRow('Бакет для копий', 'Копия на сервере Main не поможет при его потере.', options('csBackupBucket', [['', 'Только сервер Main'], ...(data.Storage?.S3Targets || []).map((t) => [t.ID, esc(t.Name)])], s.Raw?.BackupBucket || ''), 'csBackupBucket')}
+${setRow('Бакет для копий', 'Сохраняет резервные копии при потере сервера Main.', bucketControl(s.Raw?.BackupBucket || ''), 'csBackupBucket')}
 ${setRow('Мастер первоначальной настройки', '', `<button type="button" data-cs-wizard>Открыть</button>`)}
 </div><dl class="facts setFacts">
 <dt>Версия</dt><dd>${esc(data.Version || '')}, ${data.InDocker ? 'контейнер Docker' : 'системная служба'}</dd>
 <dt>База данных</dt><dd>${esc(s.Database || 'PostgreSQL')}</dd>
 ${md?.Total ? `<dt>Диск</dt><dd>свободно ${gib(md.Free)} из ${gib(md.Total)}</dd>` : ''}
-<dt>Последняя копия</dt><dd>${s.Backup?.At ? `${ago(s.Backup.At)}, ${size(s.Backup.Bytes)}` : 'ещё не создана'}${s.Backup?.Error ? ` <span class="warnText">${esc(s.Backup.Error)}</span>` : ''}</dd>
+<dt>Последняя копия</dt><dd>${s.Backup?.At ? `${ago(s.Backup.At)}, ${size(s.Backup.Bytes)}` : 'ещё не создана'}${s.Backup?.Error ? `<div class="warnText">Ошибка последней попытки: ${esc(s.Backup.Error)}.</div>` : ''}</dd>
 <dt>Подключение агентов</dt><dd>${s.SharedKey ? '<span class="warnText">допускается общий ключ</span> (переменная CLUSTER_WORKER_TOKEN)' : 'по отдельным ключам и общим токенам'}</dd>
 </dl></section>
 <div class="saveBar" id="saveBar" hidden><span>Изменения не сохранены</span><button type="button" class="ghost" data-cs-reset>Отменить</button><button class="primary">Сохранить</button></div>
@@ -228,20 +233,32 @@ async function saveSettings(extra = {}) {
 }
 
 function backupDialog() {
+  const wizard = !!$('wizardForm');
   formModal(
     'Резервная копия',
-    `<form class="grid"><p class="prose">Файл открывает доступ ко всем данным кластера. С паролем он зашифрован; без пароля восстановить такую копию невозможно.</p>
-<label>Пароль<input id="bkPassword" type="password" minlength="12" autocomplete="new-password" placeholder="Не короче 12 символов"></label>
+    `<form class="grid"><p class="prose">Файл предоставляет доступ ко всем данным кластера. Восстановление зашифрованной копии без пароля невозможно.</p>
+<label>Пароль, не менее 12 символов<input id="bkPassword" type="password" minlength="12" required autocomplete="new-password"></label>
+<label>Повтор пароля<input id="bkAgain" type="password" required autocomplete="new-password"></label>
 <label class="check"><input type="checkbox" id="bkPlain">Скачать без шифрования</label>
 <div class="actions"><button class="primary">Скачать</button></div></form>`,
     async () => {
-      const password = $('bkPassword').value;
-      if (!password && !$('bkPlain').checked) throw Error('Укажите пароль или выберите скачивание без шифрования');
-      if (password && $('bkPlain').checked) throw Error('Уберите пароль или отметку «Скачать без шифрования»');
-      await downloadBackup(password);
-      $('modal').close();
+      await downloadBackup($('bkPlain').checked ? '' : $('bkPassword').value);
+      closeLayer($('modal'));
     },
   );
+  const first = $('bkPassword'),
+    again = $('bkAgain');
+  // A mistyped password would show only when the copy is needed.
+  const same = () => again.setCustomValidity(first.value === again.value ? '' : 'Пароли не совпадают');
+  first.oninput = again.oninput = same;
+  $('bkPlain').onchange = (e) => {
+    for (const el of [first, again]) {
+      el.disabled = e.target.checked;
+      if (el.disabled) el.value = '';
+    }
+    same();
+  };
+  if (wizard) resumeWizard(2);
 }
 async function downloadBackup(password) {
   const headers = { Authorization: 'Bearer ' + key };
@@ -297,7 +314,7 @@ document.addEventListener('submit', async (e) => {
   }
 });
 document.addEventListener('click', async (e) => {
-  const b = e.target.closest('[data-cs-notify],[data-cs-origin],[data-cs-backup],[data-cs-wizard],[data-cs-reset]');
+  const b = e.target.closest('[data-cs-s3],[data-cs-notify],[data-cs-origin],[data-cs-backup],[data-cs-wizard],[data-cs-reset]');
   if (!b) return;
   try {
     if (b.matches('[data-cs-notify]')) {
@@ -309,6 +326,10 @@ document.addEventListener('click', async (e) => {
       markDirty();
     }
     if (b.matches('[data-cs-backup]')) backupDialog();
+    if (b.matches('[data-cs-s3]')) {
+      fsState.section = 'place';
+      location.hash = '#storage';
+    }
     if (b.matches('[data-cs-wizard]')) setupWizard(1);
     if (b.matches('[data-cs-reset]')) {
       settingsDirty = false;
@@ -432,6 +453,11 @@ const wizardHead = (n) =>
 // wizardState keeps answers between steps.
 const wizardState = {};
 
+// resumeWizard brings the wizard back after the dialog that took its place.
+function resumeWizard(step) {
+  const wait = () => ($('modal').open ? setTimeout(wait, 400) : setupWizard(step));
+  setTimeout(wait, 400);
+}
 function setupWizard(step) {
   const s = { ...(data.Settings || {}), ...wizardState };
   const https = location.protocol === 'https:';
@@ -489,15 +515,11 @@ function setupWizard(step) {
         closeLayer($('modal'));
         toast('Мастер доступен в разделе «Настройки», вкладка «Система»');
       }
+      if (b.matches('[data-cs-backup]')) collect(); // its dialog brings the wizard back
       if (b.matches('[data-wz-pair]')) {
         collect();
-        // The wizard resumes after the device dialog closes.
         pair();
-        const resume = () => {
-          if ($('modal').open) return setTimeout(resume, 400);
-          setupWizard(3);
-        };
-        setTimeout(resume, 400);
+        resumeWizard(3);
       }
     } catch (err) {
       fail(err);

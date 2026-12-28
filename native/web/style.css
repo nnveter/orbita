@@ -10102,3 +10102,7 @@ html:has(.netScheme.big) {
     overflow-wrap: anywhere;
   }
 }
+/* Without the daily backup there is nothing to send to a bucket. */
+#set-system:has(#csBackups:not(:checked)) .setRow:has(#csBackupBucket, [data-cs-s3]) {
+  display: none;
+}

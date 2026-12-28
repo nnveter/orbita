@@ -198,7 +198,7 @@ ${n.GPUName && n.GPUMiB ? setRow('Видеопамять', `${esc(n.GPUName)}, �
 <section class="setSection"><header><h2>Размещение</h2></header><div class="setRows">
 ${setRow('Компьютер', 'Общее название для агентов одного компьютера, если оно не определено автоматически.', `<input id="aMachine" maxlength="64" value="${esc(s.Machine || '')}" placeholder="Автоматически" autocomplete="off">`, 'aMachine')}
 ${browser ? '' : setRow('Площадка', 'Место размещения устройства. Копии данных распределяются по площадкам.', `<input id="aSite" maxlength="64" value="${esc(s.Site || '')}" list="aSites" placeholder="Например: офис" autocomplete="off"><datalist id="aSites">${[...new Set(Object.values(data.Agents || {}).map((x) => x.Site).filter(Boolean))].map((x) => `<option value="${esc(x)}">`).join('')}</datalist>`, 'aSite')}
-${browser ? '' : setRow('Доверенное устройство', 'Только такие устройства получают секреты задач и проектов, программы плагинов без контейнера и роль шлюза. Владелец устройства может прочитать переданные данные. При снятии отметки проекты с секретами переносятся на другие устройства.', toggle('aTrusted', s.Trusted, 'Доверенное устройство'), 'aTrusted')}
+${browser ? '' : setRow('Доверенное устройство', 'Требуется для передачи секретов, программ плагинов без контейнера и роли шлюза. Владелец устройства имеет доступ к переданным данным. При снятии отметки проекты с секретами переносятся на другие устройства.', toggle('aTrusted', s.Trusted, 'Доверенное устройство'), 'aTrusted')}
 ${setRow('Метки', 'Ограничивают выбор устройства для задач с такими же метками.', `<input id="aLabels" value="${esc((s.Labels || []).join(', '))}" placeholder="ssd, fast-net" autocomplete="off">`, 'aLabels')}
 </div></section>
 ${rulesSection(n)}
@@ -301,7 +301,7 @@ function deviceExtra(n) {
   const facts = [
     n.Site ? ['Площадка', esc(n.Site)] : null,
     ['Задачи с секретами', own.Trusted || n.Trusted ? 'разрешены' : 'не назначаются'],
-    n.Isolation && (n.Code || n.Hosting) ? ['Программы без контейнера', { on: 'изолированы от агента и файлов пользователя', off: 'не изолированы: работают с правами агента', failed: '<span class="warnText">изоляция включена, но не работает; причина указана в журнале агента</span>' }[n.Isolation] || ''] : null,
+    n.Isolation && (n.Code || n.Hosting) ? ['Программы без контейнера', { on: 'изолированы от данных агента и пользователя', off: 'выполняются с правами агента', failed: '<span class="warnText">изоляция недоступна, причина указана в журнале агента</span>' }[n.Isolation] || ''] : null,
     own.Rules ? ['Правила владельца', esc(rulesText(own.Rules))] : null,
     now_ ? ['Сейчас', now_] : null,
     n.OS !== 'browser' ? ['Папки хранилища', n.CanMount ? 'подключаются к задаче как файловая система' : `готовятся копией${n.NoMount && !n.NoMount.includes('готовятся копией') ? `: ${esc(n.NoMount)}` : ''}`] : null,
