@@ -68,6 +68,12 @@ type TaskExtra struct {
 	ParamFile string `json:",omitempty"`
 	// Plugin the task runs a tool of, in one of its versions (pluginrun.go).
 	Plugin *PluginRun `json:",omitempty"`
+	// Entry is the script to start in the archive of a program of several
+	// files. Variants are other ways to do the work, on some systems or in
+	// WebAssembly (variants.go); Engine is the interpreter for the latter.
+	Entry    string        `json:",omitempty"`
+	Variants []TaskVariant `json:",omitempty"`
+	Engine   string        `json:",omitempty"`
 }
 
 // needsNew tells whether an agent must know parameters newer than 1.8.
@@ -76,8 +82,13 @@ func (x TaskExtra) needsNew() bool {
 		x.GPUCount > 1 || x.GPUModel != "" || x.GPUIndex != ""
 }
 
-var codeFiles = map[string]string{"py": "main.py", "js": "main.js", "sh": "main.sh"}
-var codeCommands = map[string]string{"js": "node ", "sh": "sh "}
+// Editor languages: the name of the file with the code of a stage.
+var codeFiles = map[string]string{"py": "main.py", "js": "main.js", "ts": "main.ts", "sh": "main.sh", "ps1": "main.ps1", "go": "main.go", "rb": "main.rb", "php": "main.php"}
+var codeNames = []string{"py", "js", "ts", "sh", "ps1", "go", "rb", "php"}
+
+// codeCommands start code of the panel. Python and PowerShell have none: the
+// device knows which of their versions it has.
+var codeCommands = map[string]string{"js": "node ", "ts": "node --experimental-strip-types --no-warnings ", "sh": "sh ", "rb": "ruby ", "php": "php "}
 
 // launch is work ready to be started.
 type launch struct {
@@ -101,6 +112,11 @@ type launch struct {
 	name      string
 	chain     string // run of a chain and its stage
 	stage     string
+	// parent is the run this chain is a stage of; only is the one stage to
+	// run, given the state of the others, taken from another run.
+	parent, parentStage string
+	only, from          string
+	given               []StageRun
 	// commit is what the branch pointed at when the launch began.
 	fetched *gitFetched
 	event   map[string]any
@@ -119,6 +135,7 @@ type launch struct {
 func (x TaskExtra) fromOutside() TaskExtra {
 	x.SecretEnv, x.Template, x.TemplateVersion, x.Params, x.Chain, x.Stage, x.GPUCards, x.Git, x.Vars = nil, "", 0, nil, "", "", nil, nil, nil
 	x.PartID, x.Weight, x.Near, x.Plugin, x.ParamFile = "", 0, nil, nil, ""
+	x.Entry, x.Variants, x.Engine = "", nil, ""
 	return x
 }
 
@@ -263,15 +280,9 @@ func (l *launch) taskRequest(q *queue, s TaskSpec, at string, n *yaml.Node, now 
 				lang = "py"
 			}
 		}
-		file := codeFiles[lang]
-		if p.File != "" && editorOf(p.File) == lang {
-			file = cleanFile(p.File)
+		if err := p.pack(&r, lang); err != nil {
+			return r, err
 		}
-		t.Kind, t.Editor, t.File, t.Command = "program", lang, file, p.Command
-		if t.Command == "" && lang != "py" {
-			t.Command = codeCommands[lang] + file
-		}
-		r.Binary = []byte(strings.ReplaceAll(p.Code, "\r\n", "\n"))
 	case p.Git != nil:
 		g := *p.Git
 		t.Kind, t.File, t.Command = "program", "repo.zip", p.Command
@@ -328,6 +339,12 @@ func (l *launch) taskRequest(q *queue, s TaskSpec, at string, n *yaml.Node, now 
 		t.Kind, t.Steps = "pi", p.Pi.Steps
 		if t.Steps == 0 {
 			t.Steps = 2_000_000_000
+		}
+	}
+
+	if p.Code == "" && len(p.Systems) > 0 {
+		if err := p.pack(&r, ""); err != nil {
+			return r, err
 		}
 	}
 
@@ -773,7 +790,7 @@ const runnerSecret = "runner/"
 // structure. Called with q locked.
 func (q *queue) resolveLaunchWith(r workRequest, owner string, event map[string]any) (*launch, error) {
 	l := &launch{owner: owner, event: event, author: owner, requestID: r.RequestID, check: r.Check, trial: r.Trial, binary: r.Binary, hasBinary: r.HasBinary, name: strings.TrimSpace(r.Name)}
-	b, _ := json.Marshal([]any{r.Text, r.Spec, r.Template, r.Version, r.Params, r.Name, r.Trial, digest(r.Binary), r.File})
+	b, _ := json.Marshal([]any{r.Text, r.Spec, r.Template, r.Version, r.Params, r.Name, r.Trial, digest(r.Binary), r.File, r.Only, r.From})
 	l.sum = digest(b)
 	var tree *yaml.Node
 	var err error
@@ -819,6 +836,9 @@ func (q *queue) expandLaunch(l *launch, tree *yaml.Node, given map[string]any) e
 	if e := foreignSecret(tree, ""); e != nil {
 		return specErrors{*e}
 	}
+	if e := openAddress(tree); e != nil {
+		return specErrors{*e}
+	}
 	l.params = params
 	values := maps.Clone(params)
 	for _, p := range head.params {
@@ -843,7 +863,7 @@ func (q *queue) expandLaunch(l *launch, tree *yaml.Node, given map[string]any) e
 // foreignSecret finds a secret named by hand as if the runner had chosen it.
 func foreignSecret(n *yaml.Node, path string) *specError {
 	if n.Kind == yaml.ScalarNode {
-		if strings.HasPrefix(strings.TrimSpace(n.Value), runnerSecret) && (strings.Contains(path, "environment.secrets") || strings.HasSuffix(path, "git.token")) {
+		if strings.HasPrefix(strings.TrimSpace(n.Value), runnerSecret) && (strings.Contains(path, "environment.secrets") || strings.Contains(path, "http.secrets") || strings.HasSuffix(path, "git.token")) {
 			return &specError{n.Line, path, "некорректное имя секрета"}
 		}
 		return nil

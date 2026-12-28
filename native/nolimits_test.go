@@ -163,6 +163,7 @@ func TestPostgresOutputs(t *testing.T) {
 	change(func(j *Job) { j.Outputs = []OutputFile{out(1), out(3)}; j.Name = "renamed" })
 	reopen(1, 3)
 	// As an earlier Main left it.
+	written(q)
 	if _, err := q.pg.conn.Exec(t.Context(), `UPDATE orbita_jobs SET payload=convert_to('{"ID":"A","State":"done","Outputs":[{"Name":"f1","File":"F1","Size":1,"Part":1},{"Name":"f7","File":"F7","Size":7,"Part":7}]}','UTF8') WHERE id='A'`); err != nil {
 		t.Fatal(err)
 	}
@@ -180,6 +181,7 @@ func TestPostgresOutputs(t *testing.T) {
 		t.Fatal(err)
 	}
 	left := -1
+	written(q)
 	if err := q.pg.conn.QueryRow(t.Context(), "SELECT count(*) FROM orbita_outputs").Scan(&left); err != nil || left != 0 {
 		t.Fatal("rows of a deleted task stay", left, err)
 	}

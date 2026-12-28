@@ -96,7 +96,7 @@ func (q *queue) submit(a request, now time.Time) (any, error) {
 	}
 	reused := a.useModule != "" || (t.Kind == "wasm" || t.Kind == "program") && len(a.Binary) == 0 && a.Reuse != ""
 	if a.useModule != "" {
-		if t.Kind == "program" && t.Command == "" && !runnable(t.File) {
+		if t.Kind == "program" && t.Command == "" && t.Entry == "" && !runnable(t.File) {
 			return nil, badAt("Command", "Укажите команду запуска, например: python main.py")
 		}
 	} else if reused {
@@ -128,10 +128,13 @@ func (q *queue) submit(a request, now time.Time) (any, error) {
 			return nil, badAt("Binary", "Загрузите программу или zip-архив проекта; больше 32 МиБ передаются частями: через панель, SDK или cluster run")
 		}
 		t.File = cleanFile(t.File)
-		if t.Command == "" && !runnable(t.File) {
+		if t.Command == "" && t.Entry == "" && !runnable(t.File) {
 			return nil, badAt("Command", "Укажите команду запуска, например: python main.py")
 		}
 		t.Module = digest(a.Binary)
+	}
+	if t.Kind != "program" && len(t.Variants) > 0 && len(a.Binary) > 0 {
+		t.Module = digest(a.Binary) // the code for other systems
 	}
 	if a.Mode != "" && a.Mode != "auto" && a.Mode != "single" && a.Mode != "distributed" && a.Mode != "parallel" {
 		return nil, bad("Неизвестный режим")
@@ -212,7 +215,7 @@ func (q *queue) submit(a request, now time.Time) (any, error) {
 		}
 		db.Jobs = append(db.Jobs, j)
 	}
-	keep := len(a.Binary) > 0 && (t.Kind == "wasm" || t.Kind == "program")
+	keep := len(a.Binary) > 0 && (t.Kind == "wasm" || t.Kind == "program" || len(t.Variants) > 0)
 	last := db.Jobs[len(db.Jobs)-1]
 	return last, q.saveNew(&db, &a, keep)
 }
@@ -270,6 +273,9 @@ func (q *queue) action(a request, now time.Time) (any, error) {
 		if !safeName.MatchString(a.Name) {
 			return nil, bad("Некорректное имя устройства")
 		}
+		if a.Action == "untrust" && q.Agents[a.Name].Gateway != "" {
+			return nil, bad("Устройство служит шлюзом и видит запросы посетителей. Сначала отключите на нём шлюз")
+		}
 		db.Agents = maps.Clone(q.Agents)
 		if db.Agents == nil {
 			db.Agents = map[string]AgentSettings{}
@@ -277,7 +283,11 @@ func (q *queue) action(a request, now time.Time) (any, error) {
 		set := db.Agents[a.Name]
 		set.Trusted = a.Action == "trust"
 		db.Agents[a.Name] = set
-		return true, q.save(db)
+		if err := q.save(db); err != nil {
+			return nil, err
+		}
+		q.placeServices(now) // copies with secrets leave a device that lost trust
+		return true, nil
 	case "device-rules", "bench":
 		if !safeName.MatchString(a.Name) {
 			return nil, bad("Некорректное имя устройства")
@@ -363,6 +373,7 @@ func (q *queue) action(a request, now time.Time) (any, error) {
 		}
 		if a.Action == "revoke" {
 			delete(db.Keys, a.Name)
+			db.forgetTrust(a.Name)
 			if e := q.save(db); e != nil {
 				return nil, e
 			}

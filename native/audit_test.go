@@ -394,7 +394,8 @@ func TestAuditLongTimeline(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Logf("analyzed seconds=%v report=%v", plan["seconds"], report)
-	if report["parts"].(float64) != 120 || len(times(t, got, "v:0")) != 10800 {
+	// How long parts are depends on the places on the devices; each runs once.
+	if n := report["parts"].(float64); n < 30 || int(n) != len(f.starts("encode")) || len(times(t, got, "v:0")) != 10800 {
 		t.Error("bad part/frame count")
 	}
 }

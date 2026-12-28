@@ -25,7 +25,7 @@ jobs:
       version: ${{ steps.version.outputs.version }}
       publish: ${{ github.event_name == 'push' }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
       - id: version
@@ -63,11 +63,11 @@ jobs:
     env:
       VERSION: ${{ needs.check.outputs.version }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
       # No cache: other workflows must not affect what is released.
-      - uses: actions/setup-go@v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: native/go.mod
           cache: false
@@ -75,14 +75,22 @@ jobs:
         working-directory: native
         env:
           CGO_ENABLED: 0
+          RELEASE_PUBLIC_KEY: ${{ github.event_name == 'push' && vars.ORBITA_RELEASE_PUBLIC_KEY || '' }}
         run: |
-          build() { GOOS=$1 GOARCH=$2 go build -trimpath -ldflags="-s -w" -o "bin/$3" .; }
+          build() { GOOS=$1 GOARCH=$2 go build -trimpath -ldflags="-s -w -X main.releaseKey=$RELEASE_PUBLIC_KEY" -o "bin/$3" .; }
           build linux amd64 cluster
           build windows amd64 cluster.exe
           for t in linux/arm64 darwin/arm64 darwin/amd64 android/arm64; do
             build "${t%/*}" "${t#*/}" "cluster-${t%/*}-${t#*/}"
           done
           bin/cluster version | grep -F "$VERSION"
+      # Agents with the public key inside take only updates signed here.
+      - name: Sign the agents
+        if: github.event_name == 'push' && vars.ORBITA_RELEASE_PUBLIC_KEY != ''
+        working-directory: native
+        env:
+          ORBITA_RELEASE_KEY: ${{ secrets.ORBITA_RELEASE_KEY }}
+        run: bin/cluster sign-agents bin
       - name: Android key
         if: github.event_name == 'push'
         env:
@@ -121,19 +129,22 @@ jobs:
           (cd "$RUNNER_TEMP/tree/native" && zip -qr "$GITHUB_WORKSPACE/out/$zip" .)
           (cd out && sha256sum "$zip" > "$zip.sha256")
       - name: Check the archive
+        env:
+          SIGNED: ${{ github.event_name == 'push' && vars.ORBITA_RELEASE_PUBLIC_KEY || '' }}
         run: |
           cd out && sha256sum -c ./*.sha256
           unzip -q ./*.zip -d "$RUNNER_TEMP/check" && cd "$RUNNER_TEMP/check"
           for f in LICENSE README.md start.cmd install.sh install.en.sh bin/cluster.exe bin/orbita.apk bin/cluster-{linux-arm64,darwin-arm64,darwin-amd64,android-arm64}; do
             [ -s "$f" ] || { echo "::error::no $f in the archive"; exit 1; }
           done
+          if [ -n "$SIGNED" ]; then [ -s bin/agents.sig ] || { echo "::error::the agents are not signed"; exit 1; }; fi
           [ -x install.sh ] && grep -q $'\r' start.cmd
           [ -z "$(find . -name '*.env' -o -name '*.jks' -o -name 'jobs.json')" ]
           bin/cluster version | grep -F "$VERSION"
           docker image rm -f "local/cluster-node:$VERSION" > /dev/null
           docker load -i bin/cluster-amd64.tar
           docker run --rm "local/cluster-node:$VERSION" version | grep -F "$VERSION"
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: release
           path: out/
@@ -153,15 +164,15 @@ jobs:
       VERSION: ${{ needs.check.outputs.version }}
       GH_TOKEN: ${{ github.token }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: release
           path: out
       # Proves where the archive was built; not available to private repositories.
-      - uses: actions/attest-build-provenance@v4
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4
         if: ${{ !github.event.repository.private }}
         with:
           subject-path: out/*.zip

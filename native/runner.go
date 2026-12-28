@@ -710,11 +710,19 @@ func (r *runner) prepareProject(ctx context.Context, m *cachedModule) (string, e
 			cmd.Stdout, cmd.Stderr = out, errs
 			cmd.WaitDelay = 2 * time.Second
 			cache := workDir("build-cache")
+			tmp, err := os.MkdirTemp(workDir("tmp"), "setup-*")
+			if err != nil {
+				return err
+			}
+			defer os.RemoveAll(tmp)
 			x := j
 			x.Env = nil // values of one task must not stay in a shared folder
 			cmd.Env = append(baseEnv(x), "HOME="+cache, "PIP_CACHE_DIR="+filepath.Join(cache, "pip"), "npm_config_cache="+filepath.Join(cache, "npm"), "PIP_DISABLE_PIP_VERSION_CHECK=1", "CI=1",
-				"TMP="+workDir("tmp"), "TEMP="+workDir("tmp"), "TMPDIR="+workDir("tmp"))
-			err := runLow(cmd)
+				"TMP="+tmp, "TEMP="+tmp, "TMPDIR="+tmp)
+			if err = isolate(cmd, nil, dir, cache, tmp); err != nil {
+				return err
+			}
+			err = runLow(cmd)
 			out.flush()
 			errs.flush()
 			if err != nil {
@@ -749,8 +757,13 @@ type meter struct {
 // runMeasured is runLow with an account of what the program took.
 func (r *runner) runMeasured(cmd *exec.Cmd, dirs ...string) error {
 	lowPriority(cmd)
+	done := func() string { return "" }
+	if r.j.Kind == "program" || r.j.Kind == "local" {
+		done = confine(cmd, r.j.Resources)
+	}
 	kill, err := startTree(cmd)
 	if err != nil {
+		done()
 		if errors.Is(err, exec.ErrNotFound) || errors.Is(err, fs.ErrNotExist) {
 			return environmentError{fmt.Errorf("программа %s не найдена на устройстве: %w", filepath.Base(cmd.Path), err)}
 		}
@@ -768,6 +781,9 @@ func (r *runner) runMeasured(cmd *exec.Cmd, dirs ...string) error {
 	}
 	stop()
 	kill()
+	if why := done(); why != "" && err != nil {
+		return errors.New(why)
+	}
 	return err
 }
 

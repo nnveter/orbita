@@ -26,7 +26,13 @@ type workRequest struct {
 	Params   map[string]any  `json:",omitempty"`
 	Name     string          `json:",omitempty"`
 	// RequestID makes a repeated request harmless.
-	RequestID string     `json:",omitempty"`
+	RequestID string `json:",omitempty"`
+	// Note is what a person adds to a decision.
+	Note string `json:",omitempty"`
+	// Only is the one stage of a chain to run, on the results of the run
+	// From.
+	Only      string     `json:",omitempty"`
+	From      string     `json:",omitempty"`
 	Check     bool       `json:",omitempty"`
 	Trial     *trialPick `json:",omitempty"`
 	Binary    []byte     `json:",omitempty"`
@@ -100,6 +106,9 @@ func (q *queue) begin(l *launch, also func(*database, []string) error) (started,
 		for _, s := range l.spec.Stages {
 			if s.Task != nil {
 				addresses = append(addresses, s.Task.Result.Notify)
+			}
+			if s.Confirm != nil {
+				addresses = append(addresses, s.Confirm.Notify)
 			}
 		}
 		for _, a := range addresses {
@@ -557,6 +566,11 @@ func (q *queue) workAction(a workRequest, t *Tenant) (any, error) {
 		if a.Check {
 			return q.planLaunch(l), nil
 		}
+		if a.Only != "" {
+			if err := q.onlyStage(l, a.Only, a.From, owner); err != nil {
+				return nil, err
+			}
+		}
 		if a.Trial != nil && l.spec.Task == nil {
 			return nil, bad("Пробный запуск есть у отдельной задачи. Чтобы проверить цепочку, запустите её на небольшой папке")
 		}
@@ -701,6 +715,8 @@ func (q *queue) workAction(a workRequest, t *Tenant) (any, error) {
 		})
 	case "chain-cancel", "chain-pause", "chain-resume", "chain-retry", "chain-skip", "chain-delete":
 		return locked(func() (any, error) { return q.chainAction(a.Action, a.ID, a.Stage, a.Output, owner, now) })
+	case "chain-answer":
+		return locked(func() (any, error) { return true, q.answerStage(a.ID, a.Stage, a.Output, a.Note, owner, user, now) })
 	case "chain-redo":
 		return locked(func() (any, error) {
 			// The parts of a stage, or of a task of its own.

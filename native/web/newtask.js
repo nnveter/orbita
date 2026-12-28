@@ -24,6 +24,11 @@ const codeLangs = {
   py: ['Python', 'main.py', { run: "import sys\n\ndata = sys.stdin.read()\nprint('Привет из кластера!', len(data))\n", files: "import sys\n\n# Каждый запуск получает свою часть файла, строки не разрываются.\ntotal = 0\nfor line in sys.stdin:\n    total += len(line.split())\nprint(total)\n", sweep: 'value = input()  # значение этого запуска\n\nprint(int(value) ** 2)\n', each: "import os\n\nname = input()  # имя файла этого запуска, сам файл находится в рабочей папке\nprint(name, os.path.getsize(name))\n\n# Готовый файл сохраните сюда:\n# os.path.join(os.environ['CLUSTER_OUTPUT'], os.path.basename(name))\n" }],
   js: ['JavaScript', 'main.js', { run: "const data = require('fs').readFileSync(0, 'utf8');\nconsole.log('Привет из кластера!', data.length);\n", files: "// Каждый запуск получает свою часть файла, строки не разрываются.\nconst text = require('fs').readFileSync(0, 'utf8');\nconsole.log(text.split(/\\s+/).filter(Boolean).length);\n", sweep: "const value = require('fs').readFileSync(0, 'utf8').trim(); // значение этого запуска\nconsole.log(Number(value) ** 2);\n", each: "const fs = require('fs');\nconst name = fs.readFileSync(0, 'utf8').trim(); // имя файла этого запуска\nconsole.log(name, fs.statSync(name).size);\n" }],
   sh: ['Shell', 'main.sh', { run: 'echo "Привет из кластера: $(hostname)"\n', files: '# Каждый запуск получает свою часть файла.\nwc -w | tr -d " "\n', sweep: 'read value  # значение этого запуска\necho $((value * value))\n', each: 'read name  # имя файла этого запуска, сам файл находится в рабочей папке\nwc -c "$name"\n' }],
+  ps1: ['PowerShell', 'main.ps1', { run: '$data = [Console]::In.ReadToEnd()\nWrite-Output "Привет из кластера! $($data.Length)"\n', files: "# Каждый запуск получает свою часть файла, строки не разрываются.\n$text = [Console]::In.ReadToEnd()\nWrite-Output ($text -split '\\s+' -ne '').Count\n", sweep: '$value = [int][Console]::In.ReadLine()  # значение этого запуска\nWrite-Output ($value * $value)\n', each: '$name = [Console]::In.ReadLine()  # имя файла этого запуска, сам файл находится в рабочей папке\nWrite-Output "$name $((Get-Item -LiteralPath $name).Length)"\n' }],
+  ts: ['TypeScript', 'main.ts', { run: "import { readFileSync } from 'node:fs';\n\nconst data: string = readFileSync(0, 'utf8');\nconsole.log('Привет из кластера!', data.length);\n", files: "import { readFileSync } from 'node:fs';\n\n// Каждый запуск получает свою часть файла, строки не разрываются.\nconst text: string = readFileSync(0, 'utf8');\nconsole.log(text.split(/\\s+/).filter(Boolean).length);\n", sweep: "import { readFileSync } from 'node:fs';\n\nconst value: number = Number(readFileSync(0, 'utf8')); // значение этого запуска\nconsole.log(value ** 2);\n", each: "import { readFileSync, statSync } from 'node:fs';\n\nconst name: string = readFileSync(0, 'utf8').trim(); // имя файла этого запуска\nconsole.log(name, statSync(name).size);\n" }],
+  go: ['Go', 'main.go', { run: 'package main\n\nimport (\n\t"fmt"\n\t"io"\n\t"os"\n)\n\nfunc main() {\n\tdata, _ := io.ReadAll(os.Stdin)\n\tfmt.Println("Привет из кластера!", len(data))\n}\n', files: 'package main\n\nimport (\n\t"fmt"\n\t"io"\n\t"os"\n\t"strings"\n)\n\n// Каждый запуск получает свою часть файла, строки не разрываются.\nfunc main() {\n\tdata, _ := io.ReadAll(os.Stdin)\n\tfmt.Println(len(strings.Fields(string(data))))\n}\n', sweep: 'package main\n\nimport "fmt"\n\nfunc main() {\n\tvar value int // значение этого запуска\n\tfmt.Scan(&value)\n\tfmt.Println(value * value)\n}\n', each: 'package main\n\nimport (\n\t"fmt"\n\t"os"\n)\n\nfunc main() {\n\tvar name string // имя файла этого запуска\n\tfmt.Scanln(&name)\n\tinfo, err := os.Stat(name)\n\tif err != nil {\n\t\tpanic(err)\n\t}\n\tfmt.Println(name, info.Size())\n}\n' }],
+  rb: ['Ruby', 'main.rb', { run: 'data = $stdin.read\nputs "Привет из кластера! #{data.length}"\n', files: '# Каждый запуск получает свою часть файла, строки не разрываются.\nputs $stdin.read.split.length\n', sweep: 'value = gets.to_i # значение этого запуска\nputs value**2\n', each: 'name = gets.chomp # имя файла этого запуска\nputs "#{name} #{File.size(name)}"\n' }],
+  php: ['PHP', 'main.php', { run: "<?php\n$data = stream_get_contents(STDIN);\necho 'Привет из кластера! ', strlen($data), PHP_EOL;\n", files: "<?php\n// Каждый запуск получает свою часть файла, строки не разрываются.\n$text = stream_get_contents(STDIN);\necho count(preg_split('/\\s+/', $text, -1, PREG_SPLIT_NO_EMPTY)), PHP_EOL;\n", sweep: "<?php\n$value = (int) fgets(STDIN); // значение этого запуска\necho $value ** 2, PHP_EOL;\n", each: "<?php\n$name = trim(fgets(STDIN)); // имя файла этого запуска\necho $name, ' ', filesize($name), PHP_EOL;\n" }],
 };
 const sizes = { light: ['Лёгкая', 1, 512], medium: ['Средняя', 2, 2048], heavy: ['Тяжёлая', 4, 8192] };
 const mergeCards = {
@@ -299,8 +304,8 @@ function meaning(doc) {
     r = (t.result ||= {});
   if (p.code != null) {
     p.code = p.code.replace(/\r\n/g, '\n');
-    p.language ||= { js: 'js', sh: 'sh' }[(p.file || '').split('.').pop()] || 'py';
-    if (p.file === 'main.' + p.language) delete p.file;
+    p.language ||= Object.keys(codeLangs).find((k) => (p.file || '').endsWith('.' + k)) || 'py';
+    if (p.file === codeLangs[p.language]?.[1]) delete p.file;
   }
   if (p.image) {
     p.args = [...splitArgs(p.command || ''), ...(p.args || [])];
@@ -414,6 +419,7 @@ function openDocInForm(doc, tpl) {
       d.lang = codeLangs[p.language] ? p.language : 'py';
       d.code[d.lang + ':' + d.scenario] = p.code;
       d.command = p.command || '';
+      d.convert = p.convert === 'wasm';
     } else if (p.git) Object.assign(d, { prog: 'git', repo: p.git.repo, ref: p.git.ref || '', sha: p.git.sha || '', gitToken: p.git.token || '', command: p.command || '' });
     else if (p.image) Object.assign(d, { prog: 'image', image: p.image, imageCmd: [p.command, ...(p.args || []).map(quoteArg)].filter(Boolean).join(' ') });
     else if (p.profile) Object.assign(d, { prog: 'local', profile: p.profile });
@@ -492,6 +498,7 @@ function draftDoc(own = draft) {
   else if (d.prog === 'code') {
     Object.assign(p, { language: d.lang, code: codeText().replace(/\r\n/g, '\n') });
     put(p, 'command', d.command.trim());
+    put(p, 'convert', d.convert && inWasm.includes(d.lang) ? 'wasm' : '');
   } else if (d.prog === 'git') {
     p.git = { repo: d.repo.trim() };
     put(p.git, 'ref', d.ref.trim());
@@ -533,7 +540,7 @@ function draftDoc(own = draft) {
     }
   }
   const env = section('environment');
-  put(env, 'packages', isPython() ? packageList() : []);
+  put(env, 'packages', packageList());
   put(env, 'setup', prog && ['upload', 'git'].includes(d.prog) ? d.setup.trim() : '');
   put(env, 'tools', prog ? listOf(d.tools) : []);
   put(env, 'env', prog && d.prog !== 'local' ? envObject(d.env) : {});
@@ -642,8 +649,9 @@ const clusterVendors = () => [...new Set(data.Nodes.filter((n) => n.GPU).flatMap
 const wantsGPU = () => hasProgram() && draft.gpuMode !== 'none' && !isWasm();
 const vramMiB = () => (wantsGPU() && draft.gpuMode === 'part' ? (isPh(draft.vram) ? draft.vram : Math.max(1, Math.round((+draft.vram || 0) * 1024))) : 0);
 // Python runs the code: libraries can be named.
+const isNode = () => draft.prog === 'code' && ['js', 'ts'].includes(draft.lang);
 const isPython = () => hasProgram() && ((draft.prog === 'code' && draft.lang === 'py') || draft.prog === 'git' || (draft.prog === 'upload' && /\.(py|zip)$/i.test(draft.file?.name || draft.module?.File || draft.lostFile || '')));
-const packageList = () => (isPython() ? draft.packages.split(/[\s]+|,(?![<>=!~])/).filter(Boolean) : []);
+const packageList = () => (isPython() || isNode() ? draft.packages.split(/[\s]+|,(?![<>=!~])/).filter(Boolean) : []);
 const canAttach = () => hasProgram() && !isWasm();
 const splitLabels = () => listOf(draft.labels);
 const canMesh = () => ['sweep', 'files', 'each'].includes(draft.scenario) && !isWasm() && mergeOf() !== 'separate';
@@ -779,7 +787,7 @@ function ntSections() {
   }[s];
   let n = 0;
   return `<div class="ntBack"><a href="#new">${icon('undo', 16)}Тип задачи</a><b>${scenarios[s][1]}</b><span class="grow"></span><span id="ntSaved" class="muted" role="status"></span><button type="button" class="ghost" data-nt="drafts">Черновики</button><button type="button" class="ghost" data-nt="yaml">YAML</button></div>
-${draft.tpl ? `<p class="fit slim">Изменяется шаблон «${esc(draft.tpl.Name)}», версия ${draft.tpl.Version}. <button type="button" class="link" data-nt="params">Параметры (${draft.rest?.params?.length || 0})</button></p>` : ''}
+${tplNote(draft.tpl, 'task', `<button type="button" class="link" data-nt="params">Параметры (${draft.rest?.params?.length || 0})</button>`)}
 ${list
   .map((f) => {
     const [title, hint, html, more] = f();
@@ -818,7 +826,7 @@ function sectProgram() {
   const folder = `<label>Рабочая папка в проекте<input id="ntFolder" data-d="folder" value="${esc(draft.folder)}" placeholder="Корень проекта" autocomplete="off" spellcheck="false"></label>`;
   const body = {
     code: () =>
-      `<div class="codeBox"><div class="codeHead"><select id="ntLang" aria-label="Язык">${Object.entries(codeLangs).map(([k, [t]]) => opt(k, t, draft.lang)).join('')}</select><button type="button" class="ghost" data-ntreset>Вернуть пример</button></div><textarea id="ntCode" class="code" rows="11" spellcheck="false" autocapitalize="off" aria-label="Код программы">${esc(codeText())}</textarea></div><p class="hint">${io}${named ? mark : ''}</p>`,
+      `<div class="codeBox"><div class="codeHead"><select id="ntLang" aria-label="Язык">${Object.entries(codeLangs).map(([k, [t]]) => opt(k, t, draft.lang)).join('')}</select><button type="button" class="ghost" data-ntreset>Вернуть пример</button></div><textarea id="ntCode" class="code" rows="11" spellcheck="false" autocapitalize="off" aria-label="Код программы">${esc(codeText())}</textarea></div>${inWasm.includes(draft.lang) ? `<label class="check"><input type="checkbox" id="ntConvert" ${draft.convert ? 'checked' : ''}>Преобразовать для WebAssembly</label><p class="hint">Задача выполняется и на устройствах, где запуск программ запрещён. Сеть, библиотеки и запуск других программ в этом режиме недоступны.</p>` : ''}<p class="hint">${io}${named ? mark : ''}</p>`,
     upload: () =>
       `<label class="filePick ${draft.lostFile && !draft.file ? 'again' : ''}" id="ntDrop"><input id="ntFile" type="file" class="sr">${icon('upload', 20)}<span>${draft.file ? `<b>${esc(draft.file.name)}</b><small>${size(draft.file.size)}. Нажмите для замены</small>` : draft.module ? `<b>${esc(draft.module.File)}</b><small>Программа сохранена на Main. Нажмите для замены</small>` : draft.lostFile ? `<b>Повторно выберите файл: ${esc(draft.lostFile)}</b><small>В черновике сохраняется только имя файла</small>` : '<b>Выберите файл или перетащите его сюда</b><small>Скрипт .py, .js, .sh, программа .exe, модуль .wasm или zip-архив проекта</small>'}</span></label>
 ${isWasm() ? '' : command() + (/\.zip$/i.test(draft.file?.name || draft.module?.File || '') ? folder : '')}<p class="hint">Для одиночного скрипта команда не требуется. ${io}${mark}</p>`,
@@ -948,7 +956,7 @@ function sectEnv() {
   const d = draft;
   const tools = [...new Set(data.Nodes.flatMap((n) => Object.keys(n.Tools || {})))].sort();
   const useEnv = d.prog !== 'local';
-  const basic = `${isPython() ? `<label>Библиотеки Python<input id="ntPackages" data-d="packages" value="${esc(d.packages)}" placeholder="Например: numpy pandas==2.2.*" autocomplete="off" spellcheck="false"></label><p class="hint">Устанавливаются однократно и сохраняются для последующих запусков.${d.prog !== 'code' ? ' Значение <code>requirements.txt</code> подключает список из проекта.' : ''}</p>` : ''}${['upload', 'git'].includes(d.prog) && !isWasm() ? `<label>Подготовка проекта<input id="ntSetup" data-d="setup" value="${esc(d.setup)}" placeholder="Например: npm ci" autocomplete="off" spellcheck="false"></label><p class="hint">Выполняется однократно для каждой версии кода; последующие запуски используют готовую папку.</p>` : ''}`;
+  const basic = `${isNode() ? `<label>Библиотеки npm<input id="ntPackages" data-d="packages" value="${esc(d.packages)}" placeholder="Например: lodash sharp@^0.33" autocomplete="off" spellcheck="false"></label><p class="hint">Устанавливаются однократно и сохраняются для последующих запусков.</p>` : ''}${isPython() ? `<label>Библиотеки Python<input id="ntPackages" data-d="packages" value="${esc(d.packages)}" placeholder="Например: numpy pandas==2.2.*" autocomplete="off" spellcheck="false"></label><p class="hint">Устанавливаются однократно и сохраняются для последующих запусков.${d.prog !== 'code' ? ' Значение <code>requirements.txt</code> подключает список из проекта.' : ''}</p>` : ''}${['upload', 'git'].includes(d.prog) && !isWasm() ? `<label>Подготовка проекта<input id="ntSetup" data-d="setup" value="${esc(d.setup)}" placeholder="Например: npm ci" autocomplete="off" spellcheck="false"></label><p class="hint">Выполняется однократно для каждой версии кода; последующие запуски используют готовую папку.</p>` : ''}`;
   const more = `<label>Требуемые программы и версии<input id="ntTools" data-d="tools" value="${esc(d.tools)}" list="ntToolList" placeholder="Например: python>=3.12, ffmpeg" autocomplete="off" spellcheck="false"></label><datalist id="ntToolList">${tools.map((t) => `<option value="${esc(t)}">`).join('')}</datalist>
 ${
   useEnv
@@ -1177,6 +1185,7 @@ function bindNew() {
       if (t.name === 'ntSize' && sizes[t.value]) [, draft.cpu, draft.mem] = sizes[t.value];
       if (redraws.has(t.name)) return saveDrafts(), redrawNew();
     }
+    if (t.id === 'ntConvert') return (draft.convert = t.checked), saveDrafts(), redrawNew();
     if (t.id === 'ntLang') return (draft.lang = t.value), saveDrafts(), redrawNew();
     if (t.id === 'ntGPU') {
       const have = clusterVendors();

@@ -24,7 +24,7 @@ jobs:
     outputs:
       code: ${{ steps.diff.outputs.code }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 2
       # A pull request that touches only documents skips the other jobs.
@@ -52,8 +52,8 @@ jobs:
       run:
         working-directory: native
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: native/go.mod
           cache-dependency-path: native/go.sum
@@ -69,6 +69,15 @@ jobs:
         if: runner.os == 'Linux'
         # The suite takes 7 to 10 minutes here, the default limit is 10.
         run: go test -race -count=1 -timeout 25m ./...
+      # The same tests with every program isolated, some of them under root,
+      # and the limits of control groups.
+      - name: Tests with isolated programs
+        if: runner.os == 'Linux'
+        run: |
+          go test -c -o "$RUNNER_TEMP/orbita.test" .
+          ORBITA_ISOLATION=on "$RUNNER_TEMP/orbita.test" -test.timeout 15m
+          sudo env "PATH=$PATH" ORBITA_ISOLATION=on "$RUNNER_TEMP/orbita.test" -test.run 'Isolat|Visible|Program|Setup|Mount|Build'
+          sudo systemd-run --wait --pipe -q -p Delegate=yes -p "WorkingDirectory=$PWD" --setenv=ORBITA_CGROUP_TEST=1 --setenv=HOME=/root "--setenv=PATH=$PATH" "$RUNNER_TEMP/orbita.test" -test.v -test.run TestGroupsLimit
       - name: Tests
         if: runner.os == 'Windows'
         run: go test -count=1 ./...
@@ -84,12 +93,65 @@ jobs:
       - name: Build the Android app
         if: runner.os == 'Linux'
         run: go run ./android -agent dist/cluster-android-arm64 -o "$RUNNER_TEMP/orbita.apk"
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: runner.os == 'Linux'
         with:
           name: orbita-binaries
           path: native/dist/
           retention-days: 14
+
+  # Fails on known vulnerabilities the program really reaches.
+  vulnerabilities:
+    name: Known vulnerabilities
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    timeout-minutes: 10
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: native/go.mod
+          cache-dependency-path: native/go.sum
+      - working-directory: native
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
+
+  # Foreign archives, Compose files and backups must not crash the parsers.
+  fuzz:
+    name: Fuzzing
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    timeout-minutes: 15
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: native/go.mod
+          cache-dependency-path: native/go.sum
+      - working-directory: native
+        run: |
+          for f in $(go test -list '^Fuzz' . | grep '^Fuzz'); do
+            go test -run '^$' -fuzz "^$f\$" -fuzztime 45s .
+          done
+
+  # Minutes of macOS cost ten times more: only for releases and on demand.
+  # Its result is advice until the suite is known to be stable there.
+  macos:
+    name: Go · macOS
+    needs: changes
+    if: needs.changes.outputs.code == 'true' && (github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/'))
+    continue-on-error: true
+    timeout-minutes: 40
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: native/go.mod
+          cache-dependency-path: native/go.sum
+      - working-directory: native
+        run: go test -count=1 ./...
 
   sdk:
     name: Python SDK
@@ -101,8 +163,8 @@ jobs:
       matrix:
         python: ['3.10', '3.13']
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: ${{ matrix.python }}
       - run: python -B -m unittest discover -s native/sdk -v
@@ -114,8 +176,8 @@ jobs:
     timeout-minutes: 10
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 22
       - name: Syntax check
@@ -138,8 +200,8 @@ jobs:
           --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
           --health-interval 3s --health-timeout 3s --health-retries 30
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: native/go.mod
           cache-dependency-path: native/go.sum
@@ -152,6 +214,7 @@ jobs:
           docker compose -p orbita-ci -f compose.yaml -f local.yaml config --no-env-resolution --quiet
           docker exec -i ${{ job.services.postgres.id }} psql -U postgres -v ON_ERROR_STOP=1 < postgres-init.sql
           go test -race -count=1 -run '(?i)postgres' .
+          ORBITA_TEST_BEHIND=1 go test -race -count=1 -run '(?i)postgres' .
       - name: Build image
         working-directory: native
         run: |
@@ -167,7 +230,7 @@ jobs:
   # The only check the rules of main require: jobs may be renamed or skipped.
   passed:
     name: CI passed
-    needs: [changes, go, sdk, web, docker]
+    needs: [changes, go, vulnerabilities, fuzz, sdk, web, docker]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5

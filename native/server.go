@@ -54,6 +54,10 @@ func (s *server) serve(w http.ResponseWriter, r *http.Request) {
 		q.proxy(w, r, id, prefix)
 		return
 	}
+	if strings.HasPrefix(r.URL.Path, "/ha/") {
+		s.serveMirror(w, r)
+		return
+	}
 	if strings.HasPrefix(r.URL.Path, "/gateway/") {
 		w.Header().Set("Cache-Control", "no-store")
 		if r.Method != "POST" || !q.gatewayAllowed(bearer(r)) {
@@ -62,6 +66,11 @@ func (s *server) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		q.gatewayControl(w, r)
 		return
+	}
+	if q.pg != nil && q.pg.behind != nil && changes(r) {
+		d := &durableWriter{ResponseWriter: w, wait: q.pg.behind.flush}
+		defer d.end()
+		w = d
 	}
 	r = withActor(r)
 	if isS3(r) {
@@ -83,7 +92,7 @@ func (s *server) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		q.record(r, "backup", "", "", "")
-		q.serveBackup(w)
+		q.serveBackup(w, r)
 		return
 	}
 	if strings.HasPrefix(r.URL.Path, "/auth/") {
@@ -162,7 +171,7 @@ func (s *server) serve(w http.ResponseWriter, r *http.Request) {
 		s.serveAgentFile(w, r, strings.TrimPrefix(path, "/agent/"))
 	case r.Method == "GET":
 		servePanel(w, r)
-	case path == "/poll" || path == "/module" || path == "/input" || path == "/config" || path == "/storage/blob":
+	case path == "/poll" || path == "/module" || path == "/engine" || path == "/input" || path == "/config" || path == "/storage/blob":
 		s.agentRequest(w, r)
 	default:
 		s.panelRequest(w, r)
@@ -227,8 +236,8 @@ func (s *server) serveAgentFile(w http.ResponseWriter, r *http.Request, platform
 func (s *server) agentRequest(w http.ResponseWriter, r *http.Request) {
 	q, worker, path := s.queue, s.worker, r.URL.Path
 	key, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-	if !ok || r.Method != "POST" || len(key) > 256 {
-		http.Error(w, "Неверный ключ", 401)
+	if !ok || r.Method != "POST" || len(key) > 256 || !q.knownKey(key, worker) {
+		http.Error(w, "Неверный ключ устройства", 401)
 		return
 	}
 	var p Poll
@@ -274,7 +283,7 @@ func (s *server) agentRequest(w http.ResponseWriter, r *http.Request) {
 		writeReply(w, permits, nil)
 		return
 	case "/config":
-		out := agentConfig{AgentSettings: q.Agents[p.Name], Update: q.updateFor(p.Node), Exchange: q.peerMode(p.Name), Gateways: q.gatewayURLs(), Syncs: q.syncOrders(p.Name), Keep: q.keepOrders(p.Name), Gateway: q.gatewayOrder(p.Name), Programs: q.toolOrders(p.Node)}
+		out := agentConfig{AgentSettings: q.Agents[p.Name], Update: q.updateFor(p.Node, now), Exchange: q.peerMode(p.Name), Gateways: q.gatewayURLs(), Syncs: q.syncOrders(p.Name), Keep: q.keepOrders(p.Name), Gateway: q.gatewayOrder(p.Name), Programs: q.toolOrders(p.Node)}
 		q.Unlock()
 		writeReply(w, out, nil)
 		return
@@ -286,6 +295,10 @@ func (s *server) agentRequest(w http.ResponseWriter, r *http.Request) {
 		return
 	case "/module":
 		q.serveModule(w, r, p, h)
+		return
+	case "/engine":
+		q.Unlock()
+		q.serveEngine(w, r)
 		return
 	}
 	wait := min(time.Duration(p.WaitMS)*time.Millisecond, maxWait)
@@ -601,14 +614,14 @@ func (s *server) submitRequest(w http.ResponseWriter, r *http.Request, user, bos
 	writeReply(w, out, e)
 }
 
-var mimes = map[string]string{"/": "text/html; charset=utf-8", "/connect": "text/html; charset=utf-8", "/connect.js": "text/javascript; charset=utf-8", "/app.js": "text/javascript; charset=utf-8", "/style.css": "text/css; charset=utf-8", "/latin.woff2": "font/woff2", "/cyrillic.woff2": "font/woff2", "/art.js": "text/javascript; charset=utf-8", "/morph.js": "text/javascript; charset=utf-8", "/favicon.svg": "image/svg+xml", "/theme.js": "text/javascript; charset=utf-8", "/hosting.js": "text/javascript; charset=utf-8", "/users.js": "text/javascript; charset=utf-8", "/roles.js": "text/javascript; charset=utf-8", "/storage.js": "text/javascript; charset=utf-8", "/lists.js": "text/javascript; charset=utf-8", "/project.js": "text/javascript; charset=utf-8", "/newtask.js": "text/javascript; charset=utf-8", "/work.js": "text/javascript; charset=utf-8", "/chains.js": "text/javascript; charset=utf-8", "/keep.js": "text/javascript; charset=utf-8", "/files.js": "text/javascript; charset=utf-8", "/settings.js": "text/javascript; charset=utf-8", "/network.js": "text/javascript; charset=utf-8", "/devices.js": "text/javascript; charset=utf-8", "/plugins.js": "text/javascript; charset=utf-8"}
+var mimes = map[string]string{"/": "text/html; charset=utf-8", "/connect": "text/html; charset=utf-8", "/connect.js": "text/javascript; charset=utf-8", "/app.js": "text/javascript; charset=utf-8", "/style.css": "text/css; charset=utf-8", "/latin.woff2": "font/woff2", "/cyrillic.woff2": "font/woff2", "/art.js": "text/javascript; charset=utf-8", "/morph.js": "text/javascript; charset=utf-8", "/favicon.svg": "image/svg+xml", "/theme.js": "text/javascript; charset=utf-8", "/hosting.js": "text/javascript; charset=utf-8", "/users.js": "text/javascript; charset=utf-8", "/roles.js": "text/javascript; charset=utf-8", "/storage.js": "text/javascript; charset=utf-8", "/lists.js": "text/javascript; charset=utf-8", "/project.js": "text/javascript; charset=utf-8", "/newtask.js": "text/javascript; charset=utf-8", "/work.js": "text/javascript; charset=utf-8", "/chains.js": "text/javascript; charset=utf-8", "/studio.js": "text/javascript; charset=utf-8", "/keep.js": "text/javascript; charset=utf-8", "/files.js": "text/javascript; charset=utf-8", "/settings.js": "text/javascript; charset=utf-8", "/network.js": "text/javascript; charset=utf-8", "/devices.js": "text/javascript; charset=utf-8", "/plugins.js": "text/javascript; charset=utf-8"}
 
 // serveModule streams a leased task's WASI module. Called with q locked.
 func (q *queue) serveModule(w http.ResponseWriter, r *http.Request, p Poll, key string) {
 	mod := ""
 	if n := q.nodes[p.Session]; n.Key == key && n.Name == p.Name {
 		id := r.URL.Query().Get("id")
-		if j, ok := q.find(id); ok && (j.Kind == "wasm" || j.Kind == "program" || j.Kind == "build" || j.Kind == "image" && j.Plugin != nil) && q.leases[id].Owner == p.Session {
+		if j, ok := q.find(id); ok && (j.Kind == "wasm" || j.Kind == "program" || j.Kind == "build" || j.Kind == "image" && j.Plugin != nil || len(j.Variants) > 0) && q.leases[id].Owner == p.Session {
 			mod = j.Module
 		}
 	}

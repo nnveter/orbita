@@ -111,6 +111,13 @@ func probes() []probe {
 		{"ruby", [][]string{{"ruby", "--version"}}, nil, nil},
 		{"pandoc", [][]string{{"pandoc", "--version"}}, nil, nil},
 		{"imagemagick", [][]string{{"magick", "--version"}}, nil, nil},
+		{"powershell", [][]string{{"pwsh", "--version"}}, nil, nil},
+	}
+	if runtime.GOOS == "windows" { // elsewhere it is always there
+		p = append([]probe{{"sh", [][]string{{"sh", "--version"}}, nil, nil}}, p...)
+	}
+	if runtime.GOOS == "windows" {
+		p[len(p)-1].commands = append(p[len(p)-1].commands, []string{"powershell", "-NoProfile", "-Command", "$PSVersionTable.PSVersion.ToString()"})
 	}
 	py := [][]string{{"python3", "--version"}, {"python", "--version"}}
 	for v := 8; v <= 15; v++ {
@@ -218,7 +225,7 @@ func findTools(list []probe) map[string][]foundTool {
 				defer cancel()
 				c := exec.CommandContext(ctx, cmd[0], cmd[1:]...)
 				c.WaitDelay = time.Second
-				c.Env = append(os.Environ(), bareAppImage)
+				c.Env = append(cleanEnviron(), bareAppImage)
 				b, err := c.CombinedOutput()
 				if err != nil && len(b) == 0 || ctx.Err() != nil {
 					return
@@ -327,6 +334,85 @@ func pythonFor(j Job) string {
 	return python()
 }
 
+// byteMark begins a file in UTF-8 for programs of Windows.
+const byteMark = "\ufeff"
+
+// powerShell starts a script with the version the task requires. Code of the
+// panel takes the newest one; an uploaded script stays with the PowerShell of
+// Windows it was written for. The first is told to speak UTF-8, without
+// colours, and not to break long lines.
+func powerShell(j Job, file string) []string {
+	args := defaultCommand(file)
+	asked := slices.ContainsFunc(j.Tools, func(t string) bool { n, op, _, _ := parseTool(t); return n == "powershell" && op != "" })
+	if j.Editor != "ps1" && !asked {
+		return args
+	}
+	if f, ok := toolbox.choose(j, "powershell"); ok {
+		args[0] = f.command[0]
+	} else if _, err := exec.LookPath("pwsh"); err == nil {
+		args[0] = "pwsh"
+	}
+	if j.Editor != "ps1" {
+		return args
+	}
+	return append(args[:len(args)-2], "-Command", "$ProgressPreference='SilentlyContinue';if($PSStyle){$PSStyle.OutputRendering='PlainText'};"+
+		"try{[Console]::OutputEncoding=[Console]::InputEncoding=New-Object Text.UTF8Encoding $false}catch{};"+
+		"try{$Host.UI.RawUI.BufferSize=New-Object Management.Automation.Host.Size 500,3000}catch{};& '"+
+		strings.ReplaceAll(file, "'", "''")+"';if(!$?){exit $LASTEXITCODE}")
+}
+
+// scriptError is the line of Node.js or QuickJS that names the error: the
+// last one only tells the version or the place.
+func scriptError(s string) string {
+	lines := strings.Split(strings.ReplaceAll(s, "\r", ""), "\n")
+	for i := len(lines) - 1; i >= 0; i-- {
+		if namedError.MatchString(lines[i]) {
+			return clip(strings.ToValidUTF8(lines[i], "?"), 500)
+		}
+	}
+	return lastLine(s)
+}
+
+var namedError = regexp.MustCompile(`^(Uncaught )?([A-Z][A-Za-z]*)?(Error|Exception)( \[[A-Z_]+\])?(: .|$)`)
+
+// shellError is what a PowerShell script failed with: the last lines of its
+// output only point at the place.
+func shellError(s string) string {
+	lines := strings.Split(strings.ReplaceAll(strings.TrimSpace(s), "\r", ""), "\n")
+	var said []string
+	for i := len(lines) - 1; i >= 0; i-- {
+		l := strings.TrimSpace(lines[i])
+		if rest, ok := strings.CutPrefix(l, "|"); ok { // PowerShell 7 ends with the words
+			if rest = strings.TrimSpace(rest); strings.Trim(rest, "~ ") == "" {
+				break
+			}
+			said = append(said, rest)
+			continue
+		}
+		if len(said) > 0 {
+			break
+		}
+		if shellPlace.MatchString(l) { // Windows PowerShell says them first
+			for i--; i >= 0 && strings.TrimSpace(lines[i]) != ""; i-- {
+				if said = append(said, strings.TrimSpace(lines[i])); shellPath.MatchString(lines[i]) {
+					said = nil // the place itself, too long for one line
+				}
+			}
+			break
+		}
+	}
+	if len(said) == 0 {
+		return lastLine(s)
+	}
+	slices.Reverse(said)
+	return clip(strings.ToValidUTF8(strings.Join(said, " "), "?"), 500)
+}
+
+var (
+	shellPlace = regexp.MustCompile(`\.ps1:\d+ \S+:\d+$`)
+	shellPath  = regexp.MustCompile(`^(?:\S{1,10} )?[A-Za-z]:\\`)
+)
+
 // toolPath replaces the name of a tool by where it was found outside PATH.
 func toolPath(j Job, name string) string {
 	if f, ok := toolbox.choose(j, name); ok && filepath.IsAbs(f.command[0]) {
@@ -364,10 +450,18 @@ func lacksTool(j Job, n Node) string {
 		}
 	}
 	if need := scriptTool(j); need != "" && n.Tools != nil && len(n.Tools[need]) == 0 {
-		return "не установлен " + map[string]string{"python": "Python", "node": "Node.js"}[need]
+		switch {
+		case need == "powershell" && n.OS == "windows": // its own; older agents do not list it
+		case need == "sh" && (n.OS != "windows" || n.Level < freshLevel):
+		default:
+			return "не установлен " + interpreters[need]
+		}
 	}
 	return ""
 }
+
+// interpreters by the names of tools.
+var interpreters = map[string]string{"python": "Python", "node": "Node.js", "powershell": "PowerShell", "sh": "sh (входит, например, в Git для Windows)", "go": "Go", "ruby": "Ruby", "php": "PHP"}
 
 // scriptTool is the interpreter a plain script needs without saying so.
 func scriptTool(j Job) string {
@@ -375,17 +469,37 @@ func scriptTool(j Job) string {
 		return ""
 	}
 	first, _, _ := strings.Cut(strings.TrimSpace(j.Command), " ")
+	file := j.File
+	if j.Entry != "" {
+		file = j.Entry
+	}
 	switch first {
+	case "sh", "ruby", "php", "go":
+		return first
 	case "python", "python3":
 		return "python"
 	case "node", "npm", "npx":
 		return "node"
+	case "powershell", "pwsh":
+		return "powershell"
 	case "":
-		switch strings.ToLower(filepath.Ext(j.File)) {
+		switch strings.ToLower(filepath.Ext(file)) {
+		case ".sh":
+			return "sh"
+		case ".go":
+			return "go"
+		case ".rb":
+			return "ruby"
+		case ".php":
+			return "php"
+		case ".ts":
+			return "node"
 		case ".py":
 			return "python"
 		case ".js":
 			return "node"
+		case ".ps1":
+			return "powershell"
 		}
 	}
 	return ""

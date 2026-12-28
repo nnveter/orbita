@@ -44,7 +44,7 @@ DATA=/var/lib/orbita
 OPT=/opt/orbita
 STATE=$ETC/install.state
 LOG=/var/log/orbita-install.log
-IMAGE=local/cluster-node:1.13.1
+IMAGE=local/cluster-node:1.14.0
 
 ARGS=("$@")
 DRY=0 YES=0 UNINSTALL=0 PURGE=0
@@ -807,7 +807,7 @@ open_log
 run mkdir -p "$ETC" "$DATA" "$OPT"
 run chmod 700 "$ETC"
 run install -m 755 "$BUNDLE/bin/cluster" "$OPT/cluster"
-for f in cluster.exe cluster-linux-arm64 cluster-darwin-arm64 cluster-darwin-amd64 cluster-android-arm64 orbita.apk; do
+for f in cluster.exe cluster-linux-arm64 cluster-darwin-arm64 cluster-darwin-amd64 cluster-android-arm64 orbita.apk agents.sig; do
 	[ -f "$BUNDLE/bin/$f" ] && run install -m 644 "$BUNDLE/bin/$f" "$OPT/$f"
 done
 
@@ -1338,10 +1338,13 @@ After=orbita-main.service
 User=orbita
 EnvironmentFile=$ETC/agent.env
 Environment=ORBITA_WORK_DIR=$DATA/agent
+Environment=ORBITA_ISOLATION=auto
 ExecStart=$DATA/agent/bin/orbita worker -server http://127.0.0.1:$PORT -name $name -cpu max -memory-mib max
 Restart=always
 RestartSec=5
 NoNewPrivileges=true
+# The agent limits CPU and memory of the programs it runs.
+Delegate=yes
 
 [Install]
 WantedBy=multi-user.target

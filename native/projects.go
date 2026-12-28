@@ -204,6 +204,10 @@ type Settings struct {
 	Notify string `json:",omitempty"`
 	// NoAgentUpdates: agents do not update themselves.
 	NoAgentUpdates bool `json:",omitempty"`
+	// NoBackups turns the daily sealed copy of the state off; BackupBucket is
+	// the ID of a bucket that gets it too.
+	NoBackups    bool   `json:",omitempty"`
+	BackupBucket string `json:",omitempty"`
 	// Peer: exchange between devices, "on" for all, "off", or "" as each
 	// agent was started.
 	Peer string `json:",omitempty"`

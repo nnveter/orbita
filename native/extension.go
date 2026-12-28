@@ -26,12 +26,14 @@ type extensionConfig struct {
 	CPU, MiB int // 0: chosen by the extension
 	Version  string
 	Level    int
+	// Engine is the interpreter of JavaScript with its sum.
+	Engine, EngineSum string
 }
 
 // serveExtension sends the archive to the holder of the device's key.
 func (s *server) serveExtension(w http.ResponseWriter, r *http.Request) {
 	q, key, v := s.queue, bearer(r), r.URL.Query()
-	c := extensionConfig{Server: v.Get("server"), Name: v.Get("name"), Key: key, Version: version, Level: agentLevel}
+	c := extensionConfig{Server: v.Get("server"), Name: v.Get("name"), Key: key, Version: version, Level: agentLevel, Engine: engineMark("js"), EngineSum: wasmEngines["js"].Sum}
 	c.CPU, _ = strconv.Atoi(v.Get("cpu"))
 	c.MiB, _ = strconv.Atoi(v.Get("mib"))
 	allowed := false
@@ -102,6 +104,9 @@ func extensionArchive(c extensionConfig, u *url.URL, lang string) ([]byte, error
 		if err := add(f.Name(), data); err != nil {
 			return nil, err
 		}
+	}
+	if err := add("node.js", scriptIn(lang, "node.js", nodeLike)); err != nil {
+		return nil, err
 	}
 	data, err := json.Marshal(c)
 	if err != nil {

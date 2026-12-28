@@ -1,7 +1,9 @@
 // WASI preview 1 for programs that read stdin and write stdout, as the native
-// agent runs them: no files, no network, no environment.
-const EBADF = 8,
+// agent runs them: no network, and no files but those given, only to read.
+const EACCES = 2,
+  EBADF = 8,
   EINVAL = 28,
+  ENOENT = 44,
   ENOSYS = 52,
   ESPIPE = 70;
 const maxOutput = 64 << 10; // as in queue.go
@@ -23,7 +25,21 @@ function sleep(ms) {
   }
 }
 
-export async function runWasi(module, stdin, write) {
+export async function runWasi(module, stdin, write, { args = ['task'], env = [], files } = {}) {
+  const argv = args.map((a) => new TextEncoder().encode(a + '\0'));
+  // Open files by descriptor; 3 is the folder with all of them.
+  const open = new Map(files ? [[3, { dir: true }]] : []);
+  const fileAt = (ptr, len) => {
+    const path = new TextDecoder().decode(area(ptr, len)).split('/').filter((x) => x && x !== '.').join('/');
+    return path === '' ? { dir: true } : Object.hasOwn(files, path) ? { data: files[path], at: 0 } : null;
+  };
+  const sizes = (list, count, size) => (put32(count, list.length), put32(size, list.reduce((n, b) => n + b.length, 0)), 0);
+  const lay = (list, ptrs, buf) => {
+    let at = buf >>> 0;
+    list.forEach((b, i) => (put32((ptrs >>> 0) + 4 * i, at), area(at, b.length).set(b), (at += b.length)));
+    return 0;
+  };
+  const stat = (ptr, f) => (area(ptr, 64).fill(0), view().setUint8((ptr >>> 0) + 16, f.dir ? 3 : 4), put64((ptr >>> 0) + 24, 1n), put64((ptr >>> 0) + 32, BigInt(f.data?.length || 0)), 0);
   let memory,
     read = 0,
     written = 0;
@@ -45,10 +61,10 @@ export async function runWasi(module, stdin, write) {
     }
   };
   const wasi = {
-    args_sizes_get: (argc, size) => (put32(argc, 1), put32(size, 5), 0),
-    args_get: (argv, buf) => (put32(argv, buf >>> 0), area(buf, 5).set(new TextEncoder().encode('task\0')), 0),
-    environ_sizes_get: (count, size) => (put32(count, 0), put32(size, 0), 0),
-    environ_get: () => 0,
+    args_sizes_get: (count, size) => sizes(argv, count, size),
+    args_get: (ptrs, buf) => lay(argv, ptrs, buf),
+    environ_sizes_get: (count, size) => sizes(env, count, size),
+    environ_get: (ptrs, buf) => lay(env, ptrs, buf),
     clock_res_get: (_, ptr) => (put64(ptr, 1000n), 0),
     clock_time_get: (id, _, ptr) => (id < 0 || id > 3 ? EINVAL : (put64(ptr, now(id)), 0)),
     random_get: (ptr, len) => {
@@ -61,12 +77,13 @@ export async function runWasi(module, stdin, write) {
       throw new Exit(code >>> 0);
     },
     fd_read: (fd, iovs, n, out) => {
-      if (fd !== 0) return EBADF;
+      const f = open.get(fd);
+      if (fd !== 0 && !f?.data) return EBADF;
       let total = 0;
       for (const a of vectors(iovs, n)) {
-        const part = stdin.subarray(read, read + a.length);
+        const part = f ? f.data.subarray(f.at, f.at + a.length) : stdin.subarray(read, read + a.length);
         a.set(part);
-        read += part.length;
+        f ? (f.at += part.length) : (read += part.length);
         total += part.length;
       }
       put32(out, total);
@@ -82,19 +99,48 @@ export async function runWasi(module, stdin, write) {
       put32(out, total);
       return 0;
     },
-    fd_close: (fd) => (fd >= 0 && fd <= 2 ? 0 : EBADF),
-    fd_seek: (fd) => (fd >= 0 && fd <= 2 ? ESPIPE : EBADF),
-    fd_tell: (fd) => (fd >= 0 && fd <= 2 ? ESPIPE : EBADF),
+    fd_close: (fd) => (open.delete(fd) || (fd >= 0 && fd <= 2) ? 0 : EBADF),
+    fd_seek: (fd, by, whence, out) => {
+      const f = open.get(fd);
+      if (!f?.data) return fd >= 0 && fd <= 2 ? ESPIPE : EBADF;
+      const at = Number(by) + [0, f.at, f.data.length][whence];
+      if (!(at >= 0)) return EINVAL;
+      put64(out, BigInt((f.at = at)));
+      return 0;
+    },
+    fd_tell: (fd, out) => (open.get(fd)?.data ? (put64(out, BigInt(open.get(fd).at)), 0) : fd >= 0 && fd <= 2 ? ESPIPE : EBADF),
+    path_open: (fd, _, path, len, how, rights, inherit, flags, out) => {
+      if (!open.get(fd)?.dir) return EBADF;
+      const f = fileAt(path, len);
+      if (!f) return how & 1 ? EACCES : ENOENT;
+      if (how & 8) return EACCES;
+      const id = Math.max(3, ...open.keys()) + 1;
+      open.set(id, f);
+      put32(out, id);
+      return 0;
+    },
+    path_filestat_get: (fd, _, path, len, out) => {
+      if (!open.get(fd)?.dir) return EBADF;
+      const f = fileAt(path, len);
+      return f ? stat(out, f) : ENOENT;
+    },
     fd_fdstat_get: (fd, ptr) => {
+      if (open.has(fd)) {
+        area(ptr, 24).fill(0);
+        view().setUint8(ptr >>> 0, open.get(fd).dir ? 3 : 4);
+        put64((ptr >>> 0) + 8, 0x1fffffffn);
+        put64((ptr >>> 0) + 16, 0x1fffffffn);
+        return 0;
+      }
       if (fd < 0 || fd > 2) return EBADF;
       area(ptr, 24).fill(0);
       put64(ptr + 8, fd ? 64n : 2n); // the right to write or to read
       return 0;
     },
-    fd_fdstat_set_flags: (fd) => (fd >= 0 && fd <= 2 ? 0 : EBADF),
-    fd_filestat_get: (fd, ptr) => (fd < 0 || fd > 2 ? EBADF : (area(ptr, 64).fill(0), 0)),
-    fd_prestat_get: () => EBADF,
-    fd_prestat_dir_name: () => EBADF,
+    fd_fdstat_set_flags: (fd) => ((fd >= 0 && fd <= 2) || open.has(fd) ? 0 : EBADF),
+    fd_filestat_get: (fd, ptr) => (open.has(fd) ? stat(ptr, open.get(fd)) : fd < 0 || fd > 2 ? EBADF : (area(ptr, 64).fill(0), 0)),
+    fd_prestat_get: (fd, ptr) => (fd === 3 && files ? (area(ptr, 8).fill(0), put32((ptr >>> 0) + 4, 1), 0) : EBADF),
+    fd_prestat_dir_name: (fd, ptr) => (fd === 3 && files ? (area(ptr, 1).set([47]), 0) : EBADF),
     // Sleeping is a wait for a clock; stdin and stdout are always ready.
     poll_oneoff: (subs, events, n, out) => {
       if (!n) return EINVAL;

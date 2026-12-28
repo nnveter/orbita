@@ -335,6 +335,7 @@ func TestChainGraphIsChecked(t *testing.T) {
 		"нет этапа":      {fmt.Sprintf(stage, "a", "zzz", "x", "")},
 		"уже есть":       {fmt.Sprintf(stage, "a", "", "x", ""), fmt.Sprintf(stage, "a", "", "x", "")},
 		"не связан":      {fmt.Sprintf(stage, "a", "", "x", ""), fmt.Sprintf(stage, "b", "", "x", "${{ stages.a.output }}")},
+		"такого этапа":   {fmt.Sprintf(stage, "a", "", "x", "${{ stages.zzz.output }}")},
 		"yes и no":       {fmt.Sprintf(stage, "a", "", "x", ""), fmt.Sprintf(stage, "b", "a.yes", "x", "")},
 		"одно действие":  {"{id: a}"},
 		"неизвестная ф":  {"{id: a, if: 'system(1)'}"},

@@ -26,7 +26,7 @@ import (
 type Stage struct {
 	ID   string `json:"id"`
 	Name string `json:"name,omitempty"`
-	// Type: task, template, files, merge, condition or notify; by the fields
+	// Type: task, template, files, merge, condition, notify, http or confirm; by the fields
 	// when empty. split, parts and reduce are tasks too: one that writes a
 	// manifest, one that runs its parts and one that joins their results.
 	Type string `json:"type,omitempty"`
@@ -45,6 +45,8 @@ type Stage struct {
 	Merge    *MergeSpec     `json:"merge,omitempty"`
 	If       string         `json:"if,omitempty"`
 	Notify   *NotifySpec    `json:"notify,omitempty"`
+	HTTP     *HTTPSpec      `json:"http,omitempty"`
+	Confirm  *ConfirmSpec   `json:"confirm,omitempty"`
 	// Redo is how many times this stage may send unusable parts of a stage
 	// before it back: it fails and names them in CLUSTER_PROGRESS.
 	Redo int `json:"redo,omitempty"`
@@ -93,6 +95,10 @@ func (s Stage) kind() string {
 		return "condition"
 	case s.Notify != nil:
 		return "notify"
+	case s.HTTP != nil:
+		return "http"
+	case s.Confirm != nil:
+		return "confirm"
 	}
 	return ""
 }
@@ -184,15 +190,15 @@ func (s Spec) checkStages(add func(field, text string)) {
 	for i, x := range s.Stages {
 		at := fmt.Sprintf("stages[%d]", i)
 		n := 0
-		for _, set := range []bool{x.Task != nil, x.Template != "", x.Files != nil, x.Merge != nil, x.If != "", x.Notify != nil} {
+		for _, set := range []bool{x.Task != nil, x.Template != "", x.Files != nil, x.Merge != nil, x.If != "", x.Notify != nil, x.HTTP != nil, x.Confirm != nil} {
 			if set {
 				n++
 			}
 		}
 		if n != 1 {
-			add(at, "укажите одно действие этапа: task, template, files, merge, if или notify")
+			add(at, "укажите одно действие этапа: task, template, files, merge, if, notify, http или confirm")
 		}
-		if x.Type != "" && !slices.Contains([]string{"task", "split", "parts", "reduce", "template", "files", "merge", "condition", "notify"}, x.Type) {
+		if x.Type != "" && !slices.Contains([]string{"task", "split", "parts", "reduce", "template", "files", "merge", "condition", "notify", "http", "confirm"}, x.Type) {
 			add(at+".type", "неизвестный тип этапа")
 		}
 		if slices.Contains([]string{"split", "parts", "reduce"}, x.Type) && x.Task == nil {
@@ -214,8 +220,8 @@ func (s Spec) checkStages(add func(field, text string)) {
 				add(fmt.Sprintf("%s.after[%d]", at, k), "нет этапа «"+id+"»")
 			case id == x.ID:
 				add(fmt.Sprintf("%s.after[%d]", at, k), "этап не может зависеть от самого себя")
-			case branch != "" && (ids[id] != "condition" || branch != "yes" && branch != "no"):
-				add(fmt.Sprintf("%s.after[%d]", at, k), "выходы yes и no есть только у условия")
+			case branch != "" && (ids[id] != "condition" && ids[id] != "confirm" || branch != "yes" && branch != "no"):
+				add(fmt.Sprintf("%s.after[%d]", at, k), "выходы yes и no есть только у условия и подтверждения")
 			case seen[a]:
 				add(fmt.Sprintf("%s.after[%d]", at, k), "этап указан дважды")
 			}
@@ -233,6 +239,12 @@ func (s Spec) checkStages(add func(field, text string)) {
 					add(at+"."+e[0], err.Error())
 				}
 			}
+		}
+		if x.HTTP != nil {
+			x.HTTP.check(at+".http", add)
+		}
+		if x.Confirm != nil {
+			x.Confirm.check(at+".confirm", add)
 		}
 		if f := x.Files; f != nil {
 			if !slices.Contains([]string{"copy", "move", "delete", "write", "list"}, f.Do) {
@@ -270,7 +282,11 @@ func (s Spec) checkStages(add func(field, text string)) {
 		before := ancestors(s.Stages, x.ID)
 		for _, m := range stageRef.FindAllStringSubmatch(string(b), -1) {
 			if !before[m[1]] {
-				add(fmt.Sprintf("stages[%d]", i), "этап берёт данные «"+m[1]+"», но не связан с ним: добавьте связь")
+				why := "этап берёт данные «" + m[1] + "», но не связан с ним: добавьте связь"
+				if !slices.ContainsFunc(s.Stages, func(y Stage) bool { return y.ID == m[1] }) {
+					why = "этап берёт данные «" + m[1] + "», но такого этапа нет"
+				}
+				add(fmt.Sprintf("stages[%d]", i), why)
 				break
 			}
 		}
@@ -290,7 +306,7 @@ func stageText(s Stage) Stage {
 			}
 		}
 		t.Input.Matrix, t.Input.Rows = nil, nil
-		t.Program.Code = "" // may mention anything
+		t.Program.Code, t.Program.Files, t.Program.Systems = "", nil, nil // may mention anything
 		s.Task = &t
 	}
 	return s
@@ -341,6 +357,10 @@ type ChainRun struct {
 	// Pins are the versions of the templates of stages that name none, as
 	// they were when the run began.
 	Pins map[string]int `json:",omitempty"`
+	// Parent is the run and the stage this chain is a stage of, Only the one
+	// stage started with the results of the run From.
+	Parent, ParentStage string `json:",omitempty"`
+	Only, From          string `json:",omitempty"`
 }
 
 // StageRun is the state of a stage: waiting, running, done, failed, skipped
@@ -367,6 +387,14 @@ type StageRun struct {
 	Branch string       `json:",omitempty"`
 	// Continued: it failed, but the chain was told to go on.
 	Continued bool `json:",omitempty"`
+	// Chain is the run of a chain that is this stage.
+	Chain string `json:",omitempty"`
+	// Until is when a confirmation is decided without people; By is who
+	// decided, Status the answer of an HTTP request.
+	Until  int64  `json:",omitempty"`
+	Ask    string `json:",omitempty"` // the question as it was asked
+	By     string `json:",omitempty"`
+	Status int    `json:",omitempty"`
 	// Redone counts how often it has sent parts back by itself.
 	Redone int `json:",omitempty"`
 }
@@ -425,6 +453,7 @@ func (q *queue) newChain(l *launch, also func(*database, []string), now time.Tim
 		name = own("Цепочка")
 	}
 	c := ChainRun{ID: rand.Text(), Name: clipName(name, 120), Owner: l.owner, Text: string(text), Doc: l.doc, Author: l.author, Template: l.template, Version: l.version, Params: l.params,
+		Parent: l.parent, ParentStage: l.parentStage, Only: l.only, From: l.from,
 		Approved: l.approved, Modules: modulesOf(l.node), Event: l.event, Lineage: l.lineage, State: "running", Created: now.Unix(), Started: now.Unix(), Notify: l.spec.Notify, Project: l.project}
 	for _, s := range l.spec.Stages {
 		c.Stages = append(c.Stages, StageRun{ID: s.ID, Name: s.Name, Kind: s.kind(), State: "waiting"})
@@ -432,7 +461,13 @@ func (q *queue) newChain(l *launch, also func(*database, []string), now time.Tim
 	if l.origin != "" {
 		c.Origin = l.origin
 	}
+	if l.given != nil {
+		c.Stages = l.given
+	}
 	for _, s := range l.spec.Stages {
+		if l.only != "" && s.ID != l.only {
+			continue
+		}
 		if s.Template == "" || s.Version != 0 && pluginOf(s.Template) == "" {
 			continue
 		}
@@ -544,7 +579,7 @@ func (q *queue) stageValues(c *ChainRun) map[string]any {
 		if !s.over() {
 			continue
 		}
-		v := map[string]any{"state": s.State, "error": s.Error, "job": s.Job, "output": s.Output, "folder": s.Folder, "branch": s.Branch}
+		v := map[string]any{"status": s.Status, "by": s.By, "state": s.State, "error": s.Error, "job": s.Job, "output": s.Output, "folder": s.Folder, "branch": s.Branch}
 		if s.Folder != "" {
 			v["folder"] = "folder:" + s.Folder
 		}
@@ -672,6 +707,7 @@ func (q *queue) stageReady(c *ChainRun, s Stage) (string, string, error) {
 			return "wait", "", nil
 		}
 		switch {
+		case p.State == "done" && p.Kind == "confirm" && branch == "" && p.Branch == "no": // declined: nothing follows by itself
 		case p.State == "done" && (branch == "" || branch == p.Branch):
 			succeeded++
 		case p.State == "failed" && p.Continued:
@@ -762,6 +798,18 @@ func (q *queue) stepChain(id string, now time.Time) bool {
 	for i, s := range next.Stages {
 		switch s.State {
 		case "running":
+			if s.Chain != "" {
+				if f := q.finishNested(s.Chain, by[s.ID], now); f != nil {
+					set(i, f)
+				}
+				continue
+			}
+			if s.Kind == "confirm" {
+				if s.Until > 0 && now.Unix() >= s.Until {
+					set(i, by[s.ID].Confirm.late(now))
+				}
+				continue
+			}
 			if s.Job == "" {
 				start = append(start, s.ID) // an operation of Main; goes on after a restart
 				continue
@@ -777,6 +825,9 @@ func (q *queue) stepChain(id string, now time.Time) bool {
 			})
 		case "waiting":
 			what, why, err := q.stageReady(&next, by[s.ID])
+			if next.Only == s.ID { // asked for by itself
+				what, err = "run", nil
+			}
 			switch {
 			case err != nil:
 				set(i, func(s *StageRun) { s.State, s.Error, s.Finished = "failed", err.Error(), now.Unix() })
@@ -922,6 +973,10 @@ func (s *StageRun) setOutput(text string) {
 }
 
 func (q *queue) chainFinished(c ChainRun) {
+	if c.Parent != "" {
+		q.kickChains() // its stage is over
+		return
+	}
 	q.stats.Chains++
 	if c.Notify != "" {
 		text := map[string]string{"done": "цепочка завершена", "failed": "цепочка завершилась с ошибкой. " + c.Error}[c.State]
@@ -1088,6 +1143,11 @@ func (q *queue) beginStage(chainID, stageID string) error {
 	case "files", "merge":
 		q.Unlock()
 		return q.stageFiles(run, s, finish)
+	case "http":
+		return q.stageHTTP(run, l, s, finish) // unlocks
+	case "confirm":
+		defer q.Unlock()
+		return q.askPeople(run, s, attempt)
 	case "template":
 		t, v, err := q.templateForRun(s.Template, max(s.Version, run.Pins[s.ID]), run.runsAs())
 		if pluginOf(s.Template) != "" {
@@ -1108,7 +1168,9 @@ func (q *queue) beginStage(chainID, stageID string) error {
 			err = q.expandLaunch(l, tree, dropEmpty(s.Params))
 		}
 		if err == nil && l.spec.Task == nil {
-			err = errors.New("этапом может быть только шаблон задачи, а не цепочки")
+			err = q.beginNested(run, l, s, attempt)
+			q.Unlock()
+			return err
 		}
 		if err != nil {
 			q.Unlock()
@@ -1328,6 +1390,11 @@ func (q *queue) chainAction(action, id, stage, output string, owner *string, now
 			return nil, err
 		}
 		stop(jobs)
+		for _, x := range q.nestedOf(id) {
+			if _, err := q.chainAction(action, x, "", "", nil, now); err != nil && !isBad(err) {
+				return nil, err
+			}
+		}
 		return true, nil
 	case "chain-pause", "chain-resume":
 		if c.State != "running" {
@@ -1342,9 +1409,17 @@ func (q *queue) chainAction(action, id, stage, output string, owner *string, now
 				return nil, err
 			}
 		}
+		for _, x := range q.nestedOf(id) {
+			if _, err := q.chainAction(action, x, "", "", nil, now); err != nil && !isBad(err) {
+				return nil, err
+			}
+		}
 		q.kickChains()
 		return true, nil
 	case "chain-retry":
+		if c.Only != "" && stage != c.Only {
+			return nil, bad("В этом запуске выполняется только один этап. Запустите цепочку целиком")
+		}
 		// The stage and everything that depends on it run again; other
 		// branches keep their results.
 		if c.stage(stage) == nil {
@@ -1367,15 +1442,24 @@ func (q *queue) chainAction(action, id, stage, output string, owner *string, now
 			}
 		}
 		jobs = nil
+		var nested []string
 		for _, s := range c.Stages {
 			if again[s.ID] && s.State == "running" {
 				jobs = append(jobs, s.jobs()...)
+				if s.Chain != "" {
+					nested = append(nested, s.Chain)
+				}
+			}
+		}
+		for _, x := range nested {
+			if _, err := q.chainAction("chain-cancel", x, "", "", nil, now); err != nil && !isBad(err) {
+				return nil, err
 			}
 		}
 		err := q.updateChain(id, func(c *ChainRun) {
 			c.State, c.Finished, c.Error, c.Paused = "running", 0, "", false
 			for i, s := range c.Stages {
-				if again[s.ID] {
+				if again[s.ID] && (c.Only == "" || s.ID == c.Only) {
 					c.Stages[i] = StageRun{ID: s.ID, Name: s.Name, Kind: s.Kind, State: "waiting", Attempt: s.Attempt}
 				}
 			}
@@ -1418,10 +1502,18 @@ func (q *queue) chainAction(action, id, stage, output string, owner *string, now
 			return nil, badAt("Output", "Последующие этапы используют результат этого этапа. Введите значение результата")
 		}
 		tasks := s.jobs()
+		if s.Chain != "" && s.State == "running" {
+			if _, err := q.chainAction("chain-cancel", s.Chain, "", "", nil, now); err != nil && !isBad(err) {
+				return nil, err
+			}
+		}
 		err := q.updateChain(id, func(c *ChainRun) {
 			c.State, c.Finished, c.Error = "running", 0, ""
 			x := c.stage(stage)
-			x.State, x.Error, x.Note, x.Finished, x.Continued, x.Job, x.Jobs = "done", "", "пропущен вручную", now.Unix(), false, "", nil
+			x.State, x.Error, x.Note, x.Finished, x.Continued, x.Job, x.Jobs, x.Chain = "done", "", "пропущен вручную", now.Unix(), false, "", nil, ""
+			if x.Kind == "confirm" {
+				x.Branch = "yes"
+			}
 			if output != "" {
 				x.setOutput(output)
 			}
@@ -1442,7 +1534,16 @@ func (q *queue) chainAction(action, id, stage, output string, owner *string, now
 		if c.State == "running" {
 			return nil, bad("Сначала отмените цепочку")
 		}
-		return true, q.dropChains(map[string]bool{id: true})
+		gone := map[string]bool{id: true}
+		for list := []string{id}; len(list) > 0; list = list[1:] { // with the chains inside
+			for _, x := range q.Chains {
+				if x.Parent == list[0] && x.State != "running" {
+					gone[x.ID] = true
+					list = append(list, x.ID)
+				}
+			}
+		}
+		return true, q.dropChains(gone)
 	}
 	return nil, bad("Неизвестное действие")
 }
@@ -1491,6 +1592,7 @@ type stageView struct {
 	Started   int64    `json:",omitempty"`
 	Finished  int64    `json:",omitempty"`
 	Note      string   `json:",omitempty"`
+	Until     int64    `json:",omitempty"`
 }
 
 type chainView struct {
@@ -1500,6 +1602,8 @@ type chainView struct {
 	Origin                 string `json:",omitempty"`
 	Project                string `json:",omitempty"`
 	Error                  string `json:",omitempty"`
+	Parent                 string `json:",omitempty"`
+	Only                   string `json:",omitempty"`
 	Created                int64
 	Finished               int64 `json:",omitempty"`
 	Stages                 []stageView
@@ -1511,9 +1615,9 @@ func (q *queue) chainViews(owner *string) []chainView {
 		if owner != nil && c.Owner != *owner {
 			continue
 		}
-		v := chainView{ID: c.ID, Name: c.Name, Owner: c.Owner, State: c.State, Paused: c.Paused, Template: c.Template, Origin: c.Origin, Project: c.Project, Error: c.Error, Created: c.Created, Finished: c.Finished}
+		v := chainView{ID: c.ID, Name: c.Name, Owner: c.Owner, State: c.State, Paused: c.Paused, Template: c.Template, Origin: c.Origin, Project: c.Project, Error: c.Error, Parent: c.Parent, Only: c.Only, Created: c.Created, Finished: c.Finished}
 		for _, s := range c.Stages {
-			v.Stages = append(v.Stages, stageView{s.ID, s.State, s.Name, s.Kind, s.Job, s.Jobs, s.Started, s.Finished, s.Note})
+			v.Stages = append(v.Stages, stageView{s.ID, s.State, s.Name, s.Kind, s.Job, s.Jobs, s.Started, s.Finished, s.Note, s.Until})
 		}
 		out = append(out, v)
 	}

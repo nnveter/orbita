@@ -2,24 +2,80 @@
 
 [Русская версия](README.ru.md)
 
-How to install and run Orbita. [Overview and screenshots](https://github.com/nnveter/orbita#screenshots) · [Prebuilt bundle v1.13.1](https://github.com/nnveter/orbita/releases/tag/v1.13.1)
+How to install and run Orbita. [Overview and screenshots](https://github.com/nnveter/orbita#screenshots) · [Prebuilt bundle v1.14.0](https://github.com/nnveter/orbita/releases/tag/v1.14.0)
 
 ## Contents
 
-1. [Overview](#1-overview)
-2. [Installation](#2-installation)
-3. [Web panel](#3-web-panel)
-4. [Distributed computing](#4-distributed-computing)
-5. [Distributed storage](#5-distributed-storage)
-6. [Hosting sites and applications](#6-hosting-sites-and-apps)
-7. [Users and limits](#7-users-and-limits)
-8. [Programming interfaces](#8-programming-interfaces)
-9. [Reference](#9-reference)
-10. [Operation](#10-operation)
-11. [Security](#11-security)
-12. [Limitations](#12-limitations)
-13. [Comparison with other systems](#13-comparison-with-other-systems)
-14. [Development](#14-development)
+- [1. Overview](#1-overview)
+- [2. Installation](#2-installation)
+  - [2.1. Requirements](#21-requirements)
+  - [2.2. Local start on Windows](#22-local-start-on-windows)
+  - [2.3. Main on a server](#23-main-on-a-server)
+  - [2.4. Connecting devices](#24-connecting-devices)
+  - [2.5. Device settings](#25-device-settings)
+  - [2.6. PostgreSQL and moving from JSON](#26-postgresql-and-moving-from-json)
+  - [2.7. Standby Main and gateways](#27-standby-main-and-gateways)
+- [3. Web panel](#3-web-panel)
+  - [3.1. Language](#31-language)
+- [4. Distributed computing](#4-distributed-computing)
+  - [4.1. Creating a task](#41-creating-a-task)
+  - [4.2. Running programs](#42-running-programs)
+  - [4.3. Distribution and scheduling](#43-distribution-and-scheduling)
+  - [4.4. Dependencies, schedules and labels](#44-dependencies-schedules-and-labels)
+  - [4.5. Notifications](#45-notifications)
+  - [4.6. Output files](#46-output-files)
+  - [4.7. Repeating slow parts](#47-repeating-slow-parts)
+  - [4.8. Data exchange between parts](#48-data-exchange-between-parts)
+  - [4.9. Templates and parameters](#49-templates-and-parameters)
+  - [4.10. Chains of stages](#410-chains-of-stages)
+  - [4.11. Descriptions in YAML and JSON](#411-descriptions-in-yaml-and-json)
+  - [4.12. Progress, logs and checkpoints](#412-progress-logs-and-checkpoints)
+  - [4.13. Splitting work with a program](#413-splitting-work-with-a-program)
+  - [4.14. Distributed video processing](#414-distributed-video-processing)
+  - [4.15. Plugins](#415-plugins)
+- [5. Distributed storage](#5-distributed-storage)
+  - [5.1. How the storage works](#51-how-the-storage-works)
+  - [5.2. Working with files](#52-working-with-files)
+  - [5.3. Storage devices and external buckets](#53-storage-devices-and-external-buckets)
+  - [5.4. S3 and the network drive](#54-s3-and-the-network-drive)
+  - [5.5. Command line](#55-command-line)
+  - [5.6. Folder sync](#56-folder-sync)
+  - [5.7. File life cycle](#57-file-life-cycle)
+  - [5.8. Locations](#58-locations)
+  - [5.9. Storage folders inside a task](#59-storage-folders-inside-a-task)
+- [6. Hosting sites and apps](#6-hosting-sites-and-apps)
+  - [6.1. Projects](#61-projects)
+  - [6.2. Addresses and domains](#62-addresses-and-domains)
+  - [6.3. Placement of copies](#63-placement-of-copies)
+  - [6.4. Databases and permanent disks](#64-databases-and-permanent-disks)
+  - [6.5. Docker Compose](#65-docker-compose)
+  - [6.6. Gradual release](#66-gradual-release)
+- [7. Users and limits](#7-users-and-limits)
+  - [7.1. Roles and permissions](#71-roles-and-permissions)
+- [8. Programming interfaces](#8-programming-interfaces)
+  - [8.1. Command line](#81-command-line)
+  - [8.2. Python SDK](#82-python-sdk)
+  - [8.3. HTTP API of the panel](#83-http-api-of-the-panel)
+  - [8.4. GA4GH TES](#84-ga4gh-tes)
+- [9. Reference](#9-reference)
+  - [9.1. cluster main](#91-cluster-main)
+  - [9.2. cluster worker](#92-cluster-worker)
+  - [9.3. cluster submit](#93-cluster-submit)
+  - [9.4. Environment variables](#94-environment-variables)
+  - [9.5. cluster gateway](#95-cluster-gateway)
+- [10. Operation](#10-operation)
+  - [10.1. Maintenance](#101-maintenance)
+  - [10.2. Backups](#102-backups)
+  - [10.3. Monitoring](#103-monitoring)
+  - [10.4. Reliability](#104-reliability)
+- [11. Security](#11-security)
+- [12. Limitations](#12-limitations)
+- [13. Comparison with other systems](#13-comparison-with-other-systems)
+- [14. Development](#14-development)
+  - [14.1. Building and tests](#141-building-and-tests)
+  - [14.2. Structure of the source](#142-structure-of-the-source)
+  - [14.3. Third-party components](#143-third-party-components)
+  - [14.4. Translations](#144-translations)
 
 ---
 
@@ -64,7 +120,7 @@ The panel, messages and commands are available in English and Russian, see [Lang
 
 ### 2.1. Requirements
 
-All commands of this guide are run from the folder with `install.sh` and `start.cmd`. In the [ZIP archive of the release](https://github.com/nnveter/orbita/releases/download/v1.13.1/orbita-1.13.1-amd64.zip) it is the root of the unpacked bundle. In a Git clone, it is the `native` folder, where [the bundle must first be built](#141-building-and-tests).
+All commands of this guide are run from the folder with `install.sh` and `start.cmd`. In the [ZIP archive of the release](https://github.com/nnveter/orbita/releases/download/v1.14.0/orbita-1.14.0-amd64.zip) it is the root of the unpacked bundle. In a Git clone, it is the `native` folder, where [the bundle must first be built](#141-building-and-tests).
 
 | Component | Requirements |
 |---|---|
@@ -73,7 +129,7 @@ All commands of this guide are run from the folder with `install.sh` and `start.
 | Agent | Windows x64, macOS (Apple Silicon and Intel), Linux x86-64 and ARM64, Android (64-bit; the application for Android 8 or newer, or Termux) or a Docker container. Custom code requires its runtimes (python, node and so on); a GPU requires the video card driver; container tasks and projects require Docker |
 | Building from source | Go 1.26.12; Docker to build the image; the Android SDK and a JDK for the Android application |
 
-The prebuilt bundle has `bin/cluster.exe` (Windows), `bin/cluster` (Linux), agents for macOS, Linux ARM64 and Android (`bin/cluster-*`), the Android application `bin/orbita.apk` and the Docker image `bin/cluster-amd64.tar` (`local/cluster-node:1.13.1`). The first start with Compose requires access to the image `postgres:17-alpine` or a local copy of it. The PostgreSQL image is downloaded separately.
+The prebuilt bundle has `bin/cluster.exe` (Windows), `bin/cluster` (Linux), agents for macOS, Linux ARM64 and Android (`bin/cluster-*`), the Android application `bin/orbita.apk` and the Docker image `bin/cluster-amd64.tar` (`local/cluster-node:1.14.0`). The first start with Compose requires access to the image `postgres:17-alpine` or a local copy of it. The PostgreSQL image is downloaded separately.
 
 ### 2.2. Local start on Windows
 
@@ -135,7 +191,7 @@ The **Connect a device** button opens a dialog: first the name, resources and pe
 
 **The Android application** requires Android 8 and a 64-bit ARM processor. Before connecting it shows the address of the cluster, the limits and the permissions; Main must be available over HTTPS. If code is allowed, it runs programs for Android and `sh` scripts; the application has no Python and Node.js, select Termux for them. The application is built for an old API level (28), since Android would otherwise not permit the agent to update itself; Play Protect may therefore display a warning. The QR code and the link contain the device key and must not be disclosed to third parties. If the combined length of the name and the address of Main exceeds the capacity of a QR code, the panel offers a link.
 
-**An agent in a browser** works while the browser is open and runs WebAssembly modules, text search and the computation of π. Code, containers, sites, the video card and data storage are not available to it: such tasks are assigned to other devices. Clicking the icon displays the status and the limits and permits the agent to be enabled or disabled. The name and the limits cannot be changed in the extension: the limits are specified upon connection and in the device settings in the panel. As with an ordinary agent, "All resources" provides all processors and memory except 10% (2 GiB at most); one WebAssembly task can have up to 4 GiB. If the rule "Only encrypted disks" is on, only text search is assigned to the browser. The extension does not update itself: download it again after Main is updated.
+**An agent in a browser** works while the browser is open and runs WebAssembly modules, [scripts in JavaScript](#conversion-to-webassembly), text search and the computation of π. Other code, containers, sites, the video card and data storage are not available to it: such tasks are assigned to other devices. Clicking the icon displays the status and the limits and permits the agent to be enabled or disabled. The name and the limits cannot be changed in the extension: the limits are specified upon connection and in the device settings in the panel. As with an ordinary agent, "All resources" provides all processors and memory except 10% (2 GiB at most); one WebAssembly task can have up to 4 GiB. If the rule "Only encrypted disks" is on, only text search is assigned to the browser. The extension does not update itself: download it again after Main is updated.
 
 **Shared token.** The option "Several devices" issues one token for any number of agents, up to 1000: the same installer, command or extension runs on each. The agent selects its name itself (`-name auto`: the computer name and a random tail) and keeps it in the working folder (in a browser, in the data of the extension). After the first connection the name belongs to the token, and another token cannot take it. The token is shown once. Revoking it on the **Devices** page immediately disconnects all agents using it; an individual device cannot be revoked, and separate keys should therefore be issued for untrusted computers.
 
@@ -147,6 +203,7 @@ The option "Offer all resources" starts the agent with `-cpu max -memory-mib max
 |---|---|---|---|---|---|---|
 | WebAssembly, text search, computing π | yes | yes | yes | yes | yes | yes |
 | Programs and scripts | yes | yes | yes | yes | yes, Python and Node.js in Termux | no |
+| [Scripts in WebAssembly](#conversion-to-webassembly) without permission for code | yes | yes | yes | yes | yes | JavaScript |
 | Hosting, storage, direct exchange, Mesh | yes | yes | yes | yes | yes | no |
 | Docker containers | yes | yes | yes | no | no | no |
 | NVIDIA video card | yes | yes | no | yes, `--gpus all` | no | no |
@@ -169,7 +226,7 @@ docker load -i bin/cluster-amd64.tar
 docker run -d --name orbita-worker --restart unless-stopped --cpus=8 --memory=16g --memory-swap=16g \
   --read-only --tmpfs /tmp:exec,size=2g -v orbita-worker-data:/data -v /etc/machine-id:/etc/host-machine-id:ro \
   --cap-drop=ALL --security-opt=no-new-privileges --env-file worker.env \
-  local/cluster-node:1.13.1 worker -server https://cluster.example.com -name Linux-PC -cpu 8 -memory-mib 16384
+  local/cluster-node:1.14.0 worker -server https://cluster.example.com -name Linux-PC -cpu 8 -memory-mib 16384
 ```
 
 If Main runs on the same computer without Docker, the agent container reaches it at `http://host.docker.internal:PORT`; unencrypted HTTP is allowed only for addresses of this computer (`127.0.0.1`, `localhost`, `host.docker.internal`).
@@ -188,7 +245,7 @@ The **Settings** tab of a device card (Devices, click a row) has all settings of
 - device labels to restrict where tasks run;
 - the physical computer: a common name for agents of one computer if it was not detected. The panel gathers two or more online agents of one computer into a group ("Group 1", "Group 2" or the name given here) and marks it with a tag. A group is managed as a whole: pausing, user access, storage, name, labels and capabilities change at once for all its online agents;
 - the location: the physical site of the device ([5.8](#58-locations));
-- trusted device: tasks with secrets are transferred only to such devices;
+- trusted device: only such devices receive the secrets of tasks and projects, plugin programs without a container and the gateway role; removing the mark moves projects with secrets, revoking the key clears the mark;
 - when the device works: days and hours, minutes without the keyboard and the mouse, not during full-screen programs, a temperature limit, on phones also mains power and Wi-Fi. Outside these conditions, no new tasks are assigned; if so configured, running tasks are also interrupted;
 - reading the program profiles again.
 
@@ -200,31 +257,31 @@ The **Launch settings** button restores the command line options. The **User acc
 
 ### 2.6. PostgreSQL and moving from JSON
 
-**Updating from 1.7, 1.8, 1.9, 1.9.1, 1.10.0, 1.10.1, 1.11.0, 1.11.1, 1.12.0, 1.12.1, 1.12.2 or 1.13.0 to 1.13.1**
+**Updating from 1.7, 1.8, 1.9, 1.9.1, 1.10.0, 1.10.1, 1.11.0, 1.11.1, 1.12.0, 1.12.1, 1.12.2, 1.13.0 or 1.13.1 to 1.14.0**
 
 The format of PostgreSQL tables and storage files does not change, new sections are added to the state at the first write. Lists of result files are moved to a separate table `orbita_outputs`: after a return to an earlier version, the files remain in the storage but are not shown for tasks.
 
-1. Save a [backup](#102-backups) and the `*.env` files. Await the completion of active tasks. Verify the SHA-256 and unpack the [1.13.1 bundle](https://github.com/nnveter/orbita/releases/tag/v1.13.1) to a new folder.
+1. Save a [backup](#102-backups) and the `*.env` files. Await the completion of active tasks. Verify the SHA-256 and unpack the [1.14.0 bundle](https://github.com/nnveter/orbita/releases/tag/v1.14.0) to a new folder.
 2. **Linux with the installer.** From the new folder run `sudo bash install.sh --dry-run`, then `sudo bash install.sh` and confirm the update. Without a terminal: `sudo bash install.sh --yes --restart`.
-   **Linux, a service without PostgreSQL.** Main 1.13.1 operates only with a database. Create an empty one and add `--database-env FILE` to both commands, where the file has the single line `ORBITA_DATABASE_URL=postgresql://…`. The state is moved from `jobs.json`, the file itself remains in place.
+   **Linux, a service without PostgreSQL.** Main 1.14.0 operates only with a database. Create an empty one and add `--database-env FILE` to both commands, where the file has the single line `ORBITA_DATABASE_URL=postgresql://…`. The state is moved from `jobs.json`, the file itself remains in place.
    **Windows with Docker Desktop.** Copy all previous `*.env` files to the new folder, including `postgres.env` and `database.env`, keep the Compose volumes and run `start.cmd`.
 3. Verify the version of Main at `/healthz`, the connection of agents and the download of a test file. Agents with automatic updates are updated automatically when they are free of tasks.
 
-Earlier agents operate with Main 1.13.1; however, the accounting of space after a restart, the number of the storage folder and the reopening of the exchange port were corrected in the agent itself, and the agents should therefore also be updated. Those that run in containers are updated with the image. Tasks with new features (preparation, checkpoints, storage folders, several video cards, secrets) require agents 1.9, and the plan states this as the reason. New permissions are not enabled automatically: the owner sets trust, folders for synchronisation, rules and locations. An agent with the old flag `-gpu` offers one video card as before; `-gpus` adds the other cards and other manufacturers.
+Earlier agents operate with Main 1.14.0; however, the accounting of space after a restart, the number of the storage folder and the reopening of the exchange port were corrected in the agent itself, and the agents should therefore also be updated. Those that run in containers are updated with the image. Tasks with new features (preparation, checkpoints, storage folders, several video cards, secrets) require agents 1.9, and stages in Go, with npm libraries and with conversion to WebAssembly require agents 1.14; the plan states this as the reason. New permissions are not enabled automatically: the owner sets trust, folders for synchronisation, rules and locations. An agent with the old flag `-gpu` offers one video card as before; `-gpus` adds the other cards and other manufacturers.
 
-The Linux installer keeps the previous program, keys and state in `/var/backups/orbita`. If Main 1.13.1 does not start, it restores the previous version and the local agent, and the reason remains in `/var/log/orbita-install.log`. The installer does not replace a more recent version with an older bundle. It does not handle a Main in the `-ha` mode: update the controllers manually, the standby ones first and the current leader last.
+The Linux installer keeps the previous program, keys and state in `/var/backups/orbita`. If Main 1.14.0 does not start, it restores the previous version and the local agent, and the reason remains in `/var/log/orbita-install.log`. The installer does not replace a more recent version with an older bundle. It does not handle a Main in the `-ha` mode: update the controllers manually, the standby ones first and the current leader last.
 
-**Reverting to 1.12.0, 1.12.1, 1.12.2 and 1.13.0.** The data format has not changed: stop Main 1.13.1 and start the previous one with the same database.
+**Reverting to 1.12.0, 1.12.1, 1.12.2, 1.13.0 and 1.13.1.** Finish or cancel chains with HTTP requests, approvals and nested chains, and tasks with actions by system and conversion to WebAssembly: the previous Main does not know them and will not open templates that use them. If `ORBITA_MASTER_KEY` is set, give it up first ([section 11](#11-security)). Then stop Main 1.14.0 and start the previous one with the same database. Agents 1.14 accept only signed updates, so install the previous version on them manually; they also work with the previous Main as they are.
 
-**Reverting to 1.11.0 and 1.11.1.** Finish or cancel plugin tasks, stop Main 1.13.1 and start the previous one with the same database. It deletes the saved access of plugins to files and unfinished package installations, and plugins that use features of 1.12 (conditions in `environment.tools`, `params_file`, `variants`) will not work: the versions designed for 1.11 must be restored.
+**Reverting to 1.11.0 and 1.11.1.** Finish or cancel plugin tasks, stop Main 1.14.0 and start the previous one with the same database. It deletes the saved access of plugins to files and unfinished package installations, and plugins that use features of 1.12 (conditions in `environment.tools`, `params_file`, `variants`) will not work: the versions designed for 1.11 must be restored.
 
-**Reverting to 1.10.0 and 1.10.1.** Finish or cancel the tasks of [plugins](https://github.com/nnveter/orbita/blob/v1.13.1/docs/plugins.md): the earlier Main does not know their restrictions. Then stop Main 1.13.1 and start the previous one with the same database. The other data remains, but the records of installed plugins, their settings and GitHub connections are deleted at the first write.
+**Reverting to 1.10.0 and 1.10.1.** Finish or cancel the tasks of [plugins](https://github.com/nnveter/orbita/blob/v1.14.0/docs/plugins.md): the earlier Main does not know their restrictions. Then stop Main 1.14.0 and start the previous one with the same database. The other data remains, but the records of installed plugins, their settings and GitHub connections are deleted at the first write.
 
-**Reverting to 1.9.1.** The data format has not changed: stop Main 1.13.1 and start the previous one with the same database. Wait until video runs with automatic part length (`segment=0`) finish or set the length: 1.9.1 accepts values from 2 seconds.
+**Reverting to 1.9.1.** The data format has not changed: stop Main 1.14.0 and start the previous one with the same database. Wait until video runs with automatic part length (`segment=0`) finish or set the length: 1.9.1 accepts values from 2 seconds.
 
 **Reverting to 1.9.** Tasks, files, projects, secrets and users remain. The first write of 1.9 erases the limits from the "Limits" section, the numbers of storage folders and the records of parts of unfinished chains with splitting; therefore, await their completion. Before reverting, disconnect the S3 buckets shown as folders: 1.9 does not know about them, their files would remain in the list without contents, and the connection settings would be erased. 1.9 writes nothing to the buckets themselves, the objects in them remain.
 
-**Reverting to 1.8.** Stop Main 1.13.1 and start the previous one with the same state: tasks, files, projects and users remain. The first write of 1.8 erases what it does not know: templates, chains, secrets, rules, databases and disks, locations. Therefore, first save a backup from the panel, delete the schedules of templates and stop the containers of managed databases in the panel; their volumes remain on the device. To return to the more recent version with all data, restore that backup.
+**Reverting to 1.8.** Stop Main 1.14.0 and start the previous one with the same state: tasks, files, projects and users remain. The first write of 1.8 erases what it does not know: templates, chains, secrets, rules, databases and disks, locations. Therefore, first save a backup from the panel, delete the schedules of templates and stop the containers of managed databases in the panel; their volumes remain on the device. To return to the more recent version with all data, restore that backup.
 
 Update from 1.6 with this same bundle. No automatic reversion to it is provided. The database format changes when version 1.5 or earlier is updated: reversion requires a backup and an empty schema.
 
@@ -286,9 +343,13 @@ The first process to lock the schema becomes the leader. A standby process waits
 
 The time to switch depends on the failure. After the leader process exits, the standby Main starts to answer in about 1–3 seconds. If the leader's server is without power, frozen or cut off from the database, PostgreSQL releases the lock after 10 seconds of silence, and the switch takes 10–13 seconds. This requires PostgreSQL 14 or newer. A direct connection to the database is required: connection pools in the transaction mode are not supported. The clocks of the servers must be synchronised, or the timeouts of restored tasks will shift.
 
+**Without a shared folder.** With `-state-mirror` (or `ORBITA_STATE_MIRROR=on`) every controller has a `-state` folder of its own, and the standby Main copies the files of the leader every two seconds: results, logs, certificates, the storage buffer. Set the option on all controllers together with `-ha` and `-url`; the controllers must be able to reach each other's addresses, over HTTPS between computers. Tasks and settings are in PostgreSQL and are not lost when the leader changes; of the files, those created in the last seconds before a failure may be missing. A controller that has never copied the files does not take over. Files the new leader does not have stay in `jobs.json.mirror-old` for a week.
+
+**Standby PostgreSQL.** Name several servers in `ORBITA_DATABASE_URL`: `postgresql://orbita:PASSWORD@db-a:5432,db-b:5432/orbita?sslmode=verify-full&target_session_attrs=read-write`. Main connects to the one that accepts writes. PostgreSQL itself maintains the copy: enable synchronous replication (`synchronous_standby_names`), otherwise the last confirmed changes may not reach the copy. Leave the promotion to Patroni or a managed database: two servers must never accept writes at the same time.
+
 Each 5 seconds the leader updates the file `jobs.json.controller.sign` in the shared folder. If a standby Main does not observe these changes for one and a half minutes, it records in the log that the folder is not shared and does not assume control.
 
-The `-ha` mode creates the tables `orbita_ha_identity` and `orbita_ha_claims` and the file `jobs.json.controller`. Keep it with the shared volume. The identity check prevents a start with another folder or with other administrator and shared keys. To change these keys, stop all controllers, create a backup, update the keys on all nodes and clear only the identity row with `DELETE FROM orbita_ha_identity` in the working schema. The Main whose shared volume has been verified must be started first.
+The `-ha` mode creates the tables `orbita_ha_identity` and `orbita_ha_claims` and the file `jobs.json.controller`. Keep it with the shared volume. The identity check prevents a start with another folder or with other administrator and shared keys. To change these keys, stop all controllers, create a backup, update the keys on all nodes, set the previous key in `CLUSTER_ADMIN_TOKEN_OLD` for the first start ([section 11](#11-security)) and clear only the identity row with `DELETE FROM orbita_ha_identity` in the working schema. The Main whose shared volume has been verified must be started first.
 
 Main saves an assignment to the database before it distributes the work. A new leader allows the former agent session 45 seconds to confirm work already assigned. New tasks can be assigned immediately. As before, an agent ends its computations after a long loss of contact. A run may be repeated after a timeout or a failure while the result was being written. External operations of a task must allow a repeat. Changing the leader does not duplicate PostgreSQL itself, the shared volume and the load balancer. Ensure their availability separately.
 
@@ -296,7 +357,7 @@ Main saves an assignment to the database before it distributes the work. A new l
 
 **On a device of the cluster.** Open the device card and click **Designate as a gateway** (or **Network → Add a gateway**), then enter a domain. No further data entry is required: the device receives the key and the addresses of controllers from Main, opens ports 80 and 443, and obtains and renews a Let's Encrypt certificate for its domain, for confirmed domains and for subdomains of projects, while hosting agents connect to it automatically. The window shows the state of four steps (the DNS record, ports, certificate, access from the internet) and suggests what is missing. The owner of the domain creates the DNS record; Main checks it each 20 seconds and only then requests a certificate.
 
-A device with Windows, Linux or macOS is suitable if it has a public address (or ports 80 and 443 are forwarded on the router) and the ports are free. If an agent on Linux does not run as root, the panel displays a command that permits it to use these ports. For an agent in a container ports 80 and 443 are published separately. Decrypted requests of the visitors of all sites pass through a gateway; a trusted device should therefore be selected. The gateway key operates only together with the device key and its domain. One device serves one domain. Gateways on devices obtain certificates through Main: it stores them in encrypted form in the folder `jobs.json.certificates` next to the state, and a copy is located in the subfolder `gateway` of the agent's working folder.
+A device with Windows, Linux or macOS is suitable if it has a public address (or ports 80 and 443 are forwarded on the router) and the ports are free. If an agent on Linux does not run as root, the panel displays a command that permits it to use these ports. For an agent in a container ports 80 and 443 are published separately. Decrypted requests of the visitors of all sites pass through a gateway, therefore only a device marked as a **Trusted device** can become one. Gateways created before this rule keep working, and the panel displays a warning. A gateway receives only the certificates of projects and of its own domain. The gateway key operates only together with the device key and its domain. One device serves one domain. Gateways on devices obtain certificates through Main: it stores them in encrypted form in the folder `jobs.json.certificates` next to the state, and a copy is located in the subfolder `gateway` of the agent's working folder.
 
 **Several gateways for one site.** For a project domain the panel offers A records for all running gateways simultaneously. The gateway used by a visitor is determined by DNS; if one gateway does not respond, the browser contacts another. A single certificate of the domain is shared by all gateways: any of them obtains it, the others receive it in its issued form, and each of them responds to the Let's Encrypt verification. If a record for one of the gateways is missing, the domains page of the project shows it. Create the same records `*.domain` for subdomains of projects: the values are in **Settings → Hosting**. Gateways started by the script on a separate server obtain certificates through Caddy independently and are not included in these recommendations.
 
@@ -373,9 +434,9 @@ In the quick start, the action is selected first:
 | Find text | Counts lines or matches in storage files or in pasted text |
 | Check the cluster | Distributed computation of π |
 
-**The program** is typed directly into the form (Python, JavaScript, Shell), uploaded as a file (`.py`, `.js`, `.sh`, `.exe`, a `.wasm` module, a zip archive of a project with a launch command), taken from a GitHub repository (branch, tag or commit; the exact commit is saved in the task), given as a container image from a registry or selected from the programs described by the owner of the device. The data is passed to stdin; it can also be inserted into the command as arguments: `{input}` is the whole line, `{1}`, `{2}` are its columns (separated by a tab, semicolon, comma or space), for example `python main.py --lr {1} --batch {2}`.
+**The program** is typed directly into the form ([eight languages](#languages-and-source-files)), uploaded as a file (`.py`, `.js`, `.sh`, `.ps1`, `.exe`, a `.wasm` module, a zip archive of a project with a launch command), taken from a GitHub repository (branch, tag or commit), given as a container image from a registry or selected from the programs described by the owner of the device. The data is passed to stdin; it can also be inserted into the command as arguments: `{input}` is the whole line, `{1}`, `{2}` are its columns (separated by a tab, semicolon, comma or space), for example `python main.py --lr {1} --batch {2}`.
 
-**Python libraries** are listed in a separate field (`numpy pandas==2.2.*` or `requirements.txt` from the archive) and are installed on a device once. **Files next to the program** (a model, table or scene) are taken from the storage or from the computer: a single script opens them by name, in a container they are in `/input`, for the rest the folder is in `CLUSTER_FILES`. A device keeps them in its cache; therefore, a hundred runs download a file once.
+**Files next to the program** (a model, table or scene) are taken from the storage or from the computer: a script opens them by name, in a container they are in `/input`, for the rest the folder is in `CLUSTER_FILES`. A device keeps them in its cache; therefore, a hundred runs download a file once. The value `requirements.txt` in the field of libraries installs the dependencies of the project archive.
 
 **Results** of several runs are added up, joined in order, collected into a JSON list or a CSV table with parameters, or remain separate tasks. **Resources** are selected from predefined sizes or specified exactly; for a video card, the amount of video memory is specified, and several tasks then share one card. Without the amount a task takes the whole card.
 
@@ -383,7 +444,9 @@ On the right is the plan, which Main creates by the same rules as at launch: how
 
 ### 4.2. Running programs
 
-A program reads its input from stdin and writes the result to stdout; stderr is included in the result. These variables are available:
+A program reads its input from stdin and writes the result to stdout; stderr is included in the result. The output of a program with a single run is shown on the task card in real time.
+
+The program has the variables:
 
 | Variable | Value |
 |---|---|
@@ -391,6 +454,8 @@ A program reads its input from stdin and writes the result to stdout; stderr is 
 | `CLUSTER_CPU`, `CLUSTER_MEMORY_MIB` | Resources given |
 | `CLUSTER_TMP` | Temporary folder of the run |
 | `CLUSTER_OUTPUT` | Folder for output files (`/output` in a container) |
+| `CLUSTER_WASM` | `1` if the program [runs in WebAssembly](#conversion-to-webassembly) |
+| `CLUSTER_TRIAL` | `1` in a trial run |
 | `PARAM_NAME` | Value of a parameter of a template or sweep |
 | `CLUSTER_PROGRESS` | File to which the program appends JSON lines about its progress ([4.12](#412-progress-logs-and-checkpoints)) |
 | `CLUSTER_CHECKPOINTS`, `CLUSTER_RESTORE` | Folder for new checkpoints and the folder with the latest ready one |
@@ -404,7 +469,18 @@ A program reads its input from stdin and writes the result to stdout; stderr is 
 | `CUDA_VISIBLE_DEVICES`, `ROCR_VISIBLE_DEVICES` or `HIP_VISIBLE_DEVICES`, `ZE_AFFINITY_MASK` | Cards given, for CUDA, ROCm and oneAPI |
 | `CLUSTER_MESH_URL`, `CLUSTER_MESH_TOKEN`, `CLUSTER_PARTS` | Data exchange between parts ([4.8](#48-data-exchange-between-parts)) |
 
-**Uploaded code** runs only on agents with `-allow-code`. For a single file, the command is determined automatically; for a project archive, a command is specified, for example `python -m app.main`, which runs in the folder of the unpacked project. The agent unpacks a project once for all parts. Install dependencies on the device or include them in the archive.
+#### Program sources
+
+| Source | YAML field | Conditions |
+|---|---|---|
+| Code from the editor | `code`, `language`, `files` | An agent with `-allow-code` and the interpreter installed, or [conversion to WebAssembly](#conversion-to-webassembly) |
+| File or project archive | `file`, `command` | An agent with `-allow-code`. An archive needs a command, for example `python -m app.main`; it runs in the folder of the unpacked project |
+| GitHub repository | `git`, `command` | The same; the exact commit is saved in the task |
+| WebAssembly module | `file` with the extension `.wasm` | Any agent, including the browser extension |
+| Container image | `image`, `args` | An agent with `-allow-docker` and `-allow-code` |
+| Program of a device | `profile` | A profile described by the owner of the device |
+
+The agent unpacks a project once for all parts. An image is pulled from a registry at the first run and is executed with the limits `--cpus`, `--memory` and a number of processes.
 
 **Programs of a device (profiles)** are described by its owner in JSON and connected with `-profiles`:
 
@@ -414,15 +490,63 @@ A program reads its input from stdin and writes the result to stdout; stderr is 
 }
 ```
 
-**WebAssembly.** The wazero runtime does not provide a module with folders, sockets or variables of the host; linear memory is limited to 4096 MiB and to the budget of the task. An example of a module in Go is provided in `examples/sum`.
+#### Languages and source files
 
-**Container images** run on devices with Docker (an agent with `-allow-docker` and `-allow-code`) with the limits `--cpus`, `--memory` and a number of processes; the image is pulled from a registry at the first run.
+| Language | `language` | File | Executed by |
+|---|---|---|---|
+| Python | `py` | `main.py` | `python3` or `python`; a version is set by the requirement `python>=3.12` |
+| JavaScript | `js` | `main.js` | Node.js |
+| TypeScript | `ts` | `main.ts` | Node.js 22.6 or newer; types are removed without checking |
+| Shell | `sh` | `main.sh` | `sh`; on Windows if it is installed, for example with Git |
+| PowerShell | `ps1` | `main.ps1` | The newest installed version: `pwsh`, or on Windows without it Windows PowerShell 5.1. A version is set by the requirement `powershell>=7` |
+| Go | `go` | `main.go` | Built on the device, once for each version of the code |
+| Ruby | `rb` | `main.rb` | `ruby` |
+| PHP | `php` | `main.php` | `php` |
 
-**GPU.** The flag `-gpus` offers video cards of NVIDIA, AMD, Intel, Apple and other manufacturers: numbers separated by commas, names of manufacturers (`-gpus amd,intel`), `discrete` (discrete cards only) or `all`; the old `-gpu` is the same as `-gpus 0`. The agent writes the numbers of the cards to its log at start: NVIDIA cards are listed first. A task occupies an entire card or specifies an amount of video memory, and then several tasks share one card. Several cards, a model and a card number can be requested. Only the assigned cards are visible to a program: the agent sets the variables of CUDA, ROCm and oneAPI and passes only the assigned devices to a container. The scheduler accounts for video memory, but the driver does not limit the program: it learns its share from `CLUSTER_GPU_MIB` and must observe it itself.
+Only devices with the required interpreter receive a task; the plan states why the others do not. An uploaded `.ps1` file on Windows is run by Windows PowerShell.
+
+**Source files.** A program may consist of several files (up to 100). They are listed in `files` and are available by the usual rules of the language: `import util`, `require('./lib/util')`, `require_relative`. A larger project is uploaded as an archive.
+
+**Libraries** are listed in the field `environment.packages`: as in pip for Python (`numpy pandas==2.2.*`), as in npm for JavaScript and TypeScript (`lodash sharp@^0.33`). They are installed on a device once for each list.
+
+#### Actions by system
+
+One task may perform different actions depending on the operating system of the device. The action given in the program itself is the main one; the list `systems` replaces it on devices with the systems `linux`, `windows`, `darwin` and `android`.
+
+```yaml
+program:
+  language: sh
+  code: uname -a
+  systems:
+    - os: windows
+      language: ps1
+      code: Get-ComputerInfo -Property OsName, OsVersion
+    - {os: darwin, command: sh main.sh --short}      # the same code, another command
+    - {os: android, profile: device-info}            # also image with args
+```
+
+The input, files, resources and the way results are joined are common to all actions. A device that cannot perform the action of its system does not receive the task: the main action is not run instead. Checkpoints are not supported together with `systems`.
+
+#### Conversion to WebAssembly
+
+With the field `convert: wasm`, code in JavaScript and Python also runs on devices that cannot start it in the usual way: programs are not allowed there, or the interpreter is not installed. A device with an interpreter still uses it, which is faster.
+
+| Device | JavaScript | Python |
+|---|---|---|
+| Agent on Windows, Linux, macOS, Android without `-allow-code` | yes | yes |
+| Browser extension | a single file, without attached files and the result folder | no |
+
+The code is not rewritten: an interpreter, QuickJS 0.19 or CPython 3.14, is started in an isolated environment. QuickJS is part of Main; CPython (14 MB) is downloaded by Main from GitHub at the first use and checked against its checksum. Without internet access, the file is placed next to the state of Main manually; its name and address are given in the error message.
+
+A program sees its source files, the files next to the program and the folder `CLUSTER_OUTPUT`; writing does not change the original data. The network, starting other programs, threads, pip and npm libraries, the video card, storage folders and checkpoints are not available. JavaScript has the modules `fs`, `path`, `os`, `util`, `assert`, `readline`, `buffer` and `process`. The variable `CLUSTER_WASM=1` indicates this mode. Python takes a few seconds to start, and longer at the first start on a device.
+
+**WASI modules of your own** receive only stdin and stdout. Linear memory is limited to 4096 MiB and to the budget of the task. An example in Go is provided in `examples/sum`.
+
+#### Video cards
+
+The flag `-gpus` offers video cards of NVIDIA, AMD, Intel, Apple and other manufacturers: numbers separated by commas, names of manufacturers (`-gpus amd,intel`), `discrete` (discrete cards only) or `all`; the old `-gpu` is the same as `-gpus 0`. The agent writes the numbers of the cards to its log at start: NVIDIA cards are listed first. A task occupies an entire card or specifies an amount of video memory, and then several tasks share one card. Several cards, a model and a card number can be requested. Only the assigned cards are visible to a program: the agent sets the variables of CUDA, ROCm and oneAPI and passes only the assigned devices to a container. The scheduler accounts for video memory, but the driver does not limit the program: it learns its share from `CLUSTER_GPU_MIB` and must observe it itself.
 
 **Video card manufacturer.** A task names the manufacturers whose cards its program works with: "Maker of the video card" in the form, `gpu: {vendors: [amd, intel]}` in YAML, `cluster submit -gpu-vendor amd,intel` in the CLI. The values are `nvidia`, `amd`, `intel`, `apple`, `qualcomm`, `moore` or `any`. If no manufacturer is specified, the task receives NVIDIA as before: such programs are usually written for CUDA. Tasks specifying a card model are an exception: any manufacturer is suitable for them. A run with several cards receives cards of one manufacturer, discrete ones before integrated ones. The program determines the assigned card from `CLUSTER_GPU_VENDOR`.
-
-The output of a program with a single run is shown on the task card in real time.
 
 ### 4.3. Distribution and scheduling
 
@@ -494,13 +618,92 @@ The built-in templates: video conversion, [distributed video processing](#414-di
 
 ### 4.10. Chains of stages
 
-A stage of a chain is a program, template, action with files, merge, condition or notification. An arrow means "after"; a condition has two outputs. Conditions are expressions over parameters and results: `stages.count.json.words > 10 && contains(stages.a.output, "ok")`; `when: failure()` runs a stage after a failure, `when: always()` in any case. Results of earlier stages are inserted as `${{ stages.NAME.output }}`, `.json.field`, `.files`.
+A chain is a graph of stages without cycles. A link sets the order of execution: a stage starts after those before it have succeeded. The state of a chain is kept on Main, so it continues after a restart.
 
-The page of a run displays the status of each stage and permits the chain to be suspended and cancelled, repeated from a stage, or a stage to be skipped with its result specified manually. Finished stages are not run again. A chain keeps a full copy of the description and the version numbers of templates selected when it was created: a new version of a template affects neither a chain already started nor a repeat of its stage. A new run takes the new version, an exact repeat the previous one. If access to a template is revoked, the stage ends with an explanation.
+#### Kinds of stages
 
-A stage with `mode: separate` runs its values as separate tasks and is completed when all of them have. If any fails, the stage fails, unless `on_error: continue` is set. Its `output` is a JSON list with the outputs of the tasks in the order of values, `files` are the files of all tasks; the reference `.job` does not work for such a stage. Loops are rejected during the check.
+| Stage | YAML field | Purpose |
+|---|---|---|
+| Program | `task` | Any [program](#42-running-programs) with its own resources, retries and way of joining results |
+| Split, processing and joining of parts | `type: split`, `parts`, `reduce` | [Splitting work with a program](#413-splitting-work-with-a-program) |
+| Template | `template`, `params` | A ready template of a task or a [nested chain](#nested-chains) |
+| Files | `files` | Copying, moving, deleting, writing and listing files of the storage |
+| Merge | `merge` | Joining outputs: `lines` one after another, `json` as a list, `sum` as a sum of numbers |
+| HTTP request | `http` | A [request to an external service](#http-request) |
+| Condition | `if` | A choice between the branches `yes` and `no` |
+| Approval | `confirm` | [Waiting for the decision](#approval) of a user |
+| Notification | `notify` | A message to Telegram, Slack, Mattermost, Discord or a webhook |
 
-A `merge` stage merges outputs of earlier stages of any size: `lines` one after another, `json` as a list, `sum` as a sum of numbers. With the field `to` the result is saved at the given storage path and passed on through `.files`. Without it, a result exceeding 64 KiB is placed in the folder `Full outputs`, and subsequent `merge` stages read it in full.
+Files, merges, requests, conditions, approvals and notifications are handled by Main; they need no devices.
+
+#### Data and conditions
+
+Results of earlier stages are inserted into the fields of later ones:
+
+| Placeholder | Value |
+|---|---|
+| `${{ stages.NAME.output }}`, `.lines` | The output as a whole or by lines |
+| `${{ stages.NAME.json.field }}` | A field of an output in JSON |
+| `${{ stages.NAME.files }}`, `.file`, `.folder` | Files of the result, the first of them, their folder |
+| `${{ stages.NAME.job }}` | A reference to a result of any size, for `input.from` |
+| `${{ stages.NAME.state }}`, `.error`, `.branch`, `.status`, `.by` | State, error, chosen branch, HTTP status code, author of the decision |
+
+Conditions are written as expressions: `stages.count.json.words > 10 && contains(stages.a.output, "ok")`. The field `when: failure()` runs a stage after a failure, `when: always()` in any case, and `on_error: continue` continues the chain after a failure of the stage itself. The outputs of a condition and an approval are referred to as `after: [check.yes]`.
+
+A stage with `mode: separate` runs its values as separate tasks and ends with the last of them. Its `output` is a JSON list with the outputs of the tasks in the order of values; the reference `.job` does not work for such a stage. A `merge` stage with the field `to` saves the result at the given storage path; without it, a result exceeding 64 KiB is placed in the folder `Full outputs`.
+
+#### HTTP request
+
+```yaml
+- id: publish
+  after: [report]
+  http:
+    url: https://example.org/api/reports
+    method: POST                              # by default GET, or POST when there is a body
+    headers: {Authorization: "Bearer {TOKEN}"}
+    secrets: {TOKEN: reports-key}             # replaced in the headers and the body
+    body: '{"text": "${{ stages.report.json.title }}"}'
+    timeout: 30                               # seconds, up to 600
+    retries: 3                                # on network errors, 429 and 5xx
+    to: Answers/report.json                   # save the answer as a file
+```
+
+A status code outside 200–299 is a failure of the stage unless `any_status: true` is set. In a request with a secret, the server address must not contain placeholders. Requests of users are not sent to addresses inside the network. If Main is restarted during a request that changes data, the request is not repeated and the stage ends with an explanation.
+
+#### Approval
+
+```yaml
+- {id: approve, after: [build], confirm: {text: "Publish version ${{ stages.build.output }}?", timeout: 86400, otherwise: no}}
+- {id: deploy, after: [approve], template: deploy-site}
+- {id: cancel, after: [approve.no], notify: {text: The publication was declined}}
+```
+
+The chain waits for the decision of its owner or an administrator; the question is sent to the notification address. After a refusal, only stages linked to the output `no` run. If no decision is made within `timeout`, `otherwise` applies (`no` by default). The author of the decision and the comment are kept in the stage.
+
+#### Nested chains
+
+A `template` stage also runs a template of a chain. The result of such a stage is the output and files of the last stages of the nested chain, or a JSON list when there are several. Suspending and cancelling extend to the nested chain. Chains are nested up to five levels deep; a chain cannot contain itself.
+
+#### Builder and studio
+
+| Action | How |
+|---|---|
+| Add a stage | A double click on an empty place, or a button of the stage bar |
+| Link stages | Dragging from the right edge of a stage; released on an empty place, it creates the next stage |
+| Insert a stage into a link | A click on the link |
+| Open the menu of a stage or a link | The right mouse button or Shift+F10 |
+| Move the diagram | Dragging an empty place, or the middle mouse button |
+| Select several stages | Shift and a click, or a frame |
+
+The **Full screen** button opens the studio. On the left is the tree of stages with their source files and actions by system, and a search by name and code; in the centre, the diagram and a code editor with tabs; on the right, the settings; below, the problems, parameters and progress of a run. A run does not leave the studio: states are shown on the diagram, and an error opens the line of code it came from. Keyboard shortcuts are listed in the **More actions** menu.
+
+**Running a single stage** (Ctrl+Shift+Enter) executes only the selected stage. The results of the stages before it are taken from the latest suitable run, and the other stages are skipped.
+
+**Editing a template** ends with saving a new version or with the button **Finish editing**, which returns to the template without saving or detaches the work from the template. A draft begun before the template was opened is restored.
+
+#### Page of a run
+
+The page shows the state of each stage and allows the chain to be suspended and cancelled, repeated from a stage, or a stage to be skipped with its result specified manually. Finished stages are not run again. A chain keeps a full copy of the description and the version numbers of templates selected when it was created: a new version of a template affects neither a chain already started nor a repeat of its stage. A new run takes the new version, an exact repeat the previous one. If access to a template is revoked, the stage ends with an explanation.
 
 ### 4.11. Descriptions in YAML and JSON
 
@@ -513,7 +716,7 @@ params:
   # labels are names of the options in the same order; more puts it under "Other parameters"
   - {name: format, title: Format, type: list, default: jpg, options: [jpg, webp], labels: [JPEG, WebP], more: true}
 task:
-  program: {file: app, command: python main.py}     # code, file, git, image, profile, search, pi, job
+  program: {file: app, command: python main.py}     # code, file, git, image, profile, search, pi, job; systems, convert
   input: {files: ["${{ params.folder }}"], per_file: true}   # text, values, range, matrix, rows, files, from
   distribute: {merge: lines, keep_going: true}      # merge: sum, lines, json, table, parts
   environment:
@@ -528,7 +731,7 @@ task:
 schedule: {cron: "0 3 * * *", zone: Europe/London, overlap: skip}
 ```
 
-A chain has `stages` with a list of stages (`id`, `name`, `after`, `if`, `when`, `task`, `template`, `files`, `merge`, `notify`) instead of `task`. Unknown fields and type errors are shown with the line number.
+A chain has `stages` with a list of stages (`id`, `name`, `after`, `when`, `on_error` and one action: `task`, `template`, `files`, `merge`, `if`, `notify`, `http` or `confirm`, [4.10](#410-chains-of-stages)) instead of `task`. Unknown fields and type errors are shown with the line number.
 
 `matrix` runs all combinations, `rows` the selected ones: `rows: [{rate: 0.1, size: 16}, {rate: 0.01, size: 64}]`. `distribute.parallel` limits the number of concurrent runs on all devices together, also with `mode: separate` and in scheduled runs.
 
@@ -634,7 +837,7 @@ The agents shared the cores; separate computers were not measured. The analysis,
 
 Plugins add tools and pages of other developers from a GitHub repository or a ZIP archive: wrappers over programs, libraries and models, distributed processing, an interactive interface. A plugin tool is a template `PLUGIN:TOOL`, and it is therefore available in the task catalogue, chains, schedules, rules, the CLI and the API. The **Plugins** section installs, disables, updates and restores versions; programs without a container and WebAssembly run only on trusted devices.
 
-[Plugin guide](https://github.com/nnveter/orbita/blob/v1.13.1/docs/plugins.md): installation, private repositories, development of plugins, the UI SDK, permissions and limitations. An example is `examples/plugins/media-demo`.
+[Plugin guide](https://github.com/nnveter/orbita/blob/v1.14.0/docs/plugins.md): installation, private repositories, development of plugins, the UI SDK, permissions and limitations. An example is `examples/plugins/media-demo`.
 
 ## 5. Distributed storage
 
@@ -998,8 +1201,8 @@ Simple functions of one integer argument (constants, addition, subtraction, mult
 | `POST /status`, `POST /events` | State of the cluster; `/events` is a stream of events, with `?delta=1` only changes are sent after the first state; with `Accept-Encoding: gzip` the stream is compressed |
 | `POST /action` | Actions: `detail`, `why`, `cancel`, `hold`, `release`, `priority`, `repeat`, `repeat-failed`, `continue`, `delete`, `purge`, `schedule`, `schedule-preview`, `schedule-update`, `schedule-run`, `schedule-pause`, `schedule-resume`, `schedule-delete` and the administrator's actions with devices (`configure`, `pause`, `resume`, `issue`, `revoke`, `trust`, `untrust`, `device-rules`, `bench`, `group`), `cluster-settings`, `audit` |
 | `POST /plan` | Plan of a task in the `/submit` format without creating it: runs, devices, reasons for refusal |
-| `POST /work` | Descriptions and everything around them, field `Action`: `launch` (with `Check` or `Trial`), `relaunch`, `parse`, `format`, `export`, `module`, `git`, `schedule`; `templates`, `template`, `template-*`, `diff`; `chain`, `chain-*`; `secrets`, `secret-*`; `rules`, `rule-*`; `logs`, `log-file` (with `Format: "text"`, a stream of plain text), `log-link` (a link to download the log), `attempts`, `series`, `projects`, `compare`, `report`; `syncs`, `sync-*`; `life`, `life-*`. Errors in a description are returned with code 422 and a list `Errors` (`Line`, `Field`, `Text`) |
-| `POST /work`, `plugin-*` and `github-*` | [Plugins](https://github.com/nnveter/orbita/blob/v1.13.1/docs/plugins.md#command-line-and-api) and GitHub connections |
+| `POST /work` | Descriptions and everything around them, field `Action`: `launch` (with `Check` or `Trial`), `relaunch`, `parse`, `format`, `export`, `module`, `git`, `schedule`; `templates`, `template`, `template-*`, `diff`; `chain`, `chain-*` (including `chain-answer`, a decision: `Stage`, `Output` with the value `yes` or `no`, `Note`), `launch` with the field `Only`, a run of one stage on the data of the run `From`; `secrets`, `secret-*`; `rules`, `rule-*`; `logs`, `log-file` (with `Format: "text"`, a stream of plain text), `log-link` (a link to download the log), `attempts`, `series`, `projects`, `compare`, `report`; `syncs`, `sync-*`; `life`, `life-*`. Errors in a description are returned with code 422 and a list `Errors` (`Line`, `Field`, `Text`) |
+| `POST /work`, `plugin-*` and `github-*` | [Plugins](https://github.com/nnveter/orbita/blob/v1.14.0/docs/plugins.md#command-line-and-api) and GitHub connections |
 | `POST /work/hook/ID` | Address of an event rule, authorised with the rule key, repeats are cut off by `Idempotency-Key` |
 | `POST /hosting/keep`, `/hosting/compose` | Databases, disks and backups; plan and publication of a Compose file |
 | `POST /download` | The full result of a task |
@@ -1081,10 +1284,24 @@ Main implements GA4GH Task Execution Service 1.1 at `/ga4gh/tes/v1/`: `GET /serv
 | `ORBITA_REPAIR_MIBPS` | Main | Speed of restoring and balancing in MiB/s. 64 by default, 0 removes the limit. For a local start set it in `main.env` and run `start.cmd` again |
 | `ORBITA_HOSTING_DOMAIN` | Main | Domain for subdomains of projects (the value in the cluster settings takes precedence) |
 | `ORBITA_GITHUB_API` | Main | Address of the GitHub API (for GitHub Enterprise and tests) |
+| `ORBITA_GITHUB_WEB` | Main | Address of the GitHub site (for GitHub Enterprise) |
+| `ORBITA_ACME_DIRECTORY` | gateway | ACME directory instead of Let's Encrypt |
+| `ORBITA_GATEWAY_HTTPS`, `ORBITA_GATEWAY_HTTP` | agent with a gateway | Addresses on which the gateway accepts visitors: `:443` and `:80` by default |
+| `ORBITA_HOST_ADDRS` | agent in a container | Addresses of the computer separated by commas: they are not visible from a container |
 | `ORBITA_WEB_DIR` | Main | Panel folder to develop it without rebuilding |
 | `ORBITA_WORK_DIR` | agent | Working folder (`/data` in the image) |
 | `ORBITA_HWID` | agent | Identifier of the physical computer |
 | `ORBITA_AGENT_DIR` | Main | Folder with agent executables to give to devices |
+| `CLUSTER_ADMIN_TOKEN_OLD` | Main | Previous administrator key, for one start after its change |
+| `ORBITA_MASTER_KEY`, `ORBITA_MASTER_KEY_OLD` | Main | Master key of at least 32 characters and the previous one when it changes (section 11) |
+| `ORBITA_RESET_SECRETS` | Main | `yes` starts without the saved secrets when their key is lost |
+| `ORBITA_BACKUP_PASSWORD` | Main | Password of the daily backups; the administrator key by default |
+| `ORBITA_CGROUPS` | agent | `on` limits programs with cgroup v2 without `Delegate=yes` |
+| `ORBITA_CONTAINER_RIGHTS` | agent | `docker` leaves containers the default rights of Docker |
+| `ORBITA_ISOLATION` | agent | `auto` or `on` isolates programs without a container on Linux (section 11) |
+| `ORBITA_ISOLATION_HIDE`, `ORBITA_TASK_USER` | agent | Additional hidden paths; the user of programs when the agent runs as root |
+| `ORBITA_STATE_MIRROR` | Main | `on` is the same as `-state-mirror`: every controller has a folder of its own |
+| `ORBITA_RELEASE_KEY` | build | Private key for `cluster sign-agents` |
 | `ORBITA_ADMIN_2FA` | Main | `off` disables two-step sign-in at start (to regain access, section 11) |
 
 ### 9.5. `cluster gateway`
@@ -1116,6 +1333,16 @@ The queue can contain up to 1,000,000 waiting and running tasks and parts (**Set
 
 Download a backup in **Settings → System**: it has the state of Main (tasks, placement of parts, users, settings) and **the encryption key of the storage**. Without the key, encrypted data cannot be restored after the loss of the server; the backup should be stored separately from it. Task results (`jobs.json.out.*`), logs and the storage buffer are next to the state file (`/var/lib/orbita` or the volume `orbita_queue`). The data of the storage is on devices and in connected buckets; to keep it safe, use several copies on different computers.
 
+**Daily backup.** Once a day Main saves its encrypted state to the folder `jobs.json.backups`, checks that the copy opens and keeps the last 7. A copy on the same server is of no help if the server is lost: select a connected bucket in **Settings → System → Bucket for backups**. The password is set with `ORBITA_BACKUP_PASSWORD`; without it a copy opens with the administrator key that was current when it was made, so store the key separately. A notification and the metric `orbita_backup_last_success_timestamp_seconds` report failures. Task results and logs are not included.
+
+This command turns a `.backup` file into JSON and checks that it is whole:
+
+```sh
+ORBITA_BACKUP_PASSWORD='…' cluster backup-open orbita-2026-12-28-030000.backup jobs.json
+```
+
+Test a restore on a separate empty database at least once a quarter. For a quick return of the whole database also use `pg_dump`.
+
 **Restoring from JSON.** Stop Main and save the current state separately. Prepare an empty PostgreSQL schema, place a current backup from the panel at the `-state` path and move the previous marker `jobs.json.postgres` to an archive. Start Main with a connection to the prepared schema. A schema already containing data takes precedence over the file. Verify the catalogue and the availability of files before work is resumed. An old snapshot may lack records of parts uploaded later.
 
 ### 10.3. Monitoring
@@ -1140,6 +1367,10 @@ Alerts are also sent without Prometheus: in **Settings → Notifications**, spec
 - Tasks run with reduced priority; intensive computations therefore do not interfere with Main, the agent and sites on the same computer. A copy of a site that stops answering checks in time but still works keeps getting visitors; if it is silent for more than 4 minutes, the agent restarts it.
 - An agent waits for new work up to 5 seconds in one request; therefore, tasks start without a polling delay.
 - Agents of a new version are compatible with Main of the previous version and vice versa; an agent rejects a task of an unknown type and indicates that an update is required.
+- **Slow database.** Main does not hold the queue while PostgreSQL writes: a separate writer saves changes of tasks, and the answer to a request is sent only after the change is written. When the database is slow, only requests that change something take longer; sites, the panel and status requests keep working. If a change cannot be written, the request receives an error and Main restarts from the last written state. Metrics: `orbita_database_waiting_changes`, `orbita_database_write_max_seconds`.
+- **Order of updates.** One device of each platform is updated first. After it has worked for 5 minutes the others follow, at most a fifth at a time. If the first two devices do not come back, the update stops and a notification is sent. An agent starts the downloaded file on trial before the replacement; if the new version fails to reach Main in four starts, the agent restores the previous one and does not install that build again. Returning after a failed start requires that a service, or on Windows the previous process, starts the agent again.
+- **Crash of Main.** The reason is kept in `jobs.json.crash.last` and sent as a notification after the restart. After three crashes within 10 minutes the start is delayed.
+- **Notifications of tasks** are marked as sent after delivery. When Main restarts, a message may arrive twice: tell events apart by `subject`.
 - **Updating agents.** Main provides agents with the checksum of the current agent for their system. An agent of another build, at a moment without running tasks, downloads the new version from Main, checks the checksum, stops the services it hosts and restarts with the same options (on Linux in the same process, on Windows in the same console). Agents in containers are updated with the image; if an agent is not permitted to write to its folder, the panel offers to update it manually. Automatic updates are disabled in "Settings" or with `-auto-update=false`.
 
 ## 11. Security
@@ -1147,12 +1378,21 @@ Alerts are also sent without Prometheus: in **Settings → Notifications**, spec
 - **Keys.** The administrator key provides full access and is not sent to devices. Device keys are issued for each device separately or as a shared token for several and are revoked in the panel. The holder of a shared token can connect any device; therefore, keep it like a password. Main has only hashes. User keys are kept on Main as hashes.
 - **Two-step sign-in.** **Settings → Security** enables two-step sign-in for the administrator: besides the key, a six-digit code from an authenticator application is required (TOTP, RFC 6238: Google Authenticator, Microsoft Authenticator, Aegis and others). The application is connected with a QR code or by entering the key manually; 10 single-use recovery codes are issued. After that the administrator key is not accepted anywhere without a code: neither in the panel nor in the HTTP API, `/metrics`, `/backup`, WebDAV and the command line. The panel exchanges the key and the code for a session (12 hours); a code is accepted once, and after five wrong codes in 5 minutes sign-in is paused. For scripts, the CLI, SDK, Prometheus and WebDAV create **access tokens** (`ot_…`): they are used instead of the administrator key (`CLUSTER_ADMIN_TOKEN`, the WebDAV password), are kept on Main as hashes, are revoked one by one and cannot manage security. "Sign out on all devices" ends the other sessions of the panel. If the phone and the recovery codes are lost, start Main once with the variable `ORBITA_ADMIN_2FA=off`, which turns two-step sign-in off, and then remove the variable. Changing the administrator key ends all sessions and invalidates the secret of the application (the recovery codes remain).
 - **Code on devices.** Uploaded code, builds, images and projects run with the rights of the agent. Enable `-allow-code`, `-allow-hosting` and `-allow-docker` only on trusted devices; access to Docker is equal to administrator rights on the host. Open to users those devices where the agent runs in a container or under a separate account.
-- **Secrets of tasks and projects** are encrypted on Main with the storage key and are sent only to trusted devices for the time of a run. Replacing values in the log is an additional safeguard: a program can print a secret in a changed form.
+- **Scripts in WebAssembly** run even without `-allow-code`: the interpreter works in the wazero runtime, sees only the folder of the task, the files next to the program and the result folder, has no access to the network and starts no programs. The amount written is limited by the disk resource of the task, or 1 GiB without it. Main and the agent verify the runtimes by checksum.
+- **HTTP requests of chains** are sent by Main. A request of a user does not reach addresses inside the network; a request with a secret neither changes the server address nor follows redirects to another server.
+- **Limits of programs on Linux.** Programs and sites without a container are limited in CPU, memory and number of processes with cgroup v2 if control of the groups is delegated to the agent service. New installations enable this; in an existing service add `Delegate=yes` to the `[Service]` section, run `systemctl daemon-reload` and restart the agent. A program that exceeds its memory is stopped.
+- **Containers of tasks and sites** start with `no-new-privileges` and without the rights `NET_RAW`, `MKNOD`, `AUDIT_WRITE`, `SETFCAP`. If an image needs them, set `ORBITA_CONTAINER_RIGHTS=docker` for the agent.
+- **Isolation of programs on Linux.** With `ORBITA_ISOLATION=auto` or `on`, programs, builds and sites without a container write only to the folders of their task and to temporary folders, cannot read the files of the agent and private folders of the user (`~/.ssh`, `~/.aws`, `~/.config` and the like) and cannot see the memory of other processes. If the agent runs as root, a program gets a separate user without rights (61234 or `ORBITA_TASK_USER`). This requires kernel 5.13 with Landlock and a work folder this user can reach, for example `/var/lib/orbita-agent` and not the home folder of root. `on` does not start a program when isolation is unavailable, `auto` starts it as before. New installations enable `auto`; existing agents do not change, because their tasks may write to other folders. `ORBITA_ISOLATION_HIDE` adds hidden paths, separated by colons. The device card shows the state. Network and sockets are not restricted: do not keep the agent in the `docker` group if it runs foreign code without a container.
+- **The key of an agent** is not passed to the programs it starts, and on Linux it is also hidden from programs of the same user. There is no isolation on Windows and macOS: run foreign code there only in containers.
+- **Keys at rest.** Secrets are encrypted with a data key, and the data key with the administrator key or the master key. To change the administrator key, start Main once with the new key in `CLUSTER_ADMIN_TOKEN` and the previous one in `CLUSTER_ADMIN_TOKEN_OLD`, then remove the second variable. Main does not start with a key that does not fit. If the previous key is lost, `ORBITA_RESET_SECRETS=yes` starts Main without the saved secrets: they and two-step sign-in must be set up again.
+- **Master key.** By default the storage key lies unencrypted in PostgreSQL, so a copy of the database together with the data reveals the files. `ORBITA_MASTER_KEY` (create it with `cluster key`) encrypts it; earlier versions of Main do not open such a database. Store the master key separately: without it and without a backup the data cannot be restored. It is changed or given up with `ORBITA_MASTER_KEY_OLD`. In `-ha` mode the key is the same on all controllers.
+- **Signed updates.** Agents built with a public release key install only signed updates, even if Main has been compromised. `cluster release-key` creates the pair. In GitHub save `ORBITA_RELEASE_PUBLIC_KEY` as a variable and `ORBITA_RELEASE_KEY` as a secret of the `release` environment. Losing the private key means updating all agents manually. Without these values builds work as before, unsigned.
+- **Secrets of tasks and projects** are encrypted on Main with the data key and are sent only to trusted devices for the time of a run. Replacing values in the log is an additional safeguard: a program can print a secret in a changed form.
 - **Templates.** Approval of a version permits users without the right to execute custom code to run its code. Verify the code and the devices before approving.
-- **Plugins.** Installing a plugin confirms particular contents by SHA-256 and its permissions. Pages of plugins work in a frame without an origin and network, containers without rights in the system. Programs without a container are executed with the privileges of the agent and only on trusted devices; only plugins of trusted authors should therefore be installed. [More](https://github.com/nnveter/orbita/blob/v1.13.1/docs/plugins.md#security)
+- **Plugins.** Installing a plugin confirms particular contents by SHA-256 and its permissions. Pages of plugins work in a frame without an origin and network, containers without rights in the system. Programs without a container are executed with the privileges of the agent and only on trusted devices; only plugins of trusted authors should therefore be installed. [More](https://github.com/nnveter/orbita/blob/v1.14.0/docs/plugins.md#security)
 - **Isolation of users.** A user without roles has access only to their own tasks, projects and files; their tasks and data are placed only on devices with "User access" enabled. Users' projects at `/s/name/` receive the header `Content-Security-Policy: sandbox`; for full isolation, `ORBITA_HOSTING_DOMAIN` is recommended.
 - **Transport.** Agents require HTTPS; HTTP is allowed only for addresses of this computer. GitHub tokens are stored encrypted; a webhook is checked by its HMAC signature.
-- **Proxy.** Paths of agents: `/poll`, `/module`, `/input`, `/config`, `/agent/*`, `/hosting/sync`, `/hosting/tunnel`, `/hosting/code`, `/hosting/artifact`, `/hosting/buildlog`, `/storage/tunnel`, `/storage/blob`, `/storage/output`, `/mesh/*`. Paths of users: `/`, files of the panel, `/s/*`, `/hosting/*`, `/status`, `/events`, `/submit`, `/action`, `/download`, `/storage/*`, `/ga4gh/tes/v1/*` and project addresses. Other paths (including `/metrics`) can be restricted to a list of administrative addresses.
+- **Proxy.** Paths of agents: `/poll`, `/module`, `/engine`, `/input`, `/config`, `/agent/*`, `/hosting/sync`, `/hosting/tunnel`, `/hosting/code`, `/hosting/artifact`, `/hosting/buildlog`, `/storage/tunnel`, `/storage/blob`, `/storage/output`, `/mesh/*`. Paths of users: `/`, files of the panel, `/s/*`, `/hosting/*`, `/status`, `/events`, `/submit`, `/action`, `/download`, `/storage/*`, `/ga4gh/tes/v1/*` and project addresses. Other paths (including `/metrics`) can be restricted to a list of administrative addresses.
 - **Data.** Files, code and builds in the storage are encrypted with keys of their parts; a device receives the keys only of the parts it processes. While code runs, it is on the disk of the device in unencrypted form, as with any program; the rule "Only encrypted disks" in the settings sends code only to devices with BitLocker, FileVault or LUKS. The administrator of Main has access to all data.
 
 ## 12. Limitations
@@ -1166,6 +1406,9 @@ Alerts are also sent without Prometheus: in **Settings → Notifications**, spec
 | Repository archive / build result / archive of a retention rule | 1 / 2 / 20 GiB, can be changed |
 | Log of one attempt | 8 MiB, up to 1024 in **Settings → General**; over the limit only the beginning is kept |
 | Output on the task card and values of chain stages | the first 64 KiB; the full output is saved as a file |
+| Source files of a program in a description | 100; 512 KiB for the whole description |
+| Nesting depth of chains | 5 |
+| Answer to an HTTP request of a chain | 1 GiB when saved to a file, otherwise the first 64 KiB |
 | Manifest of parts | 16 MiB |
 | Message of the exchange between parts | 8 MiB |
 
@@ -1182,11 +1425,12 @@ Values marked "can be changed" are in **Settings → Limits**.
 - The scheduler accounts for video memory but does not limit the program itself: it learns its share from `CLUSTER_GPU_MIB`. The Alpine base image does not support GPUs.
 - Hosting takes HTTP and WebSocket. Databases and other TCP services are not published outside. No private network exists between applications.
 - The storage catalogue is attached as a file system only on Linux with FUSE, on other systems files are copied before and after the run.
-- Android: containers, databases and the video card are not available; the "power" and "Wi-Fi" conditions require an updated Orbita application and do not work in Termux. The browser extension runs only WebAssembly, text search and the computation of π.
-- A plugin: an archive of up to 64 MiB, up to 256 MiB unpacked, up to 5000 files. Other limitations are in the [guide](https://github.com/nnveter/orbita/blob/v1.13.1/docs/plugins.md#limitations).
+- Android: containers, databases and the video card are not available; the "power" and "Wi-Fi" conditions require an updated Orbita application and do not work in Termux. The browser extension runs only WebAssembly, scripts in JavaScript of a single file, text search and the computation of π.
+- A plugin: an archive of up to 64 MiB, up to 256 MiB unpacked, up to 5000 files. Other limitations are in the [guide](https://github.com/nnveter/orbita/blob/v1.14.0/docs/plugins.md#limitations).
+- Conversion to WebAssembly supports only JavaScript and Python, without the network, libraries and threads; the other limits are listed in [section 4.2](#conversion-to-webassembly).
 - A GitHub rule polls the branch once a minute.
 - Traffic statistics are kept for 24 hours.
-- On Windows resources of programs are limited by a Job Object, in Docker by options of the container; a native program on Linux without a container is itself responsible for keeping to its resources.
+- Resources of programs are limited by a Job Object on Windows, by options of the container in Docker and by cgroup v2 on Linux if it is delegated to the agent. On macOS a program is itself responsible for keeping to its resources.
 - Distributed video processing does not carry over HDR10+ and Dolby Vision profile 7 metadata (HDR10 is kept), does not separate the fields of interlaced video and does not process files without timestamps in parts. The part length is selected once, during the analysis, by the number of places on devices and not by their speed. A break in MPEG-TS and other files without an index is noticed only by read errors.
 
 ## 13. Comparison with other systems
@@ -1219,14 +1463,14 @@ go test ./...                                    # Go tests
 python -B -m unittest discover -s sdk            # SDK tests
 ```
 
-For PostgreSQL integration tests specify the address of a separate test database in `ORBITA_TEST_DATABASE_URL` and run `go test -count=1 -run '(?i)postgres' .`. Tests with a real Docker run with the variable `ORBITA_DOCKER_TEST=1`, MySQL also with `ORBITA_DOCKER_MYSQL=1`. Attaching folders is tested on Linux with `/dev/fuse` and the `SYS_ADMIN` right, otherwise the test is skipped. GitHub Actions runs gofmt, go vet, tests with the race detector on Linux, tests on Windows, PostgreSQL 17 checks, SDK tests on Python 3.10 and 3.13, a check of the panel's JavaScript and a build of the image. To edit the panel without rebuilding, start Main with `ORBITA_WEB_DIR` pointing to the `web` folder.
+For PostgreSQL integration tests specify the address of a separate test database in `ORBITA_TEST_DATABASE_URL` and run `go test -count=1 -run '(?i)postgres' .`. `ORBITA_NPM_TEST=1` checks the installation of npm libraries; `ORBITA_TEST_WASM_PYTHON` is the path to the archive of CPython for WASI, used to test Python in WebAssembly. Tests with a real Docker run with the variable `ORBITA_DOCKER_TEST=1`, MySQL also with `ORBITA_DOCKER_MYSQL=1`. Attaching folders is tested on Linux with `/dev/fuse` and the `SYS_ADMIN` right, otherwise the test is skipped. GitHub Actions runs gofmt, go vet, tests with the race detector on Linux, tests on Windows, PostgreSQL 17 checks, SDK tests on Python 3.10 and 3.13, a check of the panel's JavaScript and a build of the image. To edit the panel without rebuilding, start Main with `ORBITA_WEB_DIR` pointing to the `web` folder.
 
 `go run ./android` builds the Android application from `bin/cluster-android-arm64` and the sources in `android/app`; it requires the Android SDK (build-tools and any platform) and JDK 11 or newer, Gradle is not required. Without them, `build.ps1` skips this step if `bin/orbita.apk` does not yet exist, and the panel offers only Termux. The signing key is created at the first build in `~/.orbita/android.jks` (another file is set with `ORBITA_ANDROID_KEYSTORE`, the password with `ORBITA_ANDROID_KEYSTORE_PASSWORD`). Keep a copy of it: an application signed with another key cannot be installed over the former one.
 
 **Releasing a version.** GitHub Actions builds and publishes a release ([release.yml](https://github.com/nnveter/orbita/blob/main/.github/workflows/release.yml)):
 
 1. Change the version in `queue.go`, in the image tags `local/cluster-node` and in the guides, describe the changes in `docs/releases/vVERSION.md` and merge everything into `main`.
-2. Assign a tag to this commit and push it: `git tag v1.13.1 && git push origin v1.13.1`.
+2. Assign a tag to this commit and push it: `git tag v1.14.0 && git push origin v1.14.0`.
 
 Then all CI checks run, the programs, the Android application, the Docker image and a ZIP with a checksum are built, and the release appears. If the tag does not match the version, is not on `main` or has no description, the release stops. The Android signing key is in the secret `ANDROID_KEYSTORE_BASE64` of the environment `release`, available only to tags `v*`. A manual run builds a trial bundle with a temporary key and publishes nothing.
 
@@ -1256,14 +1500,19 @@ clang --target=wasm32 -O3 -nostdlib -Wl,--no-entry -Wl,--export=_start -Wl,--str
 | `storage.go`, `repair.go`, `inventory.go`, `hwid.go`, `groups.go` | Storing, restoring copies, comparing with devices, identifying computers, actions with a group of agents |
 | `gatewaycerts.go` | Shared certificates of gateways, DNS records for project domains |
 | `gatewaydevice.go` | A gateway on a cluster device: issuing the key, checking DNS and access, running on the agent, certificates |
+| `durable.go`, `statemirror.go` | Writing to PostgreSQL without stopping the queue, a copy of the files for a standby Main |
+| `isolate_*.go` | Isolation of programs on Linux |
+| `sealkeys.go`, `backup.go`, `crash.go` | Data key and master key, daily backups, crashes of Main |
+| `updatetrial.go`, `updatesign.go`, `updatewave.go`, `cgroup_*.go` | Trial and return of an agent, signature, order of updates, limits of programs on Linux |
 | `control.go`, `peernet.go`, `meshlocal.go`, `web/network.js` | State of controllers and gateways, automatic exchange and port checks, Mesh without setup, the Network section |
 | `peerplan.go`, `peer.go` | Choosing a route on Main, direct exchange of encrypted parts and relaying |
 | `hosting.go`, `hostagent.go`, `projects.go`, `container.go`, `github.go`, `build.go`, `buildlog.go` | Hosting, projects, builds, logs |
 | `spec.go`, `params.go`, `launch.go`, `work.go`, `sources.go`, `templates.go`, `templates/` | YAML and JSON descriptions, parameters, launch, `POST /work`, source code for the editor, templates |
-| `plugins.go`, `pluginspec.go`, `pluginrun.go`, `pluginui.go`, `plugingit.go`, `plugincli.go`, `semver.go`, `web/plugins.js`, `web/pluginsdk.js`, `sdk/ui/` | Plugins: life cycle and permissions, package check, running and programs on devices, pages and their calls, GitHub, command line, UI SDK |
-| `chain.go`, `expr.go`, `rules.go`, `schedule.go`, `secrets.go` | Chains, expressions, event rules, schedules, secrets |
+| `plugins.go`, `pluginspec.go`, `pluginrun.go`, `pluginui.go`, `plugingit.go`, `plugincli.go`, `plugindev.go`, `packages*.go`, `privileged_*.go`, `semver.go`, `web/plugins.js`, `web/pluginsdk.js`, `sdk/ui/` | Plugins: life cycle and permissions, package check, running and programs on devices, pages and their calls, GitHub, command line, UI SDK |
+| `chain.go`, `chainprogress.go`, `stages.go`, `expr.go`, `rules.go`, `schedule.go`, `secrets.go` | Chains and their progress; HTTP requests, approvals, nested chains and runs of a single stage; expressions, event rules, schedules, secrets |
 | `plan.go`, `device.go`, `tools.go`, `senses_*.go` | Placement plan, owner's rules and speed, programs and sensors of a device |
 | `parts.go`, `stream.go`, `media.go`, `bench/` | Manifest of parts, results and repeating single parts; reading files by ranges; checking video encoders; speed measurement |
+| `variants.go`, `codelang.go`, `wasmrun.go`, `engines/` | Actions by system and several source files, npm libraries and building Go, running scripts in WebAssembly and the runtimes for it |
 | `runner.go`, `runs.go`, `logexport.go`, `history.go` | Progress of a run on the agent, logs and checkpoints on Main, log export, history and comparison |
 | `sync.go`, `lifecycle.go`, `sites.go`, `mounts*.go` | Synchronisation, life cycle, locations, folders inside tasks |
 | `keep.go`, `keeper.go`, `compose.go`, `rollout.go` | Disks and databases, their upkeep on the agent, Docker Compose, gradual release |
@@ -1279,7 +1528,10 @@ clang --target=wasm32 -O3 -nostdlib -Wl,--no-entry -Wl,--export=_start -Wl,--str
 | `jointoken.go` | Shared tokens of devices, names of agents |
 | `extension.go`, `extension/` | Browser extension: creating the archive, the agent in JavaScript |
 | `watch.go` | Notifications about the state of the cluster |
-| `web/` | Web panel (HTML, CSS, JavaScript without a build); `morph.js` updates blocks without recreating them and is called through `put()` |
+| `web/app.js`, `web/morph.js`, `web/theme.js`, `web/art.js`, `web/connect.js` | Foundation of the panel, updating blocks without recreating them (called through `put()`), theme and language, icons, the connection page |
+| `web/newtask.js`, `web/work.js`, `web/chains.js`, `web/studio.js` | Task form, templates and configuration, the builder and runs of chains, the studio |
+| `web/storage.js`, `web/files.js`, `web/lists.js`, `web/keep.js`, `web/hosting.js`, `web/project.js` | Storage, lists, databases and volumes, hosting |
+| `web/devices.js`, `web/users.js`, `web/roles.js`, `web/settings.js` | Devices, users and roles, settings |
 | `sdk/` | Python SDK |
 | `examples/`, `kernels/` | Examples and built-in WebAssembly modules |
 
@@ -1287,7 +1539,7 @@ clang --target=wasm32 -O3 -nostdlib -Wl,--no-entry -Wl,--export=_start -Wl,--str
 
 The code of Orbita is distributed under the [MIT licence](https://github.com/nnveter/orbita/blob/main/LICENSE). © 2026 nnveter.
 
-The licences of the components used are in the files `LICENSE-Go.txt`, `LICENSE-wazero.txt`, `LICENSE-x-sys.txt`, `LICENSE-x-crypto.txt` (also x/net and x/text), `LICENSE-PostgreSQL-client.txt`, `LICENSE-yaml.txt`, `LICENSE-xz.txt`, `LICENSE-go-fuse.txt` and `LICENSE-Manrope.txt`.
+The licences of the components used are in the files `LICENSE-Go.txt`, `LICENSE-wazero.txt`, `LICENSE-QuickJS.txt`, `LICENSE-x-sys.txt`, `LICENSE-x-crypto.txt` (also x/net and x/text), `LICENSE-PostgreSQL-client.txt`, `LICENSE-yaml.txt`, `LICENSE-xz.txt`, `LICENSE-go-fuse.txt` and `LICENSE-Manrope.txt`. CPython for WebAssembly is downloaded separately and distributed under the PSF licence, which is included in the downloaded archive.
 
 ### 14.4. Translations
 

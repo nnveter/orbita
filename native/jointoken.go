@@ -9,6 +9,7 @@ import (
 	"crypto/subtle"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -67,7 +68,38 @@ func (q *queue) bindDevice(name, hash string) error {
 	db.JoinTokens = slices.Clone(db.JoinTokens)
 	t := &db.JoinTokens[i]
 	t.Devices = append(slices.Clone(t.Devices), name)
+	db.forgetTrust(name) // it was given to whoever had the name before
 	return q.save(db)
+}
+
+// forgetTrust takes back the trust and the gateway of devices whose key is
+// gone: the next one to come under the name may belong to somebody else.
+func (db *database) forgetTrust(names ...string) {
+	agents := maps.Clone(db.Agents)
+	for _, name := range names {
+		if a, ok := agents[name]; ok {
+			a.Trusted, a.Gateway, a.GatewayForce = false, "", false
+			agents[name] = a
+		}
+	}
+	db.Agents = agents
+}
+
+// knownKey tells whether a key opens Main for any device at all. Requests of
+// strangers are refused by it before their bodies are read.
+func (q *queue) knownKey(key, worker string) bool {
+	h := digest([]byte(key))
+	q.Lock()
+	defer q.Unlock()
+	if worker != "" && subtle.ConstantTimeCompare([]byte(key), []byte(worker)) == 1 || q.joinToken(h) >= 0 {
+		return true
+	}
+	for _, own := range q.Keys {
+		if subtle.ConstantTimeCompare([]byte(own), []byte(h)) == 1 {
+			return true
+		}
+	}
+	return false
 }
 
 // kick disconnects the devices and returns their tasks to the queue.
@@ -109,6 +141,7 @@ func (q *queue) joinAction(a request, now time.Time) (any, error) {
 	}
 	devices := db.JoinTokens[i].Devices
 	db.JoinTokens = slices.Delete(db.JoinTokens, i, i+1)
+	db.forgetTrust(devices...)
 	if err := q.save(db); err != nil {
 		return nil, err
 	}

@@ -23,6 +23,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -85,6 +86,10 @@ func privateURL(target string) bool {
 	return err == nil && u.Hostname() != "" && privateHost(u.Hostname())
 }
 
+func insideIP(ip net.IP) bool {
+	return ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsUnspecified()
+}
+
 // privateHost reports names that resolve to addresses inside the network.
 // It asks DNS: never call it with q locked.
 func privateHost(h string) bool {
@@ -95,7 +100,7 @@ func privateHost(h string) bool {
 		return true
 	}
 	for _, ip := range ips {
-		if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsUnspecified() {
+		if insideIP(ip) {
 			return true
 		}
 	}
@@ -185,18 +190,47 @@ var notifyClient = &http.Client{Timeout: 15 * time.Second, CheckRedirect: func(*
 
 // sendNotifications posts a CloudEvent for each finished task that asked
 // for one, retrying three times. Called with q locked.
+// outsideClient reaches only addresses outside the network. The address is
+// checked when connecting: a name that led outside when it was saved may
+// lead inside by now.
+var outsideClient = &http.Client{Timeout: 15 * time.Second, CheckRedirect: notifyClient.CheckRedirect,
+	Transport: &http.Transport{TLSHandshakeTimeout: 10 * time.Second, IdleConnTimeout: time.Minute,
+		DialContext: (&net.Dialer{Timeout: 10 * time.Second, Control: func(_, address string, _ syscall.RawConn) error {
+			host, _, _ := net.SplitHostPort(address)
+			if ip := net.ParseIP(host); ip == nil || insideIP(ip) {
+				return errors.New("внутренний адрес недоступен для уведомлений пользователей")
+			}
+			return nil
+		}}).DialContext}}
+
+// notifier is the client for the notifications of a user, or of the owner of
+// the cluster, who may name any address. Behind a proxy of the server the
+// proxy connects, so there the check on saving has to do.
+func notifier(owner, target string) *http.Client {
+	if owner == "" {
+		return notifyClient
+	}
+	if req, err := http.NewRequest("POST", target, nil); err == nil {
+		if proxy, _ := http.ProxyFromEnvironment(req); proxy != nil {
+			return notifyClient
+		}
+	}
+	return outsideClient
+}
+
 func (q *queue) sendNotifications() {
-	var db *database
 	for i := range q.Jobs {
 		j := &q.Jobs[i]
 		if j.Notify == "" || j.Notified || j.Parent != "" || j.State == "pending" {
 			continue
 		}
-		if db == nil {
-			c := q.edit()
-			db = &c
+		if q.telling[j.ID] {
+			continue
 		}
-		db.touch(i).Notified = true
+		if q.telling == nil {
+			q.telling = map[string]bool{}
+		}
+		q.telling[j.ID] = true
 		out := q.output(*j)
 		if len(out) > 64<<10 {
 			out = out[:64<<10]
@@ -204,14 +238,29 @@ func (q *queue) sendNotifications() {
 		ev := cloudEvent{SpecVersion: "1.0", Type: "org.orbita.task." + j.State, Source: "/orbita/tasks", ID: rand.Text(), Time: time.Now().UTC(),
 			Subject: j.ID, DataContentType: "application/json",
 			Data: map[string]any{"id": j.ID, "name": j.Name, "state": j.State, "error": j.Error, "durationMs": j.DurationMS, "output": strings.ToValidUTF8(out, "?")}}
-		go deliver(j.Notify, ev)
-	}
-	if db != nil {
-		q.save(*db)
+		go func(id, target, owner string) {
+			deliver(target, owner, ev)
+			q.told(id)
+		}(j.ID, j.Notify, j.Owner)
 	}
 }
 
-func deliver(target string, ev cloudEvent) {
+// told marks a notification that was delivered or given up. Until then a
+// restart of Main sends it again: twice is better than never.
+func (q *queue) told(id string) {
+	q.Lock()
+	defer q.Unlock()
+	if i := q.position(id); i >= 0 && q.Jobs[i].State != "pending" { // not started anew
+		db := q.edit()
+		db.touch(i).Notified = true
+		if err := q.save(db); err != nil {
+			log.Printf("notification for task %s: %v", id, err)
+		}
+	}
+	delete(q.telling, id)
+}
+
+func deliver(target, owner string, ev cloudEvent) {
 	body, _ := json.Marshal(ev)
 	for attempt := range 3 {
 		if attempt > 0 {
@@ -222,7 +271,7 @@ func deliver(target string, ev cloudEvent) {
 			return
 		}
 		req.Header.Set("Content-Type", "application/cloudevents+json; charset=utf-8")
-		resp, err := notifyClient.Do(req)
+		resp, err := notifier(owner, target).Do(req)
 		if err == nil {
 			resp.Body.Close()
 			if resp.StatusCode < 300 {
@@ -249,7 +298,9 @@ func runImage(ctx context.Context, run *runner, j Job, stdin io.Reader, out, err
 		"--cpus", fmt.Sprint(j.CPU), "--memory", fmt.Sprintf("%dm", j.MiB), "--memory-swap", fmt.Sprintf("%dm", j.MiB), "--pids-limit", "4096", "--cpu-shares", "256", "--oom-score-adj", "500",
 		"-e", fmt.Sprintf("CLUSTER_PART=%d", j.Index), "-e", "CLUSTER_TASK=" + j.root(), "-e", fmt.Sprintf("CLUSTER_CPU=%d", j.CPU), "-e", fmt.Sprintf("CLUSTER_MEMORY_MIB=%d", j.MiB)}
 	args = append(args, boxCards(j, node)...)
-	if j.Plugin != nil {
+	if j.Plugin == nil { // those of plugins are closed further
+		args = append(args, boxRights()...)
+	} else {
 		box, done, err := boxPlugin(ctx, run, j, node)
 		if err != nil {
 			return err
@@ -265,7 +316,7 @@ func runImage(ctx context.Context, run *runner, j Job, stdin io.Reader, out, err
 		args = append(args, "-e", e)
 	}
 	// Values of secrets stay out of the command line of docker.
-	secretEnv := os.Environ()
+	secretEnv := cleanEnviron()
 	for k, v := range j.SecretEnv {
 		args = append(args, "-e", k)
 		secretEnv = append(secretEnv, k+"="+v)

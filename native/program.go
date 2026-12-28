@@ -95,9 +95,19 @@ func defaultCommand(file string) []string {
 	case ".bat", ".cmd":
 		return []string{"cmd", "/c", file}
 	case ".ps1":
-		return []string{"powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", file}
+		name := "pwsh"
+		if runtime.GOOS == "windows" {
+			name = "powershell"
+		}
+		return []string{name, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", file}
 	case ".js":
 		return []string{"node", file}
+	case ".ts":
+		return append(strings.Fields(codeCommands["ts"]), file)
+	case ".rb":
+		return []string{"ruby", file}
+	case ".php":
+		return []string{"php", file}
 	}
 	return []string{file}
 }
@@ -240,10 +250,20 @@ func runProgram(ctx context.Context, run *runner, m *cachedModule, j Job, stdin 
 	if err != nil {
 		return err
 	}
-	py := pythonFor(j)
-	packages, err := preparePackages(ctx, j.Packages, dir, py, errs)
-	if err != nil {
-		return environmentError{err}
+	py, packages := pythonFor(j), ""
+	switch {
+	case (j.Editor == "js" || j.Editor == "ts") && len(j.Packages) > 0:
+		if dir, err = nodeProject(ctx, j, m.digest, dir, errs); err != nil {
+			return environmentError{err}
+		}
+	default:
+		if packages, err = preparePackages(ctx, j.Packages, dir, py, errs); err != nil {
+			return environmentError{err}
+		}
+	}
+	script := j.File
+	if j.Entry != "" {
+		script = j.Entry
 	}
 	if err := run.restore(ctx); err != nil {
 		return err
@@ -253,7 +273,16 @@ func runProgram(ctx context.Context, run *runner, m *cachedModule, j Job, stdin 
 		return err
 	}
 	if len(args) == 0 {
-		args = defaultCommand(j.File)
+		switch args = defaultCommand(script); {
+		case strings.EqualFold(filepath.Ext(script), ".ps1"):
+			args = powerShell(j, filepath.Join(dir, script))
+		case j.Editor == "go":
+			exe, err := goProgram(ctx, m.digest, dir, j.Folder, errs)
+			if err != nil {
+				return err
+			}
+			args = []string{exe}
+		}
 	}
 	switch args[0] {
 	case "python", "python3", "py", python():
@@ -281,12 +310,12 @@ func runProgram(ctx context.Context, run *runner, m *cachedModule, j Job, stdin 
 	defer os.RemoveAll(tmp)
 	cmd := exec.CommandContext(ctx, args[0], args[1:]...)
 	cmd.Dir = dir
-	if files != "" && !strings.EqualFold(filepath.Ext(j.File), ".zip") {
+	if files != "" && !strings.EqualFold(filepath.Ext(script), ".zip") {
 		// A lone script finds its files right where it runs.
 		cmd.Dir = files
 		for i := range cmd.Args {
-			if i > 0 && cmd.Args[i] == j.File {
-				cmd.Args[i] = filepath.Join(dir, j.File)
+			if i > 0 && cmd.Args[i] == script {
+				cmd.Args[i] = filepath.Join(dir, script)
 			}
 		}
 	}
@@ -297,6 +326,9 @@ func runProgram(ctx context.Context, run *runner, m *cachedModule, j Job, stdin 
 	cmd.Env = append(baseEnv(j), "CLUSTER_TMP="+tmp, "TMP="+tmp, "TEMP="+tmp, "TMPDIR="+tmp,
 		"CLUSTER_PART="+fmt.Sprint(j.Index), "CLUSTER_TASK="+j.ID, "HOME="+tmp, "CLUSTER_OUTPUT="+outDir)
 	cmd.Env = append(append(append(cmd.Env, cardEnv(j, node)...), gpuEnv(j)...), fileEnv(j, files)...)
+	if _, set := j.Env["TERM"]; j.Editor == "ps1" && !set {
+		cmd.Env = append(cmd.Env, "TERM=dumb") // else its errors come with codes of a terminal
+	}
 	if packages != "" {
 		cmd.Env = append(cmd.Env, "PYTHONPATH="+packages, "PATH="+filepath.Join(packages, "bin")+string(os.PathListSeparator)+os.Getenv("PATH"))
 	}
@@ -315,6 +347,14 @@ func runProgram(ctx context.Context, run *runner, m *cachedModule, j Job, stdin 
 	cmd.Env = append(append(cmd.Env, run.env(run.dir)...), run.streams...)
 	drop, err := run.openMounts(ctx, cmd)
 	if err != nil {
+		return err
+	}
+	read := []string{packages, files}
+	if j.Editor == "go" {
+		read = append(read, filepath.Dir(cmd.Path))
+	}
+	if err := isolate(cmd, read, dir, tmp, run.dir, outDir, files); err != nil {
+		drop(false)
 		return err
 	}
 	run.mu.Lock()
@@ -391,6 +431,16 @@ func baseEnv(j Job) []string {
 		}
 	}
 	return env
+}
+
+// cleanEnviron is the environment of the agent without its keys and settings,
+// for programs that run foreign code: installers of packages, docker.
+func cleanEnviron() []string {
+	return slices.DeleteFunc(os.Environ(), func(e string) bool {
+		name, _, _ := strings.Cut(e, "=")
+		name = strings.ToUpper(name)
+		return strings.HasPrefix(name, "CLUSTER_") || strings.HasPrefix(name, "ORBITA_")
+	})
 }
 
 // amount is a resource flag that also accepts "max".
@@ -471,14 +521,7 @@ func agentBinary(platform string) string {
 	if platform == runtime.GOOS+"-"+runtime.GOARCH && exe != "" {
 		return exe
 	}
-	dirs := []string{os.Getenv("ORBITA_AGENT_DIR"), "/opt/orbita", "bin"}
-	if exe != "" {
-		dirs = append(dirs, filepath.Dir(exe), filepath.Join(filepath.Dir(exe), "bin"))
-	}
-	for _, d := range dirs {
-		if d == "" {
-			continue
-		}
+	for _, d := range agentDirs() {
 		p := filepath.Join(d, name)
 		if info, err := os.Stat(p); err == nil && info.Mode().IsRegular() && p != exe {
 			return p
@@ -503,6 +546,9 @@ func serveAgent(w http.ResponseWriter, platform string) {
 	w.Header().Set("Content-Type", "application/octet-stream")
 	if strings.HasSuffix(name, ".apk") {
 		w.Header().Set("Content-Type", "application/vnd.android.package-archive")
+	}
+	if s := agentSignature(platform); s != "" {
+		w.Header().Set(signatureHeader, s)
 	}
 	w.Header().Set("Content-Disposition", `attachment; filename="`+name+`"`)
 	http.ServeContent(w, &http.Request{Method: "GET", Header: http.Header{}}, name, time.Time{}, f)

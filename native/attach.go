@@ -52,7 +52,13 @@ type Attachment struct {
 
 var packageName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*(\[[A-Za-z0-9._,-]+\])?((==|>=|<=|~=|!=|>|<)[A-Za-z0-9.*+!_-]+(,(==|>=|<=|~=|!=|>|<)[A-Za-z0-9.*+!_-]+)*)?$`)
 
-func validPackages(list []string) bool {
+// npmName is a package of npm with a version or a range of them.
+var npmName = regexp.MustCompile(`^(@[a-z0-9][a-z0-9._-]*/)?[a-z0-9][A-Za-z0-9._-]*(@[A-Za-z0-9^~<>=*][A-Za-z0-9.^~<>=*+_-]*)?$`)
+
+func validPackages(list []string, lang string) bool {
+	if lang == "js" || lang == "ts" {
+		return len(list) <= 100 && !slices.ContainsFunc(list, func(p string) bool { return len(p) > 200 || !npmName.MatchString(p) })
+	}
 	return len(list) <= 100 && !slices.ContainsFunc(list, func(p string) bool { return len(p) > 200 || !packageName.MatchString(p) })
 }
 
@@ -422,7 +428,10 @@ func preparePackages(ctx context.Context, list []string, project, py string, out
 		var log bytes.Buffer
 		cmd.Stdout, cmd.Stderr = &log, &log
 		cmd.WaitDelay = 2 * time.Second
-		cmd.Env = append(os.Environ(), "PIP_CACHE_DIR="+filepath.Join(workDir("build-cache"), "pip"))
+		cmd.Env = append(cleanEnviron(), "PIP_CACHE_DIR="+filepath.Join(workDir("build-cache"), "pip"))
+		if err := isolate(cmd, []string{project}, dir, workDir("build-cache")); err != nil {
+			return err
+		}
 		if err := runLow(cmd); err != nil {
 			out.Write(log.Bytes())
 			return fmt.Errorf("не удалось установить библиотеки Python (%s): %w", strings.Join(list, ", "), err)

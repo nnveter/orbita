@@ -20,11 +20,11 @@ import (
 	"time"
 )
 
-const version = "1.13.1"
+const version = "1.14.0"
 
 // agentLevel grows with what agents can do (storage, encryption per chunk,
 // disk encryption reports…); the panel asks to update agents below it.
-const agentLevel = 16
+const agentLevel = 17
 const leaseTTL = 30 * time.Second
 
 // Main fails a leased task once its own timeout plus this grace has elapsed,
@@ -66,7 +66,8 @@ type Task struct {
 	// Command and File describe uploaded code ("program" tasks).
 	Command string `json:",omitempty"`
 	File    string `json:",omitempty"`
-	// Editor is the language of code written in the panel: py, js or sh.
+	// Editor is the language of code written in the panel: py, js, sh or
+	// ps1.
 	Editor string `json:",omitempty"`
 	// Build tasks of hosting projects: folder to build in, folder to pack,
 	// deployment to report to, required OS, environment variables.
@@ -155,7 +156,7 @@ func relPath(p string) bool {
 }
 
 func (t Task) valid() bool {
-	if !t.Resources.valid() || len(t.Name) > 160 || t.Timeout < 0 || t.Timeout > maxTimeout || !validPackages(t.Packages) || t.Target != "" && !safeName.MatchString(t.Target) {
+	if !t.Resources.valid() || len(t.Name) > 160 || t.Timeout < 0 || t.Timeout > maxTimeout || !validPackages(t.Packages, t.Editor) || t.Target != "" && !safeName.MatchString(t.Target) {
 		return false
 	}
 	if t.Retries < 0 || t.Retries > maxCount || t.Priority < -maxPriority || t.Priority > maxPriority || t.DiskMiB < 0 || t.DiskMiB > 1<<30 || t.GPUMiB < 0 || t.GPUMiB > 1<<21 || t.GPUMiB > 0 && !t.GPU {
@@ -167,8 +168,11 @@ func (t Task) valid() bool {
 	case "wasm":
 		return len(t.Module) == 64 && safeName.MatchString(t.Module) && !t.GPU && t.CPU == 1
 	case "local":
-		return safeName.MatchString(t.Profile) && t.Module == ""
+		return safeName.MatchString(t.Profile) && (t.Module == "" || len(t.Variants) > 0 && len(t.Module) == 64)
 	case "program":
+		if len(t.Variants) > maxVariants {
+			return false
+		}
 		return len(t.Module) == 64 && safeName.MatchString(t.Module) && safeName.MatchString(t.File) && len(t.Command) <= 1024 && !strings.ContainsAny(t.Command, "\x00\n\r")
 	case "build":
 		return len(t.Module) == 64 && safeName.MatchString(t.Module) && len(t.Command) <= 4096 && !strings.ContainsRune(t.Command, 0) &&
@@ -188,7 +192,7 @@ func (t Task) valid() bool {
 				return false
 			}
 		}
-		return size <= 1<<20 && (t.Module == "" || t.Plugin != nil && len(t.Module) == 64)
+		return size <= 1<<20 && (t.Module == "" || (t.Plugin != nil || len(t.Variants) > 0) && len(t.Module) == 64)
 	case "fetch":
 		return strings.HasPrefix(t.Input, "http") && len(t.Input) <= 2000 && t.Root != "" && !t.GPU
 	case "grep":
@@ -293,6 +297,8 @@ type Node struct {
 	// NoPeer says why the exchange or its port is off, empty when in order.
 	NoPeer      string `json:",omitempty"`
 	InputStream bool
+	// Engines run scripts in WebAssembly (wasmrun.go).
+	Engines []string `json:",omitempty"`
 	// Storage: the agent keeps chunks of files; ReadsBlobs: its tasks can
 	// read chunks as input.
 	Storage bool `json:",omitempty"`
@@ -318,6 +324,9 @@ type Node struct {
 	// why it cannot update itself, empty when it can.
 	Build    string `json:",omitempty"`
 	NoUpdate string `json:",omitempty"`
+	// Isolation of programs without a container: "on", "off", "failed", or ""
+	// where there is none.
+	Isolation string `json:",omitempty"`
 	// Code is set when the device owner allows uploaded programs.
 	Code bool `json:",omitempty"`
 	// Hosting is set when the device accepts long-running services.
@@ -457,6 +466,8 @@ type database struct {
 	Grants     []Grant           `json:",omitempty"`
 	Shares     []Share           `json:",omitempty"`
 	StorageKey string            `json:",omitempty"`
+	// DataKey seals secrets; it is sealed itself (sealkeys.go).
+	DataKey string `json:",omitempty"`
 	// S3 API: access keys and multipart uploads in progress.
 	S3Keys    []S3Key    `json:",omitempty"`
 	S3Uploads []S3Upload `json:",omitempty"`
@@ -480,6 +491,7 @@ type database struct {
 type counters struct {
 	DirectBytes, RelayBytes                                                         uint64
 	Polls, Results, Failed, Retried, Timeouts, Submitted, Saves, Speculated, Direct uint64
+	SaveMax, LockWait                                                               float64 // the longest write and wait for the queue, seconds
 	SaveSeconds                                                                     float64
 	SavedBytes                                                                      int
 	Chains                                                                          uint64
@@ -566,10 +578,15 @@ type queue struct {
 	pg      *postgresStore
 	catalog *storageCatalog
 	// savedCore is the state PostgreSQL has, without its tables.
-	savedCore   []byte
-	repair      repairState
-	storageWake chan struct{}
-	bufferDirty atomic.Bool
+	savedCore    []byte
+	backups      backupState
+	mirroring    bool // standbys copy the files of this controller
+	mirrorBehind time.Duration
+	waves        map[string]*updateWave // agent updates by platform
+	telling      map[string]bool        // tasks whose notification is on its way
+	repair       repairState
+	storageWake  chan struct{}
+	bufferDirty  atomic.Bool
 	// pendingSeal holds code sealed into Main's buffer but not yet registered
 	// by the repair pass: plain digest -> sealMeta with the chunk name in Of.
 	pendingSeal sync.Map
@@ -705,6 +722,9 @@ func openQueueWithDatabase(file, url string) (*queue, error) {
 			q.pg.close()
 			return nil, err
 		}
+	}
+	if q.pg != nil && startBehind {
+		q.pg.writeBehind()
 	}
 	if q.Shared == nil {
 		q.Shared = map[string]bool{}
@@ -1376,6 +1396,9 @@ func (q *queue) poll(p Poll, now time.Time, key string) ([]Job, error) {
 			assigned[i].Caps = &taskCaps{l.UnpackMiB, l.CheckpointMiB, l.BuildMiB, l.RepoMiB, q.outputsDirect(assigned[i]), slices.Contains([]string{"program", "image", "local", "wasm"}, assigned[i].Kind)}
 			q.deliverSecrets(&assigned[i])
 		}
+		if len(assigned[i].Variants) > 0 {
+			assigned[i], _ = q.fit(assigned[i], p.Node)
+		}
 	}
 	// The agent already has the input of tasks it is running.
 	if len(p.Active) > 0 {
@@ -1486,12 +1509,14 @@ type nodeStatus struct {
 	Name, OS, GPU, Version       string
 	Level                        int
 	Build, NoUpdate              string
+	Isolation                    string `json:",omitempty"`
 	Profiles                     []string
 	Total, Free                  Resources
 	UsedCPU, UsedMiB             float64
 	Seen                         int64
 	Running                      int
 	Paused, GPUFree, InputStream bool
+	Scripts                      []string `json:",omitempty"` // languages it runs in WebAssembly
 	Code, Hosting                bool
 	Replicas                     int
 	DiskMiB, FreeDiskMiB         int
@@ -1586,7 +1611,7 @@ func (q *queue) statusFor(need statusNeed) map[string]any {
 	nodes := map[string]*nodeStatus{}
 	list := []*nodeStatus{}
 	for session, p := range q.nodes {
-		n := &nodeStatus{Name: p.Name, OS: p.OS, GPU: p.GPU, Version: p.Version, Level: p.Level, Build: p.Build, NoUpdate: p.NoUpdate, Profiles: p.Profiles, Total: p.Resources, Free: p.Resources,
+		n := &nodeStatus{Name: p.Name, OS: p.OS, GPU: p.GPU, Version: p.Version, Level: p.Level, Build: p.Build, NoUpdate: p.NoUpdate, Isolation: p.Isolation, Profiles: p.Profiles, Total: p.Resources, Free: p.Resources,
 			UsedCPU: p.UsedCPU, UsedMiB: p.UsedMiB, Seen: p.Seen.Unix(), Paused: q.Paused[p.Name], GPUFree: p.GPU != "", InputStream: p.InputStream, Code: p.Code, Hosting: p.Hosting,
 			DiskMiB: p.DiskMiB, FreeDiskMiB: p.FreeDiskMiB, DiskHeld: q.reservedDisk(session),
 			Capacity: p.Capacity, CapacityDiskMiB: p.CapacityDiskMiB, ConfigRev: p.ConfigRev, CanCode: p.CanCode, CanHosting: p.CanHosting, GPUName: p.GPUName, Builders: p.Builders, Shared: q.Shared[p.Name], Machine: q.machineOf(p.Name), Labels: q.labelsOf(p.Node), DiskCrypt: p.DiskCrypt,
@@ -1613,6 +1638,7 @@ func (q *queue) statusFor(need statusNeed) map[string]any {
 			n.GPUFree = n.GPUFree || !c.Whole && (c.Offered == 0 || c.Held < c.Offered)
 		}
 		n.Tools, n.ToolsAt, n.Senses, n.Bench = p.Tools, p.ToolsAt, p.Senses, p.Bench
+		n.Scripts = scriptsIn(p.Engines)
 		if n.Bench == nil {
 			if b, ok := q.Benches[n.Name]; ok {
 				n.Bench = &b

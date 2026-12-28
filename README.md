@@ -1,7 +1,7 @@
 # Orbita
 
 [![CI](https://github.com/nnveter/orbita/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/nnveter/orbita/actions/workflows/ci.yml)
-[**Download v1.13.1**](https://github.com/nnveter/orbita/releases/tag/v1.13.1) · [Quick start](#quick-start) · [Screenshots](#screenshots) · [Guide](native/README.md) · [Security](SECURITY.md) · [Русский](README.ru.md)
+[**Download v1.14.0**](https://github.com/nnveter/orbita/releases/tag/v1.14.0) · [Quick start](#quick-start) · [Screenshots](#screenshots) · [Guide](native/README.md) · [Security](SECURITY.md) · [Русский](README.ru.md)
 
 Orbita combines computers into a cluster for computing, file storage and hosting. For example, a large CSV can be split by lines, its parts processed on several machines in parallel, and a single report assembled. The cluster is controlled from a browser, the command line or Python.
 
@@ -9,7 +9,7 @@ Orbita combines computers into a cluster for computing, file storage and hosting
 
 The control node, **Main**, distributes work, keeps the catalogue of files and routes requests to sites. **Agents** connect to Main themselves; therefore, they can work behind NAT without incoming ports. Both roles and the web panel are contained in a single executable written in Go. The panel, messages and commands are available in English and Russian.
 
-- **[Computing](native/README.md#4-distributed-computing).** Scripts, programs, containers and WASI modules, [templates and chains of tasks](native/README.md#49-templates-and-parameters), descriptions in YAML, [NVIDIA, AMD, Intel and Apple video cards](native/README.md#42-running-programs). [Several devices can transcode one video file](native/README.md#414-distributed-video-processing).
+- **[Computing](native/README.md#4-distributed-computing).** Programs in eight languages, containers and WASI modules, [templates](native/README.md#49-templates-and-parameters) and [chains of stages](native/README.md#410-chains-of-stages) with a full-screen studio, descriptions in YAML, [NVIDIA, AMD, Intel and Apple video cards](native/README.md#video-cards). [Several devices can transcode one video file](native/README.md#414-distributed-video-processing).
 - **[Storage](native/README.md#5-distributed-storage).** Encrypted copies of files on different computers, folder synchronisation, [S3 buckets as folders](native/README.md#s3-storages).
 - **[Hosting](native/README.md#6-hosting-sites-and-apps).** Sites and applications from GitHub, an archive or an image, gradual releases, managed databases.
 - **[Plugins](docs/plugins.md).** Tools and pages of other developers from GitHub or ZIP.
@@ -20,11 +20,11 @@ Devices can [exchange files directly](native/README.md#exchange-between-agents),
 
 ## Quick start
 
-Download [orbita-1.13.1-amd64.zip](https://github.com/nnveter/orbita/releases/download/v1.13.1/orbita-1.13.1-amd64.zip) and its [SHA-256 checksum](https://github.com/nnveter/orbita/releases/download/v1.13.1/orbita-1.13.1-amd64.zip.sha256). A single computer is sufficient to begin. A Git clone and the **Source code** archives have no prebuilt programs or Docker image: they must be [built](#building-from-source).
+Download [orbita-1.14.0-amd64.zip](https://github.com/nnveter/orbita/releases/download/v1.14.0/orbita-1.14.0-amd64.zip) and its [SHA-256 checksum](https://github.com/nnveter/orbita/releases/download/v1.14.0/orbita-1.14.0-amd64.zip.sha256). A single computer is sufficient to begin. A Git clone and the **Source code** archives have no prebuilt programs or Docker image: they must be [built](#building-from-source).
 
 ### Windows x64 with Docker Desktop
 
-1. Start Docker Desktop in the Linux containers mode. In PowerShell run `Get-FileHash .\orbita-1.13.1-amd64.zip -Algorithm SHA256` and compare the hash with the first field of the `.sha256` file.
+1. Start Docker Desktop in the Linux containers mode. In PowerShell run `Get-FileHash .\orbita-1.14.0-amd64.zip -Algorithm SHA256` and compare the hash with the first field of the `.sha256` file.
 2. Unpack the ZIP to a separate folder and run `start.cmd`. The script starts PostgreSQL 17, Main and the agent `Docker-PC` with 1 CPU and 512 MiB of memory. At the first start, Docker downloads `postgres:17-alpine` if the image is not yet present.
 3. Open <http://127.0.0.1:18080>. Enter the value of `CLUSTER_ADMIN_TOKEN` from the file `main.env` next to `start.cmd`. Save a backup in **Settings → System**.
 4. Select **New task → Check the cluster → Quick → Run**. Open the completed check in **Tasks**. The result should be approximately **3.14159**.
@@ -36,9 +36,9 @@ To connect the computer itself as a second agent, click **Connect a device**, se
 From the folder with both downloaded files run the commands one by one. After checking the sum and unpacking, review the installation plan.
 
 ```bash
-sha256sum -c orbita-1.13.1-amd64.zip.sha256
-unzip orbita-1.13.1-amd64.zip -d orbita-1.13.1
-cd orbita-1.13.1
+sha256sum -c orbita-1.14.0-amd64.zip.sha256
+unzip orbita-1.14.0-amd64.zip -d orbita-1.14.0
+cd orbita-1.14.0
 sudo bash install.sh --dry-run
 ```
 
@@ -48,9 +48,12 @@ If the plan is acceptable, run `sudo bash install.sh`. The wizard supports Docke
 
 ## Features
 
+[What is new in version 1.14](docs/releases/v1.14.0.md): the chain studio, HTTP requests and approvals, actions by system, conversion to WebAssembly.
+
 | Section | Capabilities |
 | --- | --- |
-| [Computing](native/README.md#4-distributed-computing) | Run scripts, programs, containers and WASI. Sweep parameters, process files in parts, merge results. Build chains with conditions, run on a schedule and on events, save templates, describe work in YAML, continue from a checkpoint, compare runs. Divide work with a custom program and transcode one video file on several devices. |
+| [Computing](native/README.md#4-distributed-computing) | Run scripts, programs, containers and WASI. Sweep parameters, process files in parts, merge results. Build [chains](native/README.md#410-chains-of-stages) with conditions, HTTP requests and approvals by people, run on a schedule and on events, save templates, describe work in YAML, continue from a checkpoint, compare runs. Divide work with a custom program and transcode one video file on several devices. |
+| [Different devices](native/README.md#actions-by-system) | Set an action of its own for Linux, Windows, macOS and Android in one task. [Convert JavaScript and Python to WebAssembly](native/README.md#conversion-to-webassembly) for devices that do not allow programs. |
 | [Plugins](docs/plugins.md) | Add third-party tools and pages from GitHub or ZIP and develop plugins without rebuilding Orbita. |
 | [Devices](native/README.md#25-device-settings) | Connect with one command, set aside CPU, memory, disk and video memory, manage groups and labels. There are agents for Windows, Linux, macOS, Android, Docker and a Chromium extension. |
 | [Storage](native/README.md#5-distributed-storage) | Keep encrypted parts of files on different computers, restore copies, connect external buckets. Synchronise folders, define retention rules and locations. Work with files through the panel, the S3 API and WebDAV. |
@@ -84,6 +87,13 @@ The screenshots show demo clusters with local agents.
 </details>
 
 <details>
+<summary><strong>Chain studio</strong>: tree of stages, code, diagram and progress of a run</summary>
+
+![The studio: a tree of stages with source files, the diagram and code together, the settings of an approval; the run awaits a decision](docs/screenshots/en/studio.png)
+
+</details>
+
+<details>
 <summary><strong>Storage</strong>: files and the number of copies</summary>
 
 ![A table of files, the number of copies is shown for each](docs/screenshots/en/storage.png)
@@ -107,7 +117,7 @@ The screenshots show demo clusters with local agents.
 ## Good to know
 
 - **Distribution of work.** Each run must fit on one device. The memory of computers does not add up. Parallel processing requires independent parts, files or sets of parameters.
-- **Trust.** Uploaded programs and builds run with the rights of the agent. Code execution, hosting and access to Docker should be permitted only on suitable nodes. Device installers and QR codes hold an access key.
+- **Trust.** Uploaded programs and builds run with the rights of the agent, and scripts in WebAssembly in an isolated environment without a network. Code execution, hosting and access to Docker should be permitted only on suitable nodes. Device installers and QR codes hold an access key.
 - **Data.** Main keeps the state, the encryption key, logs and results, and when devices are short, encrypted parts of files temporarily. A backup from the panel contains the key and the catalogue. Back up the data itself on devices and in buckets separately.
 
 [Backups](native/README.md#102-backups) · [Access model](native/README.md#11-security) · [Limitations](native/README.md#12-limitations)

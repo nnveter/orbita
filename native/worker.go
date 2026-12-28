@@ -175,6 +175,7 @@ func run(a *agent) {
 		}
 		if !connected {
 			log.Print("connected")
+			passTrial()
 			connected = true
 		}
 		last = time.Now()

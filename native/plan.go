@@ -27,6 +27,10 @@ func gibText(mib int) string {
 // refusal is the reason n could never run j as the device is set up now,
 // whatever it is busy with. Called with q locked.
 func (q *queue) refusal(j Job, n Node) refused {
+	if len(j.Variants) > 0 {
+		_, no := q.fit(j, n)
+		return no
+	}
 	no := func(code, text string) refused { return refused{code, text} }
 	switch {
 	case j.Target != "" && j.Target != n.Name:
@@ -37,6 +41,12 @@ func (q *queue) refusal(j Job, n Node) refused {
 		return no("shared", "закрыто для пользователей")
 	case j.OS != "" && j.OS != n.OS:
 		return no("os", "требуется другая ОС: "+j.OS)
+	case j.Engine != "" && !slices.Contains(n.Engines, engineMark(j.Engine)):
+		return no("agent", "агент не выполняет сценарии в WebAssembly")
+	case j.Engine != "" && n.OS == "browser" && (len(j.Attach) > 0 || j.Entry != "" || j.Module == ""):
+		return no("browser", "агент в браузере не получает файлы программы")
+	case j.fresh() && n.Level < freshLevel:
+		return no("agent", "агент устарел, требуется обновление")
 	case (j.Kind == "program" || j.Kind == "build" || j.Kind == "image") && !n.Code:
 		return no("code", "собственный код запрещён")
 	case j.Kind == "image" && !slices.Contains(n.Builders, "image"):
@@ -476,7 +486,9 @@ func (t Task) explain() error {
 		return badAt("Name", "Название слишком длинное")
 	case t.Timeout < 0 || t.Timeout > maxTimeout:
 		return badAt("Timeout", "Некорректное ограничение времени")
-	case !validPackages(t.Packages):
+	case !validPackages(t.Packages, t.Editor) && (t.Editor == "js" || t.Editor == "ts"):
+		return badAt("Packages", "Библиотеки JavaScript указываются как в npm: lodash или sharp@^0.33")
+	case !validPackages(t.Packages, t.Editor):
 		return badAt("Packages", "Библиотеки Python указываются как в pip: numpy или pandas==2.2.*")
 	case t.Retries < 0 || t.Retries > maxCount:
 		return badAt("Retries", "Число повторов не может быть отрицательным")

@@ -198,7 +198,7 @@ ${n.GPUName && n.GPUMiB ? setRow('Видеопамять', `${esc(n.GPUName)}, �
 <section class="setSection"><header><h2>Размещение</h2></header><div class="setRows">
 ${setRow('Компьютер', 'Общее название для агентов одного компьютера, если оно не определено автоматически.', `<input id="aMachine" maxlength="64" value="${esc(s.Machine || '')}" placeholder="Автоматически" autocomplete="off">`, 'aMachine')}
 ${browser ? '' : setRow('Площадка', 'Место размещения устройства. Копии данных распределяются по площадкам.', `<input id="aSite" maxlength="64" value="${esc(s.Site || '')}" list="aSites" placeholder="Например: офис" autocomplete="off"><datalist id="aSites">${[...new Set(Object.values(data.Agents || {}).map((x) => x.Site).filter(Boolean))].map((x) => `<option value="${esc(x)}">`).join('')}</datalist>`, 'aSite')}
-${browser ? '' : setRow('Доверенное устройство', 'Только таким устройствам передаются задачи с секретами. Владелец устройства может прочитать значения.', toggle('aTrusted', s.Trusted, 'Доверенное устройство'), 'aTrusted')}
+${browser ? '' : setRow('Доверенное устройство', 'Требуется для передачи секретов, программ плагинов без контейнера и роли шлюза. Владелец устройства имеет доступ к переданным данным. При снятии отметки проекты с секретами переносятся на другие устройства.', toggle('aTrusted', s.Trusted, 'Доверенное устройство'), 'aTrusted')}
 ${setRow('Метки', 'Ограничивают выбор устройства для задач с такими же метками.', `<input id="aLabels" value="${esc((s.Labels || []).join(', '))}" placeholder="ssd, fast-net" autocomplete="off">`, 'aLabels')}
 </div></section>
 ${rulesSection(n)}
@@ -261,7 +261,7 @@ function bindDeviceForm(n) {
 }
 
 /* What the device has, how it feels and when it works for others */
-const toolNames = { python: 'Python', node: 'Node.js', go: 'Go', java: 'Java', dotnet: '.NET', rust: 'Rust', git: 'Git', docker: 'Docker', ffmpeg: 'FFmpeg', blender: 'Blender', cuda: 'CUDA', gcc: 'GCC', tesseract: 'Tesseract', nixpacks: 'Nixpacks', railpack: 'Railpack', pack: 'Buildpacks' };
+const toolNames = { python: 'Python', node: 'Node.js', go: 'Go', java: 'Java', dotnet: '.NET', rust: 'Rust', git: 'Git', docker: 'Docker', ffmpeg: 'FFmpeg', blender: 'Blender', cuda: 'CUDA', gcc: 'GCC', tesseract: 'Tesseract', nixpacks: 'Nixpacks', railpack: 'Railpack', pack: 'Buildpacks', powershell: 'PowerShell' };
 const senseNames = { idle: 'время без пользователя', fullscreen: 'полноэкранная программа', cpuTemp: 'температура процессора', gpuTemp: 'температура видеокарты', charging: 'питание', wifi: 'Wi-Fi' };
 const weekDays = ['Вс', 'Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб'];
 const dayOrder = [1, 2, 3, 4, 5, 6, 0];
@@ -301,6 +301,8 @@ function deviceExtra(n) {
   const facts = [
     n.Site ? ['Площадка', esc(n.Site)] : null,
     ['Задачи с секретами', own.Trusted || n.Trusted ? 'разрешены' : 'не назначаются'],
+    n.Isolation && (n.Code || n.Hosting) ? ['Программы без контейнера', { on: 'изолированы от данных агента и пользователя', off: 'выполняются с правами агента', failed: '<span class="warnText">изоляция недоступна, причина указана в журнале агента</span>' }[n.Isolation] || ''] : null,
+    n.Scripts?.length ? ['Сценарии в WebAssembly', n.Scripts.map((x) => esc(codeLangs[x]?.[0] || x)).join(', ')] : null,
     own.Rules ? ['Правила владельца', esc(rulesText(own.Rules))] : null,
     now_ ? ['Сейчас', now_] : null,
     n.OS !== 'browser' ? ['Папки хранилища', n.CanMount ? 'подключаются к задаче как файловая система' : `готовятся копией${n.NoMount && !n.NoMount.includes('готовятся копией') ? `: ${esc(n.NoMount)}` : ''}`] : null,

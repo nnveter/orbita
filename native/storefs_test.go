@@ -282,9 +282,10 @@ func TestEncryptedFile(t *testing.T) {
 	if _, body := e.linkBody(f.ID); body != text {
 		t.Fatal("a download is decrypted", body)
 	}
-	// A task over the encrypted file decrypts its chunk on the device.
+	// A task over the encrypted file decrypts its chunk on the device. The
+	// other one is online too and must not take it first.
 	var root Job
-	if err := call(e.s.URL, "submit", "admin", request{Task: Task{Kind: "grep", Pattern: "/me", Dataset: f.ID, Resources: Resources{1, 256}, Timeout: 60}}, &root); err != nil {
+	if err := call(e.s.URL, "submit", "admin", request{Task: Task{Kind: "grep", Target: "a", Pattern: "/me", Dataset: f.ID, Resources: Resources{1, 256}, Timeout: 60}}, &root); err != nil {
 		t.Fatal(err)
 	}
 	n := storageNode("a")

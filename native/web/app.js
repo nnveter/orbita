@@ -23,6 +23,7 @@ const audits = {
   'work-chain-retry': 'Повтор этапа',
   'work-chain-skip': 'Пропуск этапа',
   'work-chain-delete': 'Удаление запуска цепочки',
+  'work-chain-answer': 'Решение в цепочке',
   'work-secret-save': 'Сохранение секрета',
   'work-secret-delete': 'Отзыв секрета',
   'work-rule-save': 'Правило событий',
@@ -1467,7 +1468,7 @@ function why(j) {
   if (j.Kind === 'local' && !c.some((n) => n.Profiles?.includes(j.Profile)))
     return r(`Профиль ${j.Profile} отсутствует на всех устройствах.`, `Нет профиля ${j.Profile}`, true);
   if (j.Kind === 'local') c = c.filter((n) => n.Profiles?.includes(j.Profile));
-  const code = j.Kind === 'program' || j.Kind === 'build';
+  const code = (j.Kind === 'program' && !j.Variants?.length) || j.Kind === 'build';
   if (code && !c.some((n) => n.Code))
     return r('Ни одно подходящее устройство не допускает выполнение кода. Включите параметр «Собственный код» в настройках устройства или запустите агент с флагом -allow-code.', 'Нет устройств с разрешённым кодом', true);
   if (code) c = c.filter((n) => n.Code);

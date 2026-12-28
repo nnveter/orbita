@@ -20,11 +20,11 @@ func TestInputColumns(t *testing.T) {
 }
 
 func TestPackageNames(t *testing.T) {
-	if !validPackages([]string{"numpy", "pandas==2.2.*", "uvicorn[standard]>=0.30,<1", "requirements.txt"}) {
+	if !validPackages([]string{"numpy", "pandas==2.2.*", "uvicorn[standard]>=0.30,<1", "requirements.txt"}, "py") {
 		t.Fatal("good names refused")
 	}
 	for _, p := range []string{"--index-url=http://x", "-r", "a b", "git+https://x", "x;rm", ""} {
-		if validPackages([]string{p}) {
+		if validPackages([]string{p}, "py") {
 			t.Error("accepted", p)
 		}
 	}

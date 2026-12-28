@@ -26,3 +26,14 @@ const pieces = new ReadableStream({
   },
 });
 assert.equal(await grep(pieces, 'кот', true), 4);
+
+// A script for Node.js in the interpreter the browser agent uses.
+const script = async (text, input = '') => {
+  const out = [];
+  const files = { '.engine/node.js': readFileSync('engines/node.js'), 'main.js': enc(text) };
+  const args = ['qjs', '--std', '-I', '/.engine/node.js', '/main.js'];
+  await runWasi(await WebAssembly.compile(limitMemory(new Uint8Array(readFileSync('engines/qjs.wasm')), 192 * 16)), enc(input), (b) => out.push(b), { args, env: [enc('NAME=да\0')], files });
+  return Buffer.concat(out).toString();
+};
+assert.equal(await script("const fs = require('node:fs');\nconsole.log(fs.readFileSync(0, 'utf8').trim(), process.env.NAME, { a: [1, 'б'] }, fs.existsSync('/etc'))", 'мир\n'), "мир да { a: [ 1, 'б' ] } false\n");
+await assert.rejects(script("require('fs').writeFileSync('x', '1')"), /с кодом 1/);

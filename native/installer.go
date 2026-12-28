@@ -199,7 +199,7 @@ func (o installOptions) container(name, local string) (run, args []string) {
 		run = append(run, "--gpus", "all")
 	}
 	// Data lives in a volume, so -work-dir is not passed on.
-	run = append(run, "--read-only", "--tmpfs", "/tmp:exec,size=2g", "-v", name+"-data:/data", "--cap-drop=ALL", "--security-opt=no-new-privileges")
+	run = append(run, "--read-only", "--tmpfs", "/tmp:exec,size=2g", "-v", name+"-data:/data", "--cap-drop=ALL", "--security-opt=no-new-privileges", "-e", "ORBITA_ISOLATION=auto")
 	return run, append(o.args(server), "-profiles", "/opt/orbita/docker.json")
 }
 

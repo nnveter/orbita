@@ -913,6 +913,7 @@ function popMenu(items, at, run, head) {
   m.innerHTML = `${head ? `<header>${icon(head.icon, 20)}<div><b title="${esc(head.title)}">${esc(head.title)}</b><small>${esc(head.note)}</small></div></header>` : ''}<div role="menu" aria-label="${esc(head ? 'Действия: ' + head.title : 'Действия')}">${items
     .map((x) => (x ? `<button type="button" role="menuitem" tabindex="-1" data-fact="${x[0]}" class="${x[0] === 'delete' ? 'danger' : ''}">${x[2] ? icon(x[2], 17) : ''}<span>${x[1]}</span>${x[3] ? `<small>${esc(x[3])}</small>` : ''}</button>` : '<hr>'))
     .join('')}</div>`;
+  const before = document.activeElement;
   document.body.append(m);
   m.showPopover();
   if (!matchMedia('(width < 620px)').matches) {
@@ -951,7 +952,7 @@ function popMenu(items, at, run, head) {
     // The list may have been drawn anew: its button is another one now.
     const b = button?.isConnected ? button : button?.dataset.fmenu ? [...document.querySelectorAll('[data-fmenu]')].find((x) => x.dataset.fmenu === button.dataset.fmenu) : null;
     b?.setAttribute('aria-expanded', 'false');
-    if (back) b?.focus();
+    if (back) (button ? b : before?.isConnected && before)?.focus?.({ preventScroll: true });
   };
   close.own = own;
   shutMenu = close;

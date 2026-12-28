@@ -45,7 +45,15 @@ ${Disks.length ? `<div class="cards2">${Disks.map(keepCard).join('')}</div>` : '
 
 /* Dialogs */
 const keepDevices = (docker) => (hs().Hosts || []).filter((h) => h.Name && (!docker || h.Builders?.length));
-const deviceSelect = (id, cur, docker) => `<select id="${id}" required><option value="">Выберите</option>${keepDevices(docker).map((h) => opt(h.Name, h.Name, cur)).join('')}</select>`;
+const deviceSelect = (id, cur, docker) => `<select id="${id}" required><option value="">Выберите</option>${keepDevices(docker).map((h) => opt(h.Name, h.Name + (distrusted(h.Name) ? ' (недоверенное)' : ''), cur)).join('')}</select>`;
+// deviceNote warns only while a device without the mark is chosen.
+const distrusted = (name) => !!name && !!data.Agents && !data.Agents[name]?.Trusted;
+const deviceNote = (id, cur, db) => `<p class="hint" data-device-note="${id}" ${distrusted(cur) ? '' : 'hidden'}>Устройство не отмечено доверенным. Его владелец имеет доступ к размещённым данным${db ? ' и паролю базы' : ''}.</p>`;
+const firstDevice = (docker) => (keepDevices(docker).find((h) => !distrusted(h.Name)) || keepDevices(docker)[0])?.Name;
+document.addEventListener('change', (e) => {
+  const note = e.target.id && document.querySelector(`[data-device-note="${CSS.escape(e.target.id)}"]`);
+  if (note) note.hidden = !distrusted(e.target.value);
+});
 const backupFields = (b = {}, live) => `<div class="cols"><label>Резервные копии<select id="kpCron"><option value="">Только вручную</option>${taskPresets.map(([v, t]) => opt(v, t, b.Cron || '')).join('')}${b.Cron && !taskPresets.some(([v]) => v === b.Cron) ? opt(b.Cron, b.Cron, b.Cron) : ''}</select></label><label>Хранить копий<input id="kpKeep" type="number" min="1" max="100" value="${b.Keep || 7}"></label></div>
 ${live ? `<label class="check"><input type="checkbox" id="kpLive" ${b.Live ? 'checked' : ''}>Копировать без остановки проекта</label><p class="hint">Файлы, изменяемые во время копирования, могут быть сохранены не полностью.</p>` : ''}`;
 const readBackup = () => ({ Cron: $('kpCron').value, Zone: $('kpCron').value ? Intl.DateTimeFormat().resolvedOptions().timeZone : '', Keep: +$('kpKeep').value || 7, Live: !!$('kpLive')?.checked });
@@ -55,7 +63,7 @@ function diskDialog() {
   if (!keepDevices().length) return modal('Новый диск', '<p>Устройства с разрешённым хостингом отсутствуют. Запустите агент с параметром <code>-allow-hosting</code>.</p>');
   formModal(
     'Новый диск',
-    `<form class="grid"><label>Имя<input id="kpName" required maxlength="40" ${serviceNameHint} placeholder="Например: uploads"></label><label>Устройство${deviceSelect('kpDevice', keepDevices()[0]?.Name)}</label>
+    `<form class="grid"><label>Имя<input id="kpName" required maxlength="40" ${serviceNameHint} placeholder="Например: uploads"></label><label>Устройство${deviceSelect('kpDevice', firstDevice())}</label>${deviceNote('kpDevice', firstDevice())}
 <label>Размер, ГиБ<input id="kpSize" type="number" min="0.1" step="0.1" value="1" required></label>${backupFields({}, true)}
 <div class="actions"><button class="primary">Создать</button></div></form>`,
     async () => {
@@ -82,7 +90,7 @@ function dbDialog(from) {
     from ? 'Новая база из копии' : 'Новая база',
     `<form class="grid">${from ? `<p class="hint">Используются данные копии «${esc(from.Name)}» от ${stamp(from.At)}. Исходная база не изменяется.</p>` : ''}
 <div class="cols"><label>Тип<select id="kpEngine" ${from ? 'disabled' : ''}>${Object.entries(engines).map(([k, t]) => opt(k, t, engine)).join('')}</select></label><label>Версия<select id="kpVersion"></select></label></div>
-<label>Имя<input id="kpName" required maxlength="40" ${serviceNameHint} placeholder="Например: shop-db"></label><label>Устройство${deviceSelect('kpDevice', keepDevices(true)[0]?.Name, true)}</label>
+<label>Имя<input id="kpName" required maxlength="40" ${serviceNameHint} placeholder="Например: shop-db"></label><label>Устройство${deviceSelect('kpDevice', firstDevice(true), true)}</label>${deviceNote('kpDevice', firstDevice(true), true)}
 <div class="cols"><label>Память, МиБ<input id="kpMiB" type="number" min="64" required></label><label>Диск, ГиБ<input id="kpSize" type="number" min="0.25" step="0.25" value="1" required></label><label>CPU<input id="kpCPU" type="number" min="0" max="64" value="0" title="0 — без ограничения"></label></div>
 ${accessField('bridge')}
 ${sum(`<div class="cols" id="kpNames"><label>Пользователь<input id="kpUser" value="app"></label><label>База<input id="kpDB" value="app"></label></div><label>Порт<input id="kpPort" type="number" min="1024" max="65535" placeholder="Свободный"></label>${backupFields({ Cron: '0 3 * * *', Keep: 7 })}`, 'Имена, порт и резервные копии')}
@@ -196,7 +204,7 @@ async function keepAct(what, id) {
   if (what === 'move')
     return formModal(
       'Перенос диска ' + x.Name,
-      `<form class="grid"><label>Новое устройство${deviceSelect('kpDevice', '')}</label><p class="hint">Проект остановится на время переноса. Исходный диск удаляется после успешного восстановления на новом устройстве.</p><div class="actions"><button class="primary">Перенести</button></div></form>`,
+      `<form class="grid"><label>Новое устройство${deviceSelect('kpDevice', '')}</label>${deviceNote('kpDevice', '')}<p class="hint">Проект остановится на время переноса. Исходный диск удаляется после успешного восстановления на новом устройстве.</p><div class="actions"><button class="primary">Перенести</button></div></form>`,
       async () => {
         await withForce('disk-move', { ID, Device: $('kpDevice').value }, 'Перенести из копии?', 'Перенести');
         if ($('modal').open) closeLayer($('modal'));
@@ -226,7 +234,7 @@ function composeDialog() {
     `<form id="cpForm" class="grid" novalidate><p class="hint">Каждый сервис создаётся отдельным проектом без общей сети. Адреса сервисов задаются переменными или секретами.</p>
 <div class="row"><label class="button ghost">${icon('upload', 16)}Открыть файл<input type="file" hidden id="cpFile" accept=".yml,.yaml"></label></div>
 <label>Файл Compose<textarea id="cpText" class="code" rows="14" spellcheck="false" wrap="off">${esc(composeStart)}</textarea></label>
-<div class="cols"><label>Имя набора<input id="cpName" maxlength="32" ${serviceNameHint} placeholder="Из файла"></label><label>Устройство${deviceSelect('cpDevice', keepDevices(true)[0]?.Name, true)}</label><label>Каждый диск, ГиБ<input id="cpDisk" type="number" min="0.1" step="0.1" value="1"></label></div>
+<div class="cols"><label>Имя набора<input id="cpName" maxlength="32" ${serviceNameHint} placeholder="Из файла"></label><label>Устройство${deviceSelect('cpDevice', firstDevice(true), true)}</label><label>Каждый диск, ГиБ<input id="cpDisk" type="number" min="0.1" step="0.1" value="1"></label></div>${deviceNote('cpDevice', firstDevice(true))}
 <details class="more" id="cpSrc"><summary>Исходный код для build</summary><div class="grid"><label>Архив проекта, zip<input type="file" id="cpZip" accept=".zip"></label><div class="cols"><label>или репозиторий GitHub<input id="cpRepo" placeholder="owner/name"></label><label>Ветка<input id="cpBranch" placeholder="Основная"></label></div><label>Токен<input id="cpToken" type="password" autocomplete="off"></label></div></details>
 <div id="cpPlan"><p class="quiet">Проверка…</p></div>
 <div class="actions"><button class="primary" id="cpGo" disabled>${icon('rocket', 16)}Опубликовать</button></div></form>`,

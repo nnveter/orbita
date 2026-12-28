@@ -140,7 +140,7 @@ func installPackage(ctx context.Context, manager, name string) error {
 			args = append([]string{"sudo", "-n", "DEBIAN_FRONTEND=noninteractive"}, args...)
 		}
 		cmd := exec.CommandContext(ctx, args[0], args[1:]...)
-		cmd.Env = append(os.Environ(), "DEBIAN_FRONTEND=noninteractive", "HOMEBREW_NO_AUTO_UPDATE=1", "HOMEBREW_NO_ANALYTICS=1")
+		cmd.Env = append(cleanEnviron(), "DEBIAN_FRONTEND=noninteractive", "HOMEBREW_NO_AUTO_UPDATE=1", "HOMEBREW_NO_ANALYTICS=1")
 		cmd.WaitDelay = 5 * time.Second
 		b, err := cmd.CombinedOutput()
 		if err != nil && i > 0 {

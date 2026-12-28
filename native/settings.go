@@ -3,12 +3,15 @@ package main
 // Settings of the cluster made in the panel, and a backup of Main's state.
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"flag"
 	"fmt"
 	"log"
 	"net/http"
 	"net/url"
+	"os"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -126,6 +129,7 @@ func (q *queue) settingsView() map[string]any {
 		"DomainSetting": q.Settings.Domain, "EnvDomain": q.envDomain, "ChunkMiB": q.Settings.ChunkMiB, "Versions": q.maxVersions(),
 		"ScrubMinutes": q.scrubEvery(), "ScrubCopies": q.scrubCopies(), "SleepMinutes": int(q.sleepAfter().Minutes()), "HistoryDays": q.Settings.HistoryDays,
 		"SharedKey": q.sharedKey, "Onboarded": q.Settings.Onboarded, "Notify": q.Settings.Notify, "AgentUpdates": !q.Settings.NoAgentUpdates,
+		"Backup": map[string]any{"At": q.backups.done, "Bytes": q.backups.bytes, "Error": q.backups.err, "Password": os.Getenv("ORBITA_BACKUP_PASSWORD") != ""},
 		"Limits": q.Settings.Limits.filled(), "DefaultLimits": defaultLimits,
 		"Raw": q.Settings, "Security": securityView(q.Security),
 	}
@@ -187,6 +191,9 @@ func (q *queue) clusterSettings(s *Settings) (any, error) {
 	if err := validNotify(s.Notify, true); err != nil {
 		return nil, err
 	}
+	if s.BackupBucket != "" && !slices.ContainsFunc(q.S3Targets, func(t S3Target) bool { return t.ID == s.BackupBucket }) {
+		return nil, bad("Бакет для резервных копий не найден")
+	}
 	s.StaffTwoFactor = q.Settings.StaffTwoFactor // only the owner changes it
 	s.Onboarded = s.Onboarded || q.Settings.Onboarded
 	db := q.database
@@ -203,7 +210,7 @@ func (q *queue) clusterSettings(s *Settings) (any, error) {
 // serveBackup sends Main's state: tasks, files and where their chunks lie,
 // users, settings and the storage key. Without it encrypted data cannot be
 // read after Main is lost.
-func (q *queue) serveBackup(w http.ResponseWriter) {
+func (q *queue) serveBackup(w http.ResponseWriter, r *http.Request) {
 	q.Lock()
 	data, err := json.MarshalIndent(q.database, "", " ")
 	q.Unlock()
@@ -211,8 +218,21 @@ func (q *queue) serveBackup(w http.ResponseWriter) {
 		http.Error(w, err.Error(), 500)
 		return
 	}
-	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=orbita-backup-%s.json", time.Now().Format("2006-01-02")))
+	name := "json"
+	if p := r.Header.Get("X-Orbita-Backup-Password"); p != "" { // base64: any letters
+		b, err := base64.StdEncoding.DecodeString(p)
+		if err != nil || len(b) < 12 {
+			http.Error(w, "Пароль копии — не короче 12 символов", 400)
+			return
+		}
+		if data, err = sealBackup(data, string(b)); err != nil {
+			http.Error(w, err.Error(), 500)
+			return
+		}
+		name = "backup"
+	}
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=orbita-backup-%s.%s", time.Now().Format("2006-01-02"), name))
 	w.Write(data)
 }
 
