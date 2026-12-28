@@ -4,7 +4,7 @@ go 1.26.12
 
 require (
 	github.com/hanwen/go-fuse/v2 v2.12.1
-	github.com/jackc/pgx/v5 v5.10.0
+	github.com/jackc/pgx/v5 v5.14.0
 	github.com/tetratelabs/wazero v1.12.0
 	github.com/ulikunitz/xz v0.5.18
 	golang.org/x/crypto v0.62.0
