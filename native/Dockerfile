@@ -1,4 +1,4 @@
-FROM python:3.13-alpine@sha256:2dafa4c95926379dcc636436837cce19e084c7c42cf65f141e011529febca06e
+FROM python:3.15-alpine@sha256:13776e2caf0d34b5e76aedb7cec8682d4912b694e2cfda15ec7391124c1d211b
 RUN mkdir /data && chown 10001:10001 /data && test -s /etc/ssl/certs/ca-certificates.crt
 COPY --chmod=755 bin/cluster /usr/local/bin/cluster
 COPY bin/cluster.exe bin/cluster-linux-arm64 bin/cluster-darwin-arm64 bin/cluster-darwin-amd64 bin/cluster-android-arm64 bin/orbita.ap[k] bin/agents.si[g] /opt/orbita/
