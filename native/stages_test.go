@@ -218,7 +218,8 @@ func TestTypeScriptStage(t *testing.T) {
 	r.q.Unlock()
 	r.nodes[0].Tools = nil
 	r.nodes[0].Tools = map[string][]string{"node": {"22.6"}}
-	if s := r.ended(id)["a"]; !strings.HasPrefix(s.Output, "42") || s.Error != "Error: нет (exit status 1)" {
+	// The output and the errors are two streams: either may come first.
+	if s := r.ended(id)["a"]; !strings.Contains(s.Output, "42\n") && !strings.Contains(s.Output, "42\r\n") || s.Error != "Error: нет (exit status 1)" {
 		t.Errorf("%q %q", s.Output, s.Error)
 	}
 }
@@ -312,7 +313,7 @@ func TestPythonInWebAssembly(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := r.ended(r.run("orbita: 1\nname: x\nstages: [{id: a, task: {program: {convert: wasm, code: \"import sys, json, util\\nprint(json.dumps({'n': util.twice(int(input()))}))\\nraise ValueError('плохо')\", files: {util.py: 'def twice(x): return 2 * x'}}, input: {text: '21'}, resources: {timeout: 120}}}]\n", nil))["a"]
-	if !strings.HasPrefix(s.Output, `{"n": 42}`) || s.Error != "ValueError: плохо (exit status 1)" {
+	if !strings.Contains(s.Output, `{"n": 42}`) || s.Error != "ValueError: плохо (exit status 1)" {
 		t.Errorf("%q %q", s.Output, s.Error)
 	}
 }
