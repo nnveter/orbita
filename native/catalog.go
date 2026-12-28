@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"maps"
 	"reflect"
 	"slices"
@@ -331,6 +332,9 @@ func applyBlobs(blobs map[string]Blob, writes map[string]*Blob) map[string]Blob 
 
 // commit with onlyChunks skips the serialized control plane entirely during
 // replica movement. All callers hold q.Lock. Do not publish speculative state.
+// slowSave is worth a line in the journal: requests wait for the queue.
+const slowSave = 2.0
+
 func (q *queue) save(db database) error { return q.commit(db, false) }
 func (q *queue) commit(db database, onlyChunks bool) error {
 	e := db.edit
@@ -488,7 +492,12 @@ func (q *queue) commitAll(db database, onlyChunks bool) error {
 	}
 	q.stats.Saves++
 	q.stats.SavedBytes = len(data)
-	q.stats.SaveSeconds += time.Since(start).Seconds()
+	took := time.Since(start).Seconds()
+	q.stats.SaveSeconds += took
+	q.stats.SaveMax = max(q.stats.SaveMax, took)
+	if took > slowSave {
+		log.Printf("saving the state took %.1f s: everything waited, check PostgreSQL and its disk", took)
+	}
 	if q.changed != nil {
 		q.notify()
 	}
@@ -501,17 +510,15 @@ func (q *queue) commitAll(db database, onlyChunks bool) error {
 // is already saved will do. Only memory is compared, so anything new in the
 // state, even if equal, is written down in full. Tests check every such case.
 func (q *queue) coreOf(db database) ([]byte, error) {
-	core := db
-	core.Blobs, core.Files, core.Jobs = nil, nil, nil
 	if db.edit != nil && len(q.savedCore) > 0 && sameCore(db, q.database) {
 		if selfCheck {
-			if b, err := json.Marshal(core); err != nil || !bytes.Equal(b, q.savedCore) {
+			if b, err := packCore(db); err != nil || !bytes.Equal(b, q.savedCore) {
 				panic(fmt.Sprint("the state was changed in place without a save: ", err))
 			}
 		}
 		return q.savedCore, nil
 	}
-	return json.Marshal(core)
+	return packCore(db)
 }
 
 func sameCore(a, b database) bool {

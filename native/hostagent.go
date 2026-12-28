@@ -667,8 +667,19 @@ func (h *hoster) startApp(s replicaSpec, dir string, port int, out io.Writer) (f
 	for i := range cmd.Args {
 		cmd.Args[i] = os.Expand(cmd.Args[i], func(k string) string { return vars[k] })
 	}
+	write := []string{dir, tmp}
+	for _, d := range s.Disks {
+		write = append(write, diskDir(d.ID))
+	}
+	if err := isolate(cmd, nil, write...); err != nil {
+		cancel()
+		os.RemoveAll(tmp)
+		return nil, nil, err
+	}
+	leave := confine(cmd, s.Resources)
 	kill, err := startTree(cmd)
 	if err != nil {
+		leave()
 		cancel()
 		os.RemoveAll(tmp)
 		return nil, nil, err
@@ -677,6 +688,9 @@ func (h *hoster) startApp(s replicaSpec, dir string, port int, out io.Writer) (f
 	go func() {
 		err := cmd.Wait()
 		kill()
+		if why := leave(); why != "" {
+			err = errors.New(why)
+		}
 		os.RemoveAll(tmp)
 		if err == nil {
 			err = errors.New("процесс завершился")

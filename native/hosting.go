@@ -542,7 +542,7 @@ func (q *queue) placeServices(now time.Time) {
 		s := q.service(r.Service)
 		p, online := q.nodes[r.Session]
 		stuck := r.State == "assigned" && now.Sub(r.Since) > replicaStartTimeout
-		if s == nil || !online || !p.Hosting || s.Device != "" && s.Device != p.Name || q.disksBusy(s) && q.keepStates[s.Disks[0].ID].Working == "" || q.hostRests(p) && q.Agents[p.Name].Rules.Stop || s.Owner != "" && !q.Shared[p.Name] || r.State == "failed" || stuck {
+		if s == nil || !online || !p.Hosting || s.Device != "" && s.Device != p.Name || q.disksBusy(s) && q.keepStates[s.Disks[0].ID].Working == "" || q.hostRests(p) && q.Agents[p.Name].Rules.Stop || len(s.Secrets) > 0 && !q.Agents[p.Name].Trusted || s.Owner != "" && !q.Shared[p.Name] || r.State == "failed" || stuck {
 			if online && s != nil && (r.State == "failed" || stuck) {
 				q.avoid[s.ID+"/"+p.Name] = now.Add(avoidFor)
 				log.Printf("service %s: moving replica away from %s (%s)", s.Name, p.Name, r.State)

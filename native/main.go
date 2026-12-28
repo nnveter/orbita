@@ -82,6 +82,10 @@ func main() {
 		log.Fatal("cluster key | version | main | gateway | worker | run | check | export | templates | logs | redo | plugin | submit | status | download | storage | settings (use -h after command)")
 	}
 	cmd := os.Args[1]
+	if cmd == "isolate" {
+		isolateCLI(os.Args[2:]) // becomes the program of a task
+		return
+	}
 	lang := systemLang()
 	if cmd == "main" || cmd == "gateway" {
 		lang = clusterLang() // servers keep their language until told otherwise
@@ -96,14 +100,17 @@ func main() {
 		fmt.Println("orbita", version, runtime.GOOS+"/"+runtime.GOARCH)
 		return
 	case "gateway":
+		hideKeys()
 		runGateway(f)
 		return
 	case "main":
 		public := f.String("url", os.Getenv("ORBITA_CONTROLLER_URL"), "with -ha: origin of this controller for gateways, https://main-a.example.net")
 		ha := f.Bool("ha", false, "wait for PostgreSQL leadership, require shared -state storage")
+		mirror := f.Bool("state-mirror", os.Getenv("ORBITA_STATE_MIRROR") == "on", "with -ha and -url: every controller has a -state folder of its own, a standby copies the files of the leader")
 		addr := f.String("listen", "127.0.0.1:8080", "HTTP address behind TLS proxy")
 		state := f.String("state", "jobs.json", "local data path; a jobs.json there is imported into an empty database")
 		f.Parse(os.Args[2:])
+		hideKeys()
 		admin, worker := token("ADMIN"), os.Getenv("CLUSTER_WORKER_TOKEN")
 		if worker != "" && len(worker) < 32 {
 			log.Fatal("invalid shared key")
@@ -146,7 +153,14 @@ func main() {
 				}
 			}
 		}
-		q, err := openController(context.Background(), *state, os.Getenv("ORBITA_DATABASE_URL"), admin, worker, *ha)
+		var copies *stateMirror
+		if *mirror {
+			if !*ha || self.URL == "" {
+				log.Fatal("-state-mirror requires -ha and -url: controllers copy the files from each other")
+			}
+			copies = newStateMirror(*state, os.Getenv("ORBITA_DATABASE_URL"), admin)
+		}
+		q, err := openControllerWith(context.Background(), *state, os.Getenv("ORBITA_DATABASE_URL"), admin, worker, *ha, copies)
 		if err != nil {
 			log.Fatal(err)
 		}
@@ -161,7 +175,25 @@ func main() {
 		q.envDomain = hostingDomain()
 		q.sharedKey = worker != ""
 		q.applySettings()
-		q.seal = newSealer(admin)
+		crash, crashes := lastCrash(*state, time.Now())
+		if pause := crashPause(crashes); pause > 0 {
+			log.Printf("Main crashed %d times in %v, starting in %v; the last reason is in %s.crash.last", crashes, crashWindow, pause, *state)
+			time.Sleep(pause)
+		}
+		if err := q.openSecrets(admin); err != nil {
+			log.Fatal(err)
+		}
+		if q.mirrorBehind > 0 {
+			q.Lock()
+			q.tellCluster("mirror-late", fmt.Sprintf("новый управляющий узел работает с копией файлов, отставшей на %d с: последние результаты и журналы могут отсутствовать", int(q.mirrorBehind.Seconds())))
+			q.Unlock()
+		}
+		if crash != "" {
+			log.Printf("the previous run crashed: %s", crash)
+			q.Lock()
+			q.tellCluster("main-crashed", "Main перезапущен после сбоя: "+crash)
+			q.Unlock()
+		}
 		if os.Getenv("ORBITA_ADMIN_2FA") == "off" && q.Security.TOTP != "" {
 			// Recovery when the authenticator and the recovery codes are lost:
 			// whoever edits the server's environment already owns Main.
@@ -220,6 +252,7 @@ func main() {
 				if !q.leading() {
 					continue
 				}
+				q.watchBackups(now, backupPassword(admin))
 				q.saveFlow() // often: a new leader goes on from here
 				q.recheckDomains(now)
 				q.pollGitHub()
@@ -246,12 +279,21 @@ func main() {
 				}
 			}
 		}()
+		q.pg.writeBehind()
+		go q.pg.endOnSignal()
+		go q.watchLock()
 		q.loadStats()
 		go q.chainLoop(context.Background())
 		go q.storageLoop()
 		s := &http.Server{Addr: *addr, Handler: q.controllerHandler(q.api(admin, worker)), ReadHeaderTimeout: 20 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: time.Minute, IdleTimeout: 2 * time.Minute}
 		log.Printf("main %s listening on %s", version, *addr)
 		log.Fatal(s.ListenAndServe())
+	case "release-key", "sign-agents":
+		releaseCLI(cmd, os.Args[2:])
+		return
+	case "backup-open":
+		backupCLI(os.Args[2:])
+		return
 	case "storage":
 		storageCLI(os.Args[2:])
 		return
@@ -369,7 +411,9 @@ func main() {
 			}
 			return
 		}
-		removeOldAgents()
+		hideKeys()
+		startTrial()
+		useGroups()
 		cap, err := capacity()
 		if err != nil {
 			log.Fatal(err)
@@ -411,6 +455,9 @@ func main() {
 			log.Print("uploaded programs are allowed on this device (-allow-code)")
 		}
 		clearMounts(workDir("tmp"))
+		if allowCode || allowHosting {
+			n.Isolation = setIsolation()
+		}
 		n.HWIDs = hardwareIDs(hwid)
 		if peerRelay && peerListen == "" || peerListen != "" && !n.Storage {
 			log.Fatal("-peer-relay requires -peer-listen and listening requires storage")

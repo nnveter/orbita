@@ -317,6 +317,11 @@ func runProgram(ctx context.Context, run *runner, m *cachedModule, j Job, stdin 
 	if err != nil {
 		return err
 	}
+	read := []string{packages, files}
+	if err := isolate(cmd, read, dir, tmp, run.dir, outDir, files); err != nil {
+		drop(false)
+		return err
+	}
 	run.mu.Lock()
 	run.use.PrepareMS = time.Since(began).Milliseconds()
 	run.mu.Unlock()
@@ -391,6 +396,16 @@ func baseEnv(j Job) []string {
 		}
 	}
 	return env
+}
+
+// cleanEnviron is the environment of the agent without its keys and settings,
+// for programs that run foreign code: installers of packages, docker.
+func cleanEnviron() []string {
+	return slices.DeleteFunc(os.Environ(), func(e string) bool {
+		name, _, _ := strings.Cut(e, "=")
+		name = strings.ToUpper(name)
+		return strings.HasPrefix(name, "CLUSTER_") || strings.HasPrefix(name, "ORBITA_")
+	})
 }
 
 // amount is a resource flag that also accepts "max".
@@ -471,14 +486,7 @@ func agentBinary(platform string) string {
 	if platform == runtime.GOOS+"-"+runtime.GOARCH && exe != "" {
 		return exe
 	}
-	dirs := []string{os.Getenv("ORBITA_AGENT_DIR"), "/opt/orbita", "bin"}
-	if exe != "" {
-		dirs = append(dirs, filepath.Dir(exe), filepath.Join(filepath.Dir(exe), "bin"))
-	}
-	for _, d := range dirs {
-		if d == "" {
-			continue
-		}
+	for _, d := range agentDirs() {
 		p := filepath.Join(d, name)
 		if info, err := os.Stat(p); err == nil && info.Mode().IsRegular() && p != exe {
 			return p
@@ -503,6 +511,9 @@ func serveAgent(w http.ResponseWriter, platform string) {
 	w.Header().Set("Content-Type", "application/octet-stream")
 	if strings.HasSuffix(name, ".apk") {
 		w.Header().Set("Content-Type", "application/vnd.android.package-archive")
+	}
+	if s := agentSignature(platform); s != "" {
+		w.Header().Set(signatureHeader, s)
 	}
 	w.Header().Set("Content-Disposition", `attachment; filename="`+name+`"`)
 	http.ServeContent(w, &http.Request{Method: "GET", Header: http.Header{}}, name, time.Time{}, f)

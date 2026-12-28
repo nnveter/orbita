@@ -45,7 +45,7 @@ ${Disks.length ? `<div class="cards2">${Disks.map(keepCard).join('')}</div>` : '
 
 /* Dialogs */
 const keepDevices = (docker) => (hs().Hosts || []).filter((h) => h.Name && (!docker || h.Builders?.length));
-const deviceSelect = (id, cur, docker) => `<select id="${id}" required><option value="">Выберите</option>${keepDevices(docker).map((h) => opt(h.Name, h.Name, cur)).join('')}</select>`;
+const deviceSelect = (id, cur, docker) => `<select id="${id}" required><option value="">Выберите</option>${keepDevices(docker).map((h) => opt(h.Name, h.Name + (data.Agents && !data.Agents[h.Name]?.Trusted ? ' (не доверенное)' : ''), cur)).join('')}</select><small class="hint">Владелец устройства может прочитать данные на нём, для баз также пароль.</small>`;
 const backupFields = (b = {}, live) => `<div class="cols"><label>Резервные копии<select id="kpCron"><option value="">Только вручную</option>${taskPresets.map(([v, t]) => opt(v, t, b.Cron || '')).join('')}${b.Cron && !taskPresets.some(([v]) => v === b.Cron) ? opt(b.Cron, b.Cron, b.Cron) : ''}</select></label><label>Хранить копий<input id="kpKeep" type="number" min="1" max="100" value="${b.Keep || 7}"></label></div>
 ${live ? `<label class="check"><input type="checkbox" id="kpLive" ${b.Live ? 'checked' : ''}>Копировать без остановки проекта</label><p class="hint">Файлы, изменяемые во время копирования, могут быть сохранены не полностью.</p>` : ''}`;
 const readBackup = () => ({ Cron: $('kpCron').value, Zone: $('kpCron').value ? Intl.DateTimeFormat().resolvedOptions().timeZone : '', Keep: +$('kpKeep').value || 7, Live: !!$('kpLive')?.checked });

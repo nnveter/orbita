@@ -270,6 +270,9 @@ func (q *queue) action(a request, now time.Time) (any, error) {
 		if !safeName.MatchString(a.Name) {
 			return nil, bad("Некорректное имя устройства")
 		}
+		if a.Action == "untrust" && q.Agents[a.Name].Gateway != "" {
+			return nil, bad("Устройство служит шлюзом и видит запросы посетителей. Сначала отключите на нём шлюз")
+		}
 		db.Agents = maps.Clone(q.Agents)
 		if db.Agents == nil {
 			db.Agents = map[string]AgentSettings{}
@@ -277,7 +280,11 @@ func (q *queue) action(a request, now time.Time) (any, error) {
 		set := db.Agents[a.Name]
 		set.Trusted = a.Action == "trust"
 		db.Agents[a.Name] = set
-		return true, q.save(db)
+		if err := q.save(db); err != nil {
+			return nil, err
+		}
+		q.placeServices(now) // copies with secrets leave a device that lost trust
+		return true, nil
 	case "device-rules", "bench":
 		if !safeName.MatchString(a.Name) {
 			return nil, bad("Некорректное имя устройства")
@@ -363,6 +370,7 @@ func (q *queue) action(a request, now time.Time) (any, error) {
 		}
 		if a.Action == "revoke" {
 			delete(db.Keys, a.Name)
+			db.forgetTrust(a.Name)
 			if e := q.save(db); e != nil {
 				return nil, e
 			}

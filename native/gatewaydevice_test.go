@@ -18,6 +18,7 @@ func TestDeviceBecomesGateway(t *testing.T) {
 		q.nodes[n.Session] = presence{Node: n, Seen: now, IP: "203.0.113.9"}
 	}
 	q.Keys = map[string]string{"pc": "h", "two": "h2", "phone": "h3"}
+	q.Agents = map[string]AgentSettings{"pc": {Trusted: true}, "two": {Trusted: true}, "phone": {Trusted: true}}
 	q.Settings.PublicURL = "https://main.example.com"
 	set := func(name, host string) error {
 		q.Lock() // as the server does

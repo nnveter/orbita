@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"crypto/aes"
 	"crypto/cipher"
 	"crypto/hmac"
 	"crypto/rand"
@@ -211,10 +210,7 @@ func validSignature(secret string, body []byte, header string) bool {
 type sealer struct{ aead cipher.AEAD }
 
 func newSealer(adminKey string) *sealer {
-	key := sha256.Sum256([]byte("orbita-secrets:" + adminKey))
-	block, _ := aes.NewCipher(key[:])
-	aead, _ := cipher.NewGCM(block)
-	return &sealer{aead}
+	return sealerOf(legacyDataKey(adminKey))
 }
 
 func (s *sealer) seal(plain string) string {

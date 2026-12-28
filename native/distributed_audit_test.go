@@ -389,6 +389,7 @@ func TestPostgresLeaderLoss(t *testing.T) {
 	if jobs, err := a.poll(Poll{Node: node("one", 1)}, time.Now(), "k"); err != nil || len(jobs) != 1 {
 		t.Fatal(err, jobs)
 	}
+	written(a)
 	if !a.leading() {
 		t.Fatal("a saved change proves the role")
 	}

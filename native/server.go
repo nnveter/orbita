@@ -54,6 +54,10 @@ func (s *server) serve(w http.ResponseWriter, r *http.Request) {
 		q.proxy(w, r, id, prefix)
 		return
 	}
+	if strings.HasPrefix(r.URL.Path, "/ha/") {
+		s.serveMirror(w, r)
+		return
+	}
 	if strings.HasPrefix(r.URL.Path, "/gateway/") {
 		w.Header().Set("Cache-Control", "no-store")
 		if r.Method != "POST" || !q.gatewayAllowed(bearer(r)) {
@@ -62,6 +66,11 @@ func (s *server) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		q.gatewayControl(w, r)
 		return
+	}
+	if q.pg != nil && q.pg.behind != nil && changes(r) {
+		d := &durableWriter{ResponseWriter: w, wait: q.pg.behind.flush}
+		defer d.end()
+		w = d
 	}
 	r = withActor(r)
 	if isS3(r) {
@@ -83,7 +92,7 @@ func (s *server) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		q.record(r, "backup", "", "", "")
-		q.serveBackup(w)
+		q.serveBackup(w, r)
 		return
 	}
 	if strings.HasPrefix(r.URL.Path, "/auth/") {
@@ -227,8 +236,8 @@ func (s *server) serveAgentFile(w http.ResponseWriter, r *http.Request, platform
 func (s *server) agentRequest(w http.ResponseWriter, r *http.Request) {
 	q, worker, path := s.queue, s.worker, r.URL.Path
 	key, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-	if !ok || r.Method != "POST" || len(key) > 256 {
-		http.Error(w, "Неверный ключ", 401)
+	if !ok || r.Method != "POST" || len(key) > 256 || !q.knownKey(key, worker) {
+		http.Error(w, "Неверный ключ устройства", 401)
 		return
 	}
 	var p Poll
@@ -274,7 +283,7 @@ func (s *server) agentRequest(w http.ResponseWriter, r *http.Request) {
 		writeReply(w, permits, nil)
 		return
 	case "/config":
-		out := agentConfig{AgentSettings: q.Agents[p.Name], Update: q.updateFor(p.Node), Exchange: q.peerMode(p.Name), Gateways: q.gatewayURLs(), Syncs: q.syncOrders(p.Name), Keep: q.keepOrders(p.Name), Gateway: q.gatewayOrder(p.Name), Programs: q.toolOrders(p.Node)}
+		out := agentConfig{AgentSettings: q.Agents[p.Name], Update: q.updateFor(p.Node, now), Exchange: q.peerMode(p.Name), Gateways: q.gatewayURLs(), Syncs: q.syncOrders(p.Name), Keep: q.keepOrders(p.Name), Gateway: q.gatewayOrder(p.Name), Programs: q.toolOrders(p.Node)}
 		q.Unlock()
 		writeReply(w, out, nil)
 		return

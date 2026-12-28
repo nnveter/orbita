@@ -318,6 +318,9 @@ type Node struct {
 	// why it cannot update itself, empty when it can.
 	Build    string `json:",omitempty"`
 	NoUpdate string `json:",omitempty"`
+	// Isolation of programs without a container: "on", "off", "failed", or ""
+	// where there is none.
+	Isolation string `json:",omitempty"`
 	// Code is set when the device owner allows uploaded programs.
 	Code bool `json:",omitempty"`
 	// Hosting is set when the device accepts long-running services.
@@ -457,6 +460,8 @@ type database struct {
 	Grants     []Grant           `json:",omitempty"`
 	Shares     []Share           `json:",omitempty"`
 	StorageKey string            `json:",omitempty"`
+	// DataKey seals secrets; it is sealed itself (sealkeys.go).
+	DataKey string `json:",omitempty"`
 	// S3 API: access keys and multipart uploads in progress.
 	S3Keys    []S3Key    `json:",omitempty"`
 	S3Uploads []S3Upload `json:",omitempty"`
@@ -480,6 +485,7 @@ type database struct {
 type counters struct {
 	DirectBytes, RelayBytes                                                         uint64
 	Polls, Results, Failed, Retried, Timeouts, Submitted, Saves, Speculated, Direct uint64
+	SaveMax, LockWait                                                               float64 // the longest write and wait for the queue, seconds
 	SaveSeconds                                                                     float64
 	SavedBytes                                                                      int
 	Chains                                                                          uint64
@@ -566,10 +572,15 @@ type queue struct {
 	pg      *postgresStore
 	catalog *storageCatalog
 	// savedCore is the state PostgreSQL has, without its tables.
-	savedCore   []byte
-	repair      repairState
-	storageWake chan struct{}
-	bufferDirty atomic.Bool
+	savedCore    []byte
+	backups      backupState
+	mirroring    bool // standbys copy the files of this controller
+	mirrorBehind time.Duration
+	waves        map[string]*updateWave // agent updates by platform
+	telling      map[string]bool        // tasks whose notification is on its way
+	repair       repairState
+	storageWake  chan struct{}
+	bufferDirty  atomic.Bool
 	// pendingSeal holds code sealed into Main's buffer but not yet registered
 	// by the repair pass: plain digest -> sealMeta with the chunk name in Of.
 	pendingSeal sync.Map
@@ -705,6 +716,9 @@ func openQueueWithDatabase(file, url string) (*queue, error) {
 			q.pg.close()
 			return nil, err
 		}
+	}
+	if q.pg != nil && startBehind {
+		q.pg.writeBehind()
 	}
 	if q.Shared == nil {
 		q.Shared = map[string]bool{}

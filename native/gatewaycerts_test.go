@@ -18,6 +18,7 @@ import (
 func TestGatewaysShareCertificates(t *testing.T) {
 	q, _ := newQueue(t)
 	q.gatewayKey = strings.Repeat("g", 40)
+	q.Domains = []Domain{{Name: "shop.example", Verified: true, Routes: []Route{{Prefix: "/", Project: "p"}}}}
 	s := httptest.NewServer(q.api("admin", "worker"))
 	defer s.Close()
 	open := func(key string) *sharedCache {

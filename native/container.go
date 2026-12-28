@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
@@ -165,12 +166,23 @@ func buildCommand(s replicaSpec, dir string) []string {
 	return []string{"docker", "pull", tag}
 }
 
+// boxRights takes from the containers of tasks and sites what they do not
+// need: new rights through setuid programs, raw packets, device files.
+// ORBITA_CONTAINER_RIGHTS=docker on a device leaves Docker's own rules.
+func boxRights() []string {
+	if os.Getenv("ORBITA_CONTAINER_RIGHTS") == "docker" {
+		return nil
+	}
+	return []string{"--security-opt", "no-new-privileges", "--cap-drop", "NET_RAW", "--cap-drop", "MKNOD", "--cap-drop", "AUDIT_WRITE", "--cap-drop", "SETFCAP"}
+}
+
 // runArgs builds the docker run arguments for a replica.
 func runArgs(s replicaSpec, agent, name string, port int, volumeDir string) []string {
 	args := []string{"run", "--rm", "--name", name, "--label", "orbita.agent=" + agent, "--label", "orbita.replica=" + s.ID}
 	if !s.Worker {
 		args = append(args, "-p", fmt.Sprintf("127.0.0.1:%d:%d", port, s.Port))
 	}
+	args = append(args, boxRights()...)
 	args = append(args, "--add-host", "host.docker.internal:host-gateway", "--memory", fmt.Sprintf("%dm", s.MiB), "--memory-swap", fmt.Sprintf("%dm", s.MiB),
 		"-e", fmt.Sprintf("PORT=%d", s.Port), "-e", "BASE_PATH="+s.Prefix, "-e", "ORBITA_SERVICE="+s.Name)
 	if s.CPU > 0 {

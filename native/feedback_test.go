@@ -75,7 +75,7 @@ func TestToolCheckCodes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("ORBITA_TEST_ANSWER", "1")
+	t.Setenv("TOOL_TEST_ANSWER", "1")
 	pattern := regexp.MustCompile(`mytool (\d+\.\d+)`)
 	for _, x := range []struct {
 		cmd   []string
@@ -112,7 +112,7 @@ func TestToolCheckCodes(t *testing.T) {
 
 // TestToolAnswer is the program of the test above.
 func TestToolAnswer(t *testing.T) {
-	if os.Getenv("ORBITA_TEST_ANSWER") != "" {
+	if os.Getenv("TOOL_TEST_ANSWER") != "" {
 		os.Stdout.WriteString("mytool 2.5\n")
 		os.Exit(3)
 	}

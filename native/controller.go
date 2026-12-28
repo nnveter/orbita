@@ -44,6 +44,11 @@ var errNoDatabase = errors.New("ORBITA_DATABASE_URL is not set: Main keeps its s
 var errMainBusy = errors.New("another Main already owns this PostgreSQL schema")
 
 func openController(ctx context.Context, file, dsn, admin, worker string, ha bool) (*queue, error) {
+	return openControllerWith(ctx, file, dsn, admin, worker, ha, nil)
+}
+
+// openControllerWith may keep the folder of a standby like that of the leader.
+func openControllerWith(ctx context.Context, file, dsn, admin, worker string, ha bool, mirror *stateMirror) (*queue, error) {
 	if strings.TrimSpace(dsn) == "" {
 		return nil, errNoDatabase
 	}
@@ -59,7 +64,23 @@ func openController(ctx context.Context, file, dsn, admin, worker string, ha boo
 		next := "standby: waiting for the PostgreSQL controller lock"
 		switch {
 		case err == nil:
-			if !since.IsZero() && time.Since(since) > sharedWait {
+			if mirror != nil {
+				behind, whole := mirror.end()
+				q.mirroring = true
+				if !fileExists(file + ".controller") {
+					// Without the files there is nothing to go on with. An
+					// empty database has no leader to copy from.
+					var known bool
+					q.pg.conn.QueryRow(ctx, "SELECT to_regclass('orbita_ha_identity') IS NOT NULL").Scan(&known)
+					if known {
+						q.pg.close()
+						return nil, errors.New("the files of the former leader have never been copied here: start it again, or put its -state folder in place")
+					}
+				} else if whole && behind > mirrorLate {
+					q.mirrorBehind = behind
+					log.Printf("the copy of the files is %v behind the former leader: the last results and logs may be missing", behind.Round(time.Second))
+				}
+			} else if !since.IsZero() && time.Since(since) > sharedWait {
 				q.pg.close()
 				return nil, fmt.Errorf("the -state folder is not shared with the previous controller: %s did not change while it was working", file+leaderSign)
 			}
@@ -78,6 +99,10 @@ func openController(ctx context.Context, file, dsn, admin, worker string, ha boo
 			if time.Since(signed) > 5*time.Second {
 				signed = time.Now()
 				signStandby(ctx, dsn)
+			}
+			if mirror != nil {
+				mirror.begin(ctx)
+				break
 			}
 			b, _ := os.ReadFile(file + leaderSign)
 			if since.IsZero() || string(b) != seen {
@@ -190,6 +215,9 @@ func (q *queue) restoreClaims(parent context.Context, admin, worker string) erro
 	return q.pg.beat(ctx)
 }
 
+const upsertClaim = `INSERT INTO orbita_ha_claims(job,session_id,device,key_hash,started) VALUES ($1,$2,$3,$4,$5)
+ ON CONFLICT (job) DO UPDATE SET session_id=excluded.session_id,device=excluded.device,key_hash=excluded.key_hash,started=excluded.started`
+
 // Commit ownership before replying to the agent. While recovering, accept
 // results only from the last recorded owner, including its original session.
 func (q *queue) recordClaims(jobs []Job, p Poll, key string) error {
@@ -206,14 +234,30 @@ func (q *queue) recordClaims(jobs []Job, p Poll, key string) error {
 	if len(changes) == 0 {
 		return nil
 	}
+	if q.pg.behind != nil {
+		// The reply to the agent waits until they are written (durable.go).
+		var rows []pgRow
+		for id, c := range changes {
+			rows = append(rows, pgRow{upsertClaim, []any{id, c.session, c.name, c.key, c.started}})
+		}
+		if err := q.pg.behind.add(nil, rows); err != nil {
+			for id := range changes {
+				delete(q.leases, id)
+			}
+			return fmt.Errorf("saving controller assignments: %w", err)
+		}
+		for id, c := range changes {
+			q.claims[id] = c
+		}
+		return nil
+	}
 	q.pg.mu.Lock()
 	defer q.pg.mu.Unlock()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	err := pgx.BeginFunc(ctx, q.pg.conn, func(tx pgx.Tx) error {
 		for id, c := range changes {
-			if _, err := tx.Exec(ctx, `INSERT INTO orbita_ha_claims(job,session_id,device,key_hash,started) VALUES ($1,$2,$3,$4,$5)
- ON CONFLICT (job) DO UPDATE SET session_id=excluded.session_id,device=excluded.device,key_hash=excluded.key_hash,started=excluded.started`, id, c.session, c.name, c.key, c.started); err != nil {
+			if _, err := tx.Exec(ctx, upsertClaim, id, c.session, c.name, c.key, c.started); err != nil {
 				return err
 			}
 		}
@@ -383,6 +427,9 @@ func (q *queue) lead(ctx context.Context) error {
 		}
 	}()
 	for {
+		if err := q.pg.failure(); err != nil {
+			return fmt.Errorf("saving the state failed, this controller stops so another one can take over: %w", err)
+		}
 		if q.pg.beat(ctx) != nil {
 			return errors.New("PostgreSQL session lost, this controller stops so another one can take over")
 		}

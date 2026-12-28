@@ -15,6 +15,7 @@ import (
 	"errors"
 	"log"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -86,8 +87,49 @@ func (q *queue) gatewayCertificate(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "bad request", 400)
 		return
 	}
+	if !q.mayCertify(bearer(r), a.Name) {
+		http.Error(w, "forbidden", 403)
+		return
+	}
 	out, err := q.certificateAction(a, time.Now())
 	writeReply(w, out, err)
+}
+
+// acmeAccount is the account all gateways share: whoever answers the
+// authority proves the domain with its key.
+const acmeAccount = "acme_account+key"
+
+// mayCertify tells whether a gateway works with the certificate of a name: of
+// the projects, which every gateway serves, and of its own domain. The names
+// of other gateways and of Main are not its business.
+func (q *queue) mayCertify(key, name string) bool {
+	if isAnswer(name) || name == acmeAccount {
+		return true
+	}
+	host := strings.TrimSuffix(name, "+rsa")
+	if id, _, found := q.resolve(&http.Request{Host: host, URL: &url.URL{Path: "/"}}); found && id != "" {
+		return true
+	}
+	q.Lock()
+	defer q.Unlock()
+	who, ok := q.gatewayName(key)
+	if !ok {
+		return false
+	}
+	if device, own := q.gatewayDevice(key); own {
+		return q.Agents[device].Gateway == host
+	}
+	for _, a := range q.Agents {
+		if a.Gateway == host {
+			return false
+		}
+	}
+	for _, g := range q.gateways {
+		if g.Name == who && originHost(g.URL) == host {
+			return true
+		}
+	}
+	return false
 }
 
 func (q *queue) certificateAction(a certificateRequest, now time.Time) (out certificateReply, err error) {

@@ -218,7 +218,7 @@ func findTools(list []probe) map[string][]foundTool {
 				defer cancel()
 				c := exec.CommandContext(ctx, cmd[0], cmd[1:]...)
 				c.WaitDelay = time.Second
-				c.Env = append(os.Environ(), bareAppImage)
+				c.Env = append(cleanEnviron(), bareAppImage)
 				b, err := c.CombinedOutput()
 				if err != nil && len(b) == 0 || ctx.Err() != nil {
 					return

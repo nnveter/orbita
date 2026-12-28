@@ -445,6 +445,7 @@ const originOf = (v) => {
 /* A gateway on a device: a domain is all it takes */
 const edgeOf = (name) => net().Edges?.[name];
 const gatewayable = (n) => n.CanGateway && !edgeOf(n.Name);
+const trusts = (name) => !!data.Agents?.[name]?.Trusted;
 const edgeLive = (name) => (net().Gateways || []).find((g) => g.Name === name && !g.Lost);
 // punycode turns a Cyrillic name into what DNS knows.
 const punycode = (v) => {
@@ -469,20 +470,28 @@ ${name ? '' : setRow('Устройство', '', `<select id="gdName">${list.map
 ${setRow('Домен шлюза', 'Отдельное имя, для которого доступно создание записи DNS.', `<input id="gdHost" required placeholder="${esc(hint)}" autocomplete="off" spellcheck="false" inputmode="url">`, 'gdHost')}
 </div></section>
 <p class="fit wait" id="gdBox" ${n?.Container ? '' : 'hidden'}>Агент работает в контейнере: порты 80 и 443 контейнера должны быть опубликованы.</p>
+<label class="check" id="gdTrustRow"><input type="checkbox" id="gdTrust"><span>Отметить устройство доверенным. Его владелец сможет видеть и изменять запросы посетителей всех сайтов, включая пароли, а устройство получит право на задачи с секретами.</span></label>
 <div class="devActions">${name ? '' : '<button type="button" class="ghost" data-net="gateway-server">Отдельный сервер без агента</button>'}<span class="grow"></span><button class="primary">Сделать шлюзом</button></div></form>`,
     async () => {
       const device = name || $('gdName').value,
         host = punycode($('gdHost').value);
       if (!host.includes('.')) throw Error('Укажите доменное имя, например ' + hint);
+      if (!trusts(device)) {
+        if (!$('gdTrust').checked) throw Error('Шлюзом может быть только доверенное устройство');
+        await act('trust', { Name: device });
+      }
       await act('gateway-device', { Name: device, Input: host });
       gatewayProgress(device, host);
     },
   );
-  if ($('gdName')) {
-    const sync = () => ($('gdBox').hidden = !data.Nodes.find((x) => x.Name === $('gdName').value)?.Container);
-    $('gdName').onchange = sync;
-    sync();
-  }
+  const sync = () => {
+    const device = name || $('gdName').value;
+    $('gdBox').hidden = !data.Nodes.find((x) => x.Name === device)?.Container;
+    $('gdTrustRow').hidden = trusts(device);
+    $('gdTrust').checked = false; // consent is for one device
+  };
+  if ($('gdName')) $('gdName').onchange = sync;
+  sync();
 }
 // edgeSteps: what is done, what is under way and what a person has to do.
 function edgeSteps(name) {
@@ -530,7 +539,7 @@ function gatewayProgress(name, host = '') {
   const body = () => {
     const s = edgeSteps(name);
     if (!s) return `<p class="hint">Настройка передаётся устройству…</p>`;
-    return `${s.done ? `<p class="fit">Шлюз работает. Сайты доступны через ${esc(s.host)} и остаются доступны при отказе Main.</p>` : ''}${s.online ? '' : '<p class="fit wait">Устройство не в сети.</p>'}
+    return `${s.done ? `<p class="fit">Шлюз работает. Сайты доступны через ${esc(s.host)} и остаются доступны при отказе Main.</p>` : ''}${s.online ? '' : '<p class="fit wait">Устройство не в сети.</p>'}${trusts(name) ? '' : '<p class="fit wait">Устройство не отмечено доверенным, но видит расшифрованные запросы посетителей всех сайтов. Отметьте его доверенным в настройках устройства или отключите шлюз.</p>'}
 <ol class="gateSteps">${s.steps.map(([k, t, d]) => `<li class="${k}"><i aria-hidden="true">${{ ok: icon('check', 16), run: '<span class="spinner"></span>', bad: '!' }[k] || ''}</i><div><b>${t}</b><div class="text">${d}</div></div></li>`).join('')}</ol>
 <div class="actions"><button type="button" class="ghost danger" data-net="gateway-off" data-name="${esc(name)}">Отключить шлюз</button><button type="button" data-net="gateway-recheck" data-name="${esc(name)}">${icon('repeat', 16)}Проверить сейчас</button></div>`;
   };

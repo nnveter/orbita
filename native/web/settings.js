@@ -75,6 +75,8 @@ async function loadGitState() {
   gitState = list && { bad, text: !list.length ? 'Подключения отсутствуют.' : `Подключений:\u00a0${list.length}${bad ? `, с\u00a0ошибкой:\u00a0${bad}` : ''}.` };
   if (view === 'settings') renderSettings();
 }
+const backupText = (b = {}) =>
+  `Зашифрованная копия рядом с состоянием Main, хранится 7 последних. ${b.Password ? 'Открывается паролем из ORBITA_BACKUP_PASSWORD.' : 'Открывается действующим ключом администратора: сохраните его отдельно от сервера.'}`;
 function renderSettings() {
   if (!gitAsked) {
     // Opened anew: the row of sections has lost its place while hidden.
@@ -119,7 +121,7 @@ ${section(
     ) +
     setRow('Хранение журналов запусков', 'Журналы могут удаляться раньше самих задач.', options('csLogDays', [[0, 'Вместе с задачей'], [3, '3 дня'], [7, '7 дней'], [30, '30 дней'], [90, '90 дней']], s.Raw?.LogDays || 0), 'csLogDays') +
     setRow('Журнал одного запуска', 'При превышении сохраняется только начало.', unitInput('csLogMiB', s.Raw?.LogMiB || '', 'МиБ', 'min="1" max="1024" placeholder="8"'), 'csLogMiB') +
-    setRow('Автоматическое обновление агентов', 'Выполняется при отсутствии задач на устройстве. Агенты в Docker обновляются вместе с образом.', toggle('csUpdates', s.AgentUpdates !== false, 'Автоматическое обновление агентов'), 'csUpdates'),
+    setRow('Автоматическое обновление агентов', 'Выполняется при отсутствии задач: сначала одно устройство, через 5 минут успешной работы остальные по очереди. Агенты в Docker обновляются вместе с образом.', toggle('csUpdates', s.AgentUpdates !== false, 'Автоматическое обновление агентов'), 'csUpdates'),
 )}
 ${section(
   'storage',
@@ -177,11 +179,14 @@ ${section(
 )}
 <section class="setSection" id="set-system"><header><h2>Система</h2></header><div class="setRows">
 ${setRow('Резервная копия', 'Содержит состояние кластера и ключ шифрования. Без ключа восстановление данных невозможно.', `<button type="button" data-cs-backup>${icon('download', 16)}Скачать</button>`)}
+${setRow('Ежедневная копия', backupText(s.Backup), toggle('csBackups', !s.Raw?.NoBackups, 'Ежедневная копия'), 'csBackups')}
+${setRow('Бакет для копий', 'Копия на сервере Main не поможет при его потере.', options('csBackupBucket', [['', 'Только сервер Main'], ...(data.Storage?.S3Targets || []).map((t) => [t.ID, esc(t.Name)])], s.Raw?.BackupBucket || ''), 'csBackupBucket')}
 ${setRow('Мастер первоначальной настройки', '', `<button type="button" data-cs-wizard>Открыть</button>`)}
 </div><dl class="facts setFacts">
 <dt>Версия</dt><dd>${esc(data.Version || '')}, ${data.InDocker ? 'контейнер Docker' : 'системная служба'}</dd>
 <dt>База данных</dt><dd>${esc(s.Database || 'PostgreSQL')}</dd>
 ${md?.Total ? `<dt>Диск</dt><dd>свободно ${gib(md.Free)} из ${gib(md.Total)}</dd>` : ''}
+<dt>Последняя копия</dt><dd>${s.Backup?.At ? `${ago(s.Backup.At)}, ${size(s.Backup.Bytes)}` : 'ещё не создана'}${s.Backup?.Error ? ` <span class="warnText">${esc(s.Backup.Error)}</span>` : ''}</dd>
 <dt>Подключение агентов</dt><dd>${s.SharedKey ? '<span class="warnText">допускается общий ключ</span> (переменная CLUSTER_WORKER_TOKEN)' : 'по отдельным ключам и общим токенам'}</dd>
 </dl></section>
 <div class="saveBar" id="saveBar" hidden><span>Изменения не сохранены</span><button type="button" class="ghost" data-cs-reset>Отменить</button><button class="primary">Сохранить</button></div>
@@ -213,6 +218,8 @@ async function saveSettings(extra = {}) {
         Domain: v('csDomain').trim(),
         SleepMinutes: +v('csSleep') || 0,
         NoAgentUpdates: !$('csUpdates').checked,
+        NoBackups: !$('csBackups').checked,
+        BackupBucket: v('csBackupBucket'),
         Limits: Object.fromEntries(limitFields.map(([k]) => [k, +v('csLimit' + k) || 0])),
       }
     : {};
@@ -220,12 +227,30 @@ async function saveSettings(extra = {}) {
   await act('cluster-settings', { Settings: next });
 }
 
-async function downloadBackup() {
-  const r = await fetch('/backup', { headers: { Authorization: 'Bearer ' + key } });
+function backupDialog() {
+  formModal(
+    'Резервная копия',
+    `<form class="grid"><p class="prose">Файл открывает доступ ко всем данным кластера. С паролем он зашифрован; без пароля восстановить такую копию невозможно.</p>
+<label>Пароль<input id="bkPassword" type="password" minlength="12" autocomplete="new-password" placeholder="Не короче 12 символов"></label>
+<label class="check"><input type="checkbox" id="bkPlain">Скачать без шифрования</label>
+<div class="actions"><button class="primary">Скачать</button></div></form>`,
+    async () => {
+      const password = $('bkPassword').value;
+      if (!password && !$('bkPlain').checked) throw Error('Укажите пароль или выберите скачивание без шифрования');
+      if (password && $('bkPlain').checked) throw Error('Уберите пароль или отметку «Скачать без шифрования»');
+      await downloadBackup(password);
+      $('modal').close();
+    },
+  );
+}
+async function downloadBackup(password) {
+  const headers = { Authorization: 'Bearer ' + key };
+  if (password) headers['X-Orbita-Backup-Password'] = btoa(String.fromCharCode(...new TextEncoder().encode(password)));
+  const r = await fetch('/backup', { headers });
   if (!r.ok) throw Error((await r.text()).slice(0, 200) || 'Резервная копия недоступна');
   const a = document.createElement('a');
   a.href = URL.createObjectURL(await r.blob());
-  a.download = `orbita-backup-${new Date().toISOString().slice(0, 10)}.json`;
+  a.download = `orbita-backup-${new Date().toISOString().slice(0, 10)}.${password ? 'backup' : 'json'}`;
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 2000);
 }
@@ -283,7 +308,7 @@ document.addEventListener('click', async (e) => {
       $('csURL').value = location.origin;
       markDirty();
     }
-    if (b.matches('[data-cs-backup]')) await downloadBackup();
+    if (b.matches('[data-cs-backup]')) backupDialog();
     if (b.matches('[data-cs-wizard]')) setupWizard(1);
     if (b.matches('[data-cs-reset]')) {
       settingsDirty = false;

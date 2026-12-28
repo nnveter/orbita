@@ -82,6 +82,11 @@ func (q *queue) deviceGateway(name, host string, force bool, now time.Time) (any
 		if !n.CanGateway {
 			return nil, bad("Это устройство не может быть шлюзом: требуется агент 1.8 для Windows, Linux или macOS")
 		}
+		// Visitors' requests are decrypted there. A gateway made before this
+		// rule keeps working; the panel asks to look at it.
+		if a := q.Agents[name]; !a.Trusted && a.Gateway == "" {
+			return nil, bad("Шлюз видит расшифрованные запросы посетителей всех сайтов. Отметьте устройство доверенным в его настройках")
+		}
 		for other, a := range q.Agents {
 			if other != name && a.Gateway == host {
 				return nil, bad("Домен уже занят шлюзом на устройстве " + other)
@@ -418,7 +423,7 @@ func (r *gatewayRunner) keep(ctx context.Context, o gatewayOrder) {
 // is gone: its input closes.
 func (r *gatewayRunner) runOnce(ctx context.Context, exe string, o gatewayOrder, https, plain string) {
 	cmd := exec.Command(exe, "gateway", "-listen", https, "-listen-http", plain, "-public", "https://"+o.Host, "-certificates", workDir("gateway"))
-	cmd.Env = append(os.Environ(), "CLUSTER_GATEWAY_TOKEN="+o.Key, "ORBITA_CONTROLLERS="+strings.Join(o.Controllers, ","), "CLUSTER_WORKER_TOKEN=", "ORBITA_TRUSTED_PROXIES=")
+	cmd.Env = append(cleanEnviron(), "CLUSTER_GATEWAY_TOKEN="+o.Key, "ORBITA_CONTROLLERS="+strings.Join(o.Controllers, ","), "CLUSTER_WORKER_TOKEN=", "ORBITA_TRUSTED_PROXIES=")
 	in, err := cmd.StdinPipe()
 	if err != nil {
 		return

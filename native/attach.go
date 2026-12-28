@@ -422,7 +422,10 @@ func preparePackages(ctx context.Context, list []string, project, py string, out
 		var log bytes.Buffer
 		cmd.Stdout, cmd.Stderr = &log, &log
 		cmd.WaitDelay = 2 * time.Second
-		cmd.Env = append(os.Environ(), "PIP_CACHE_DIR="+filepath.Join(workDir("build-cache"), "pip"))
+		cmd.Env = append(cleanEnviron(), "PIP_CACHE_DIR="+filepath.Join(workDir("build-cache"), "pip"))
+		if err := isolate(cmd, []string{project}, dir, workDir("build-cache")); err != nil {
+			return err
+		}
 		if err := runLow(cmd); err != nil {
 			out.Write(log.Bytes())
 			return fmt.Errorf("не удалось установить библиотеки Python (%s): %w", strings.Join(list, ", "), err)

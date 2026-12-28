@@ -476,7 +476,7 @@ func (q *queue) tell(p Project, event, text, link string) {
 			if attempt > 0 {
 				time.Sleep(time.Duration(attempt*attempt) * 10 * time.Second)
 			}
-			resp, err := notifyClient.Post(p.Notify, "application/json; charset=utf-8", bytes.NewReader(body))
+			resp, err := notifier(p.Owner, p.Notify).Post(p.Notify, "application/json; charset=utf-8", bytes.NewReader(body))
 			if err == nil {
 				resp.Body.Close()
 				if resp.StatusCode < 300 {

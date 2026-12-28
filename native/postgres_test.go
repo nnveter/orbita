@@ -337,6 +337,7 @@ func TestPostgresTasksTable(t *testing.T) {
 			t.Fatal(err)
 		}
 		var got []Job
+		written(q)
 		if err := pgx.BeginFunc(t.Context(), q.pg.conn, func(tx pgx.Tx) (err error) {
 			got, err = readJobs(t.Context(), tx)
 			return
@@ -399,6 +400,7 @@ func TestPostgresSource(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	written(q)
 	if _, err := q.pg.conn.Exec(t.Context(), "ALTER TABLE orbita_files DROP COLUMN remote"); err != nil {
 		t.Fatal(err)
 	}

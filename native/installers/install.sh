@@ -21,6 +21,10 @@ esac
 case "$(uname -m)" in x86_64|amd64) ARCH=amd64;; aarch64|arm64) ARCH=arm64;; *) fail "Процессор $(uname -m) не поддерживается";; esac
 [ "$OS-$ARCH" != android-amd64 ] || fail "Требуется устройство с 64-битным процессором ARM"
 
+# A new agent on Linux isolates and limits the programs it runs. One that was
+# installed before keeps its ways: its tasks may rely on them.
+SAFE=
+if [ "$OS" = linux ] && { [ ! -f "$DIR/run.sh" ] || [ -f "$DIR/safe.sh" ]; }; then SAFE=yes; fi
 mkdir -p "$DIR"
 # The same file stops the agent before an update and removes it later.
 cat >"$DIR/uninstall.sh" <<'ORBITA'
@@ -49,7 +53,7 @@ if [ -f "$DIR/pid" ]; then
   kill "$P" 2>/dev/null && for i in 1 2 3 4 5 6 7 8 9 10; do kill -0 "$P" 2>/dev/null || break; sleep 1; done
   kill -9 "$P" 2>/dev/null
 fi
-rm -f "$DIR/run.sh" "$DIR/start.sh" "$DIR/agent"
+rm -f "$DIR/run.sh" "$DIR/start.sh" "$DIR/agent" "$DIR/agent.trial" "$DIR/agent.prev"
 [ "${1:-}" = quiet ] || echo "Агент удалён вместе с ключом. Журнал: $DIR"
 exit 0
 ORBITA
@@ -64,8 +68,15 @@ mv "$DIR/agent.new" "$DIR/agent"
 cat >"$DIR/run.sh" <<'ORBITA'
 #!/bin/sh
 export CLUSTER_WORKER_TOKEN=@KEY@
+[ ! -f "$(dirname "$0")/safe.sh" ] || . "$(dirname "$0")/safe.sh"
 exec "$(dirname "$0")/agent" @ARGS@
 ORBITA
+rm -f "$DIR/safe.sh"
+if [ -n "$SAFE" ]; then
+  echo 'export ORBITA_ISOLATION=auto' >"$DIR/safe.sh"
+  # The home of root is closed to the separate user of the tasks.
+  [ "$(id -u)" != 0 ] || echo 'export ORBITA_WORK_DIR="${ORBITA_WORK_DIR:-/var/lib/orbita-agent}"' >>"$DIR/safe.sh"
+fi
 chmod 700 "$DIR/run.sh"
 # Where nothing starts programs again, a loop does.
 cat >"$DIR/start.sh" <<'ORBITA'
@@ -131,6 +142,7 @@ Environment="HOME=$HOME"
 ExecStart=/bin/sh "$DIR/run.sh"
 Restart=always
 RestartSec=5
+${SAFE:+Delegate=yes}
 
 [Install]
 WantedBy=$WANT

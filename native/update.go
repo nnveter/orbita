@@ -16,9 +16,9 @@ import (
 	"log"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
 	"time"
 )
@@ -90,15 +90,6 @@ func (n Node) platform() string {
 	return n.OS + "-" + n.Arch
 }
 
-// updateFor is the agent an agent should run, "" without updates.
-// Called with q locked.
-func (q *queue) updateFor(n Node) string {
-	if q.Settings.NoAgentUpdates || n.Arch == "" && n.OS != "windows" && n.OS != "linux" {
-		return ""
-	}
-	return agentDigest(n.platform())
-}
-
 /* Agent */
 
 var (
@@ -149,12 +140,9 @@ func canSelfUpdate() error {
 // selfUpdate downloads the agent with the given SHA-256, puts it in place
 // of the running one and starts it. It returns only on failure.
 func (a *agent) selfUpdate(want string) error {
-	exe, err := os.Executable()
+	exe, err := ownFile()
 	if err != nil {
 		return err
-	}
-	if p, err := filepath.EvalSymlinks(exe); err == nil {
-		exe = p
 	}
 	platform := runtime.GOOS + "-" + runtime.GOARCH
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
@@ -172,7 +160,13 @@ func (a *agent) selfUpdate(want string) error {
 	if resp.StatusCode != 200 {
 		return fmt.Errorf("Main ответил %s", resp.Status)
 	}
-	next := exe + ".new"
+	if err := checkSignature(releaseKey, platform, want, resp.Header.Get(signatureHeader)); err != nil {
+		return err
+	}
+	next := strings.TrimSuffix(exe, ".exe") + ".new"
+	if runtime.GOOS == "windows" {
+		next += ".exe" // or it could not be tried
+	}
 	f, err := os.OpenFile(next, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o755)
 	if err != nil {
 		return err
@@ -185,6 +179,9 @@ func (a *agent) selfUpdate(want string) error {
 	if err == nil && hex.EncodeToString(h.Sum(nil)) != want {
 		err = errors.New("контрольная сумма загруженного агента не совпадает")
 	}
+	if err == nil {
+		err = tryAgent(next)
+	}
 	if err != nil {
 		os.Remove(next)
 		return err
@@ -196,37 +193,16 @@ func (a *agent) selfUpdate(want string) error {
 		a.hoster = nil
 	}
 	log.Printf("update: starting the new agent %s…", want[:12])
-	if runtime.GOOS == "windows" {
-		// A running file cannot be replaced on Windows, but it can be
-		// renamed; the new agent runs in this console and this process
-		// waits for it.
-		// Every update gets a name of its own: the file of an agent that
-		// still waits for its successor cannot be removed or replaced.
-		old := fmt.Sprintf("%s.old-%d", exe, time.Now().UnixNano())
-		if err := os.Rename(exe, old); err != nil {
-			return err
-		}
-		if err := os.Rename(next, exe); err != nil {
-			os.Rename(old, exe)
-			return err
-		}
-		if os.Getenv(detachedEnv) == "worker" {
-			os.Exit(0) // the keeper starts the new file
-		}
-		cmd := exec.Command(exe, os.Args[1:]...)
-		cmd.Stdin, cmd.Stdout, cmd.Stderr, cmd.Env = os.Stdin, os.Stdout, os.Stderr, os.Environ()
-		if err := cmd.Start(); err != nil {
-			os.Rename(exe, next)
-			os.Rename(old, exe)
-			return err
-		}
-		cmd.Wait()
-		os.Exit(cmd.ProcessState.ExitCode())
-	}
-	if err := os.Rename(next, exe); err != nil {
+	if err := swapAgent(exe, next, want); err != nil {
 		return err
 	}
-	return execSelf(exe)
+	if err := startAgain(exe); err != nil {
+		if t, ok := readTrial(exe); ok {
+			returnAgent(exe, t)
+		}
+		return err
+	}
+	return nil
 }
 
 // removeOldAgents deletes what earlier updates left on Windows.
@@ -244,6 +220,13 @@ func removeOldAgents() {
 func (a *agent) maybeUpdate(idle bool) {
 	want := a.update
 	if !a.autoUpdate || want == "" || !idle || want == ownDigest() || time.Since(a.updateFailed) < time.Hour {
+		return
+	}
+	if exe, err := ownFile(); err == nil && failedBuild(exe) == want {
+		if a.node.NoUpdate == "" {
+			log.Printf("update: build %s did not work here, waiting for another one", want[:12])
+			a.node.NoUpdate = "новая версия не заработала на устройстве, возвращена прежняя"
+		}
 		return
 	}
 	if err := canSelfUpdate(); err != nil {

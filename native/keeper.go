@@ -326,7 +326,7 @@ func dbRunArgs(o keepOrder, listen string) (args, env []string) {
 
 func dockerRun(ctx context.Context, env []string, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, "docker", args...)
-	cmd.Env = append(os.Environ(), env...)
+	cmd.Env = append(cleanEnviron(), env...)
 	b, err := cmd.CombinedOutput()
 	text := strings.TrimSpace(string(b))
 	if err != nil {
@@ -470,7 +470,7 @@ func (k *keeper) do(ctx context.Context, it *keptItem, o keepOrder) (file string
 
 func (k *keeper) dbExec(ctx context.Context, o keepOrder, in io.Reader, out io.Writer, env []string, args ...string) error {
 	cmd := exec.CommandContext(ctx, "docker", args...)
-	cmd.Env = append(os.Environ(), env...)
+	cmd.Env = append(cleanEnviron(), env...)
 	var errs bytes.Buffer
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = in, out, &errs
 	if err := cmd.Run(); err != nil {

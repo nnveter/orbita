@@ -116,6 +116,23 @@ func label(s string) string {
 	return strings.NewReplacer(`\`, `\\`, `"`, `\"`, "\n", `\n`).Replace(s)
 }
 
+// watchLock measures how long a request waits for the queue: a slow database
+// or a long pass over it shows here first.
+func (q *queue) watchLock() {
+	var worst float64
+	for n := 1; ; n++ {
+		time.Sleep(time.Second)
+		start := time.Now()
+		q.Lock()
+		worst = max(worst, time.Since(start).Seconds())
+		q.stats.LockWait = max(q.stats.LockWait, worst)
+		if n%60 == 0 {
+			q.stats.LockWait, worst = worst, 0
+		}
+		q.Unlock()
+	}
+}
+
 // metrics writes the Prometheus text format. Called with q locked.
 func (q *queue) metrics(w io.Writer) {
 	put := func(name, help, kind string, rows ...string) {
@@ -189,5 +206,13 @@ func (q *queue) metrics(w io.Writer) {
 	put("orbita_submissions_total", "Accepted submissions.", "counter", fmt.Sprintf(" %d", c.Submitted))
 	put("orbita_queue_saves_total", "Queue snapshots written.", "counter", fmt.Sprintf(" %d", c.Saves))
 	put("orbita_queue_save_seconds_total", "Time spent writing snapshots.", "counter", fmt.Sprintf(" %g", c.SaveSeconds))
+	put("orbita_queue_save_max_seconds", "Longest write of a snapshot since the start.", "gauge", fmt.Sprintf(" %g", c.SaveMax))
+	if q.pg != nil && q.pg.behind != nil {
+		waiting, longest := q.pg.behind.load()
+		put("orbita_database_waiting_changes", "Changes of the state on their way to PostgreSQL.", "gauge", fmt.Sprintf(" %d", waiting))
+		put("orbita_database_write_max_seconds", "Longest write to PostgreSQL since the start.", "gauge", fmt.Sprintf(" %g", longest))
+	}
+	put("orbita_queue_lock_wait_seconds", "Longest wait for the queue in the last minute.", "gauge", fmt.Sprintf(" %g", c.LockWait))
+	put("orbita_backup_last_success_timestamp_seconds", "When the last good copy of the state was made.", "gauge", fmt.Sprintf(" %d", q.backups.done))
 	put("orbita_queue_bytes", "Size of the last snapshot.", "gauge", fmt.Sprintf(" %d", c.SavedBytes))
 }

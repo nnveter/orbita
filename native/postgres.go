@@ -43,6 +43,9 @@ type outputsChange struct {
 type postgresStore struct {
 	mu   sync.Mutex
 	conn *pgx.Conn
+	// behind writes changes of tasks while the queue goes on; nil: every save
+	// waits for the database.
+	behind *writeBehind
 	// verified is when the session last answered, kept only with -ha.
 	verified atomic.Pointer[time.Time]
 }
@@ -50,6 +53,9 @@ type postgresStore struct {
 // Version 2 keeps tasks in orbita_jobs instead of the state's payload. An
 // older Main refuses it, rather than starting without tasks.
 const postgresVersion = 2
+
+// postgresSealed: the same with a storage key sealed with the master key.
+const postgresSealed = 3
 
 const jobsSchema = `
 CREATE TABLE orbita_jobs (
@@ -187,11 +193,11 @@ func importPostgres(ctx context.Context, tx pgx.Tx, db database) error {
 	files, blobs := db.Files, db.Blobs
 	db.Files, db.Blobs, db.Jobs = nil, nil, nil
 	// Bytea preserves all JSON strings used by jobs, including escaped NUL.
-	core, err := json.Marshal(db)
+	core, err := packCore(db)
 	if err != nil {
 		return err
 	}
-	if _, err = tx.Exec(ctx, "INSERT INTO orbita_state (version,payload) VALUES ($1,$2)", postgresVersion, core); err != nil {
+	if _, err = tx.Exec(ctx, "INSERT INTO orbita_state (version,payload) VALUES ($1,$2)", coreVersion(), core); err != nil {
 		return err
 	}
 	_, err = tx.CopyFrom(ctx, pgx.Identifier{"orbita_files"}, strings.Split(fileColumns, ","),
@@ -350,13 +356,7 @@ func splitJobs(ctx context.Context, tx pgx.Tx, db database) error {
 	if err := copyJobs(ctx, tx, db.Jobs); err != nil {
 		return err
 	}
-	db.Jobs, db.Files, db.Blobs = nil, nil, nil
-	core, err := json.Marshal(db)
-	if err != nil {
-		return err
-	}
-	_, err = tx.Exec(ctx, "UPDATE orbita_state SET version=$1, payload=$2 WHERE singleton", postgresVersion, core)
-	return err
+	return rewriteCore(ctx, tx, db)
 }
 
 func readPostgres(ctx context.Context, tx pgx.Tx, db *database) error {
@@ -374,11 +374,20 @@ func readPostgres(ctx context.Context, tx pgx.Tx, db *database) error {
 	if err != nil {
 		return err
 	}
-	if version != 1 && version != postgresVersion {
+	if version != 1 && version != postgresVersion && version != postgresSealed {
 		return fmt.Errorf("unsupported Orbita PostgreSQL schema version %d", version)
 	}
 	if err := json.Unmarshal(core, db); err != nil {
 		return err
+	}
+	stale, err := unpackKey(db)
+	if err != nil {
+		return err
+	}
+	if stale && version != 1 {
+		if err := rewriteCore(ctx, tx, *db); err != nil {
+			return err
+		}
 	}
 	if version == 1 {
 		if err := splitJobs(ctx, tx, *db); err != nil {
@@ -485,6 +494,20 @@ func inOrder[T any](rows map[string]*T, order []string, write func(string, *T) e
 }
 
 func (s *postgresStore) save(c postgresChange) (err error) {
+	if s.behind != nil {
+		if c.light() {
+			rows, err := c.rows()
+			if err != nil {
+				return err
+			}
+			return s.behind.add(c.core, rows)
+		}
+		// Rows of files hold text PostgreSQL may refuse: whoever saves them
+		// has to hear of it. They go after everything that waits.
+		if err := s.behind.flush(); err != nil {
+			return err
+		}
+	}
 	core, files, blobs := c.core, c.files, c.blobs
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -553,34 +576,12 @@ func (s *postgresStore) save(c postgresChange) (err error) {
 			}
 			c.jobs, c.jobOrder = rest, nil
 		}
-		if err := inOrder(c.jobs, c.jobOrder, func(id string, j *Job) error {
-			if j == nil {
-				return queue("DELETE FROM orbita_jobs WHERE id=$1", id)
-			}
-			b, err := jobPayload(j)
-			if err != nil {
-				return err
-			}
-			return queue(upsertJob, id, b)
-		}); err != nil {
+		rows, err := c.rows()
+		if err != nil {
 			return err
 		}
-		for id, o := range c.outputs {
-			if err := queue("DELETE FROM orbita_outputs WHERE job=$1 AND n>=$2", id, o.from); err != nil {
-				return err
-			}
-			for i, f := range o.list {
-				b, err := json.Marshal(&f)
-				if err != nil {
-					return err
-				}
-				if err := queue("INSERT INTO orbita_outputs (job,n,payload) VALUES ($1,$2,$3)", id, o.from+i, b); err != nil {
-					return err
-				}
-			}
-		}
-		if len(c.release) > 0 {
-			if err := queue("DELETE FROM orbita_ha_claims WHERE job=ANY($1::text[])", c.release); err != nil {
+		for _, r := range rows {
+			if err := queue(r.sql, r.args...); err != nil {
 				return err
 			}
 		}
@@ -601,13 +602,16 @@ func (s *postgresStore) save(c postgresChange) (err error) {
 
 // Stop Main if its session (and therefore the exclusive lock) is lost.
 func (s *postgresStore) watch(ctx context.Context) error {
-	tick := time.NewTicker(5 * time.Second)
+	tick := time.NewTicker(time.Second)
 	defer tick.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-tick.C:
+			if err := s.failure(); err != nil {
+				return fmt.Errorf("saving the state failed, restart Main to reload it: %w", err)
+			}
 			s.mu.Lock()
 			// A busy server answers late, and a timed out ping closes the
 			// session: Main must not restart because of load.
@@ -623,6 +627,9 @@ func (s *postgresStore) watch(ctx context.Context) error {
 }
 
 func (s *postgresStore) close() {
+	if s.behind != nil {
+		s.behind.flush()
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
