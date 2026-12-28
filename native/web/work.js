@@ -653,6 +653,23 @@ let rules = [];
 const loadRules = async () => (rules = await work('rules'));
 
 /* The text editor */
+// tplNote says which template is being changed and offers a way out of it.
+const tplNote = (tpl, where, more = '') => (tpl ? `<p class="fit slim tplNote"><span>Изменяется шаблон «${esc(tpl.Name)}», версия ${tpl.Version}.</span>${more}<button type="button" class="link" data-leavetpl="${where}" aria-haspopup="menu">Завершить изменение</button></p>` : '');
+document.addEventListener('click', (e) => {
+  const b = e.target.closest('[data-leavetpl]');
+  if (!b) return;
+  const where = b.dataset.leavetpl,
+    tpl = { chain: () => ce.tpl, task: () => draft.tpl, config: () => cfg.tpl }[where]();
+  popMenu([['back', 'Вернуться к шаблону без сохранения', 'undo'], ['own', 'Продолжить как новую работу', 'copy']], b, (k) => {
+    const back = k === 'back';
+    if (where === 'chain') leaveTemplate(back);
+    else if (where === 'task') back ? setDraft(freshDraft()) : (draft.tpl = null), saveDrafts();
+    else back ? Object.assign(cfg, { text: '', tpl: null, params: {} }) : (cfg.tpl = null), saveDrafts();
+    if (back) return go('new/templates/' + tpl.ID);
+    toast('Шаблон отсоединён, изменения сохранены в черновике');
+    renderNew(true);
+  }, { icon: 'copy', title: tpl.Name, note: `Шаблон, версия ${tpl.Version}` });
+});
 let cfg = { text: '', format: 'yaml', tpl: null, params: {} };
 const cfgStart = `# Поля задачи: program, input, distribute, environment,
 # resources, result, control.
@@ -677,7 +694,7 @@ function editText(text, tpl) {
 }
 function configPage(box) {
   if (!cfg.text) cfg.text = cfgStart;
-  put(box, `<div class="nt cfg"><div class="ntForm">${cfg.tpl ? `<p class="fit slim">Изменяется шаблон «${esc(cfg.tpl.Name)}», версия ${cfg.tpl.Version}.</p>` : ''}<div class="toolbar"><div class="segmented" role="radiogroup" aria-label="Формат"><label><input type="radio" name="cfgF" value="yaml" ${cfg.format === 'yaml' ? 'checked' : ''}>YAML</label><label><input type="radio" name="cfgF" value="json" ${cfg.format === 'json' ? 'checked' : ''}>JSON</label></div><div class="tools"><label class="button ghost">${icon('upload', 16)}Импорт<input type="file" hidden id="cfgImport" accept=".yaml,.yml,.json"></label><button type="button" class="ghost" data-cfg="export">${icon('download', 16)}Экспорт</button><button type="button" class="ghost" data-cfg="form">${icon('settings', 16)}Открыть в форме</button></div></div>
+  put(box, `<div class="nt cfg"><div class="ntForm">${tplNote(cfg.tpl, 'config')}<div class="toolbar"><div class="segmented" role="radiogroup" aria-label="Формат"><label><input type="radio" name="cfgF" value="yaml" ${cfg.format === 'yaml' ? 'checked' : ''}>YAML</label><label><input type="radio" name="cfgF" value="json" ${cfg.format === 'json' ? 'checked' : ''}>JSON</label></div><div class="tools"><label class="button ghost">${icon('upload', 16)}Импорт<input type="file" hidden id="cfgImport" accept=".yaml,.yml,.json"></label><button type="button" class="ghost" data-cfg="export">${icon('download', 16)}Экспорт</button><button type="button" class="ghost" data-cfg="form">${icon('settings', 16)}Открыть в форме</button></div></div>
 <div class="codeBox cfgBox"><div class="gutter" id="cfgLines" aria-hidden="true"></div><textarea id="cfgText" class="code" spellcheck="false" autocapitalize="off" wrap="off" aria-label="Описание">${esc(cfg.text)}</textarea></div>
 <ul class="errList" id="cfgErrors" role="alert"></ul><form id="cfgParams" class="grid paramGrid" novalidate></form></div>
 <aside class="ntPlan" aria-label="План выполнения"><h2>План выполнения</h2><div id="cfgPlan"></div><p id="cfgState" class="ntState" role="status"></p><div class="planActs"><button type="button" class="primary wide" data-cfg="run">${icon('play', 16)}Запустить</button><button type="button" class="wide" data-cfg="trial">Пробный запуск</button><button type="button" class="wide" data-cfg="check">Проверить</button>${ownCode() ? `<button type="button" class="wide" data-cfg="save">${cfg.tpl ? 'Сохранить новую версию' : 'Сохранить шаблон'}</button>` : ''}</div><p class="error" id="cfgError" role="alert"></p></aside></div>`, true);

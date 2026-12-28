@@ -171,7 +171,7 @@ func (s *server) serve(w http.ResponseWriter, r *http.Request) {
 		s.serveAgentFile(w, r, strings.TrimPrefix(path, "/agent/"))
 	case r.Method == "GET":
 		servePanel(w, r)
-	case path == "/poll" || path == "/module" || path == "/input" || path == "/config" || path == "/storage/blob":
+	case path == "/poll" || path == "/module" || path == "/engine" || path == "/input" || path == "/config" || path == "/storage/blob":
 		s.agentRequest(w, r)
 	default:
 		s.panelRequest(w, r)
@@ -295,6 +295,10 @@ func (s *server) agentRequest(w http.ResponseWriter, r *http.Request) {
 		return
 	case "/module":
 		q.serveModule(w, r, p, h)
+		return
+	case "/engine":
+		q.Unlock()
+		q.serveEngine(w, r)
 		return
 	}
 	wait := min(time.Duration(p.WaitMS)*time.Millisecond, maxWait)
@@ -617,7 +621,7 @@ func (q *queue) serveModule(w http.ResponseWriter, r *http.Request, p Poll, key 
 	mod := ""
 	if n := q.nodes[p.Session]; n.Key == key && n.Name == p.Name {
 		id := r.URL.Query().Get("id")
-		if j, ok := q.find(id); ok && (j.Kind == "wasm" || j.Kind == "program" || j.Kind == "build" || j.Kind == "image" && j.Plugin != nil) && q.leases[id].Owner == p.Session {
+		if j, ok := q.find(id); ok && (j.Kind == "wasm" || j.Kind == "program" || j.Kind == "build" || j.Kind == "image" && j.Plugin != nil || len(j.Variants) > 0) && q.leases[id].Owner == p.Session {
 			mod = j.Module
 		}
 	}

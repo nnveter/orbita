@@ -302,6 +302,7 @@ function deviceExtra(n) {
     n.Site ? ['Площадка', esc(n.Site)] : null,
     ['Задачи с секретами', own.Trusted || n.Trusted ? 'разрешены' : 'не назначаются'],
     n.Isolation && (n.Code || n.Hosting) ? ['Программы без контейнера', { on: 'изолированы от данных агента и пользователя', off: 'выполняются с правами агента', failed: '<span class="warnText">изоляция недоступна, причина указана в журнале агента</span>' }[n.Isolation] || ''] : null,
+    n.Scripts?.length ? ['Сценарии в WebAssembly', n.Scripts.map((x) => esc(codeLangs[x]?.[0] || x)).join(', ')] : null,
     own.Rules ? ['Правила владельца', esc(rulesText(own.Rules))] : null,
     now_ ? ['Сейчас', now_] : null,
     n.OS !== 'browser' ? ['Папки хранилища', n.CanMount ? 'подключаются к задаче как файловая система' : `готовятся копией${n.NoMount && !n.NoMount.includes('готовятся копией') ? `: ${esc(n.NoMount)}` : ''}`] : null,

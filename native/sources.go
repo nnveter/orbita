@@ -5,6 +5,7 @@ package main
 
 import (
 	"io"
+	"path"
 	"path/filepath"
 	"strings"
 	"unicode/utf8"
@@ -21,6 +22,9 @@ type taskSource struct {
 	Binary bool   `json:",omitempty"`
 	// Gone: Main no longer keeps the program.
 	Gone bool `json:",omitempty"`
+	// Files are the others of the program, those for some systems under
+	// their name.
+	Files []codeFile `json:",omitempty"`
 }
 
 // editorOf guesses the language of a script by its name.
@@ -30,6 +34,14 @@ func editorOf(file string) string {
 		return "py"
 	case ".js", ".mjs", ".cjs":
 		return "js"
+	case ".ts", ".mts":
+		return "ts"
+	case ".go":
+		return "go"
+	case ".rb":
+		return "rb"
+	case ".php":
+		return "php"
 	case ".sh":
 		return "sh"
 	case ".ps1":
@@ -62,6 +74,10 @@ func (q *queue) sourceOf(j Job) (any, error) {
 	b, err := io.ReadAll(io.LimitReader(rd, maxEditable))
 	if err != nil {
 		return nil, err
+	}
+	if j.Entry != "" {
+		b, s.Files = unpackCode(b, j)
+		s.File = path.Base(j.Entry)
 	}
 	if !utf8.Valid(b) || strings.ContainsRune(string(b), 0) {
 		s.Binary = true

@@ -157,6 +157,9 @@ func (q *queue) checkTask(t *Tenant, a *request, now time.Time) error {
 			return err
 		}
 	}
+	if len(a.Variants) > 0 && !t.Programs && !a.approved {
+		return bad("Запуск собственных программ не разрешён для учётной записи. Доступны проверочный расчёт и программы, установленные на устройствах")
+	}
 	switch a.Kind {
 	case "", "pi", "local", "grep":
 	case "wasm", "program", "image":

@@ -10644,7 +10644,7 @@ html:has(.studio) {
   }
   & [data-st-pane='run'] {
     display: grid;
-    grid-template-rows: auto minmax(0, 1fr);
+    grid-template: auto minmax(0, 1fr) / minmax(0, 1fr);
     gap: 8px;
     overflow: hidden;
     padding: 6px 14px 0;
@@ -10660,6 +10660,10 @@ html:has(.studio) {
   display: flex;
   align-items: center;
   gap: 10px;
+  white-space: nowrap;
+  & button span {
+    margin-left: 7px;
+  }
   & button {
     height: 28px;
     padding: 0 9px;
@@ -10775,6 +10779,16 @@ html:has(.studio) {
   .stTools {
     padding-left: 4px;
   }
+  .stRunBody:has(.askBox) > ul {
+    display: none; /* the question first */
+  }
+  .stRunHead button:has(.i) {
+    width: 32px;
+    padding: 0;
+    & span {
+      display: none;
+    }
+  }
   .stTabs .ntState {
     display: none; /* the tab of problems carries their number */
   }
@@ -10792,4 +10806,124 @@ html:has(.studio) {
       overflow-wrap: anywhere;
     }
   }
+}
+.tplNote {
+  display: flex;
+  margin-block: 0 12px;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  align-items: center;
+}
+.stBar .stTpl {
+  gap: 6px;
+  flex: none;
+  padding: 0 10px;
+  color: var(--accent);
+  font-size: 12.5px;
+}
+/* Further files and actions of a stage */
+.ways {
+  & ul {
+    display: grid;
+    gap: 2px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  & li {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 8px;
+    min-height: 32px;
+    padding-left: 8px;
+    border-radius: 8px;
+    background: var(--hover);
+    & > .i {
+      color: var(--muted);
+    }
+    & .link {
+      display: flex;
+      align-items: baseline;
+      justify-content: start;
+      gap: 8px;
+      min-width: 0;
+      text-align: left;
+      & span,
+      & small {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      & small {
+        flex: 1;
+        min-width: 0;
+        color: var(--muted);
+      }
+    }
+    & .icon {
+      width: 28px;
+      height: 28px;
+      padding: 0;
+    }
+  }
+}
+.inspector > .head {
+  flex-wrap: nowrap;
+  & h2 {
+    overflow: hidden;
+    min-width: 0;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  & .row {
+    flex: none;
+    flex-wrap: nowrap;
+    gap: 2px;
+    & .icon {
+      width: 30px;
+      height: 32px;
+      padding: 0;
+    }
+  }
+}
+.askActs {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 8px;
+  & label {
+    flex: 1 1 200px;
+    display: grid;
+    gap: 6px;
+    font-size: 13px;
+    color: var(--muted);
+  }
+}
+.stTree li.stDoc {
+  min-height: 26px;
+  color: var(--muted);
+  font-size: 12.5px;
+  &.on {
+    color: var(--accent);
+  }
+}
+.askBox {
+  display: grid;
+  gap: 10px;
+  margin-block: 10px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--accent) 6%, var(--surface));
+  & p {
+    margin: 0;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+}
+.stOut .askBox {
+  max-width: 760px;
+  gap: 8px;
+  margin-top: 0;
 }

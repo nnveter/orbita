@@ -35,6 +35,8 @@ export async function load() {
     capacity,
     version: config.Version,
     level: config.Level,
+    engine: config.Engine || '',
+    engineSum: config.EngineSum || '',
   };
 }
 

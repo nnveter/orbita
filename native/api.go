@@ -96,7 +96,7 @@ func (q *queue) submit(a request, now time.Time) (any, error) {
 	}
 	reused := a.useModule != "" || (t.Kind == "wasm" || t.Kind == "program") && len(a.Binary) == 0 && a.Reuse != ""
 	if a.useModule != "" {
-		if t.Kind == "program" && t.Command == "" && !runnable(t.File) {
+		if t.Kind == "program" && t.Command == "" && t.Entry == "" && !runnable(t.File) {
 			return nil, badAt("Command", "Укажите команду запуска, например: python main.py")
 		}
 	} else if reused {
@@ -128,10 +128,13 @@ func (q *queue) submit(a request, now time.Time) (any, error) {
 			return nil, badAt("Binary", "Загрузите программу или zip-архив проекта; больше 32 МиБ передаются частями: через панель, SDK или cluster run")
 		}
 		t.File = cleanFile(t.File)
-		if t.Command == "" && !runnable(t.File) {
+		if t.Command == "" && t.Entry == "" && !runnable(t.File) {
 			return nil, badAt("Command", "Укажите команду запуска, например: python main.py")
 		}
 		t.Module = digest(a.Binary)
+	}
+	if t.Kind != "program" && len(t.Variants) > 0 && len(a.Binary) > 0 {
+		t.Module = digest(a.Binary) // the code for other systems
 	}
 	if a.Mode != "" && a.Mode != "auto" && a.Mode != "single" && a.Mode != "distributed" && a.Mode != "parallel" {
 		return nil, bad("Неизвестный режим")
@@ -212,7 +215,7 @@ func (q *queue) submit(a request, now time.Time) (any, error) {
 		}
 		db.Jobs = append(db.Jobs, j)
 	}
-	keep := len(a.Binary) > 0 && (t.Kind == "wasm" || t.Kind == "program")
+	keep := len(a.Binary) > 0 && (t.Kind == "wasm" || t.Kind == "program" || len(t.Variants) > 0)
 	last := db.Jobs[len(db.Jobs)-1]
 	return last, q.saveNew(&db, &a, keep)
 }

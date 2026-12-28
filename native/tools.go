@@ -113,6 +113,9 @@ func probes() []probe {
 		{"imagemagick", [][]string{{"magick", "--version"}}, nil, nil},
 		{"powershell", [][]string{{"pwsh", "--version"}}, nil, nil},
 	}
+	if runtime.GOOS == "windows" { // elsewhere it is always there
+		p = append([]probe{{"sh", [][]string{{"sh", "--version"}}, nil, nil}}, p...)
+	}
 	if runtime.GOOS == "windows" {
 		p[len(p)-1].commands = append(p[len(p)-1].commands, []string{"powershell", "-NoProfile", "-Command", "$PSVersionTable.PSVersion.ToString()"})
 	}
@@ -358,6 +361,20 @@ func powerShell(j Job, file string) []string {
 		strings.ReplaceAll(file, "'", "''")+"';if(!$?){exit $LASTEXITCODE}")
 }
 
+// scriptError is the line of Node.js or QuickJS that names the error: the
+// last one only tells the version or the place.
+func scriptError(s string) string {
+	lines := strings.Split(strings.ReplaceAll(s, "\r", ""), "\n")
+	for i := len(lines) - 1; i >= 0; i-- {
+		if namedError.MatchString(lines[i]) {
+			return clip(strings.ToValidUTF8(lines[i], "?"), 500)
+		}
+	}
+	return lastLine(s)
+}
+
+var namedError = regexp.MustCompile(`^(Uncaught )?([A-Z][A-Za-z]*)?(Error|Exception)( \[[A-Z_]+\])?(: .|$)`)
+
 // shellError is what a PowerShell script failed with: the last lines of its
 // output only point at the place.
 func shellError(s string) string {
@@ -432,12 +449,19 @@ func lacksTool(j Job, n Node) string {
 			return "нужен " + plainTool(t) + ", установлен " + strings.Join(have, ", ")
 		}
 	}
-	// Windows has a PowerShell of its own; older agents do not list it.
-	if need := scriptTool(j); need != "" && n.Tools != nil && len(n.Tools[need]) == 0 && (need != "powershell" || n.OS != "windows") {
-		return "не установлен " + map[string]string{"python": "Python", "node": "Node.js", "powershell": "PowerShell"}[need]
+	if need := scriptTool(j); need != "" && n.Tools != nil && len(n.Tools[need]) == 0 {
+		switch {
+		case need == "powershell" && n.OS == "windows": // its own; older agents do not list it
+		case need == "sh" && (n.OS != "windows" || n.Level < freshLevel):
+		default:
+			return "не установлен " + interpreters[need]
+		}
 	}
 	return ""
 }
+
+// interpreters by the names of tools.
+var interpreters = map[string]string{"python": "Python", "node": "Node.js", "powershell": "PowerShell", "sh": "sh (входит, например, в Git для Windows)", "go": "Go", "ruby": "Ruby", "php": "PHP"}
 
 // scriptTool is the interpreter a plain script needs without saying so.
 func scriptTool(j Job) string {
@@ -445,7 +469,13 @@ func scriptTool(j Job) string {
 		return ""
 	}
 	first, _, _ := strings.Cut(strings.TrimSpace(j.Command), " ")
+	file := j.File
+	if j.Entry != "" {
+		file = j.Entry
+	}
 	switch first {
+	case "sh", "ruby", "php", "go":
+		return first
 	case "python", "python3":
 		return "python"
 	case "node", "npm", "npx":
@@ -453,7 +483,17 @@ func scriptTool(j Job) string {
 	case "powershell", "pwsh":
 		return "powershell"
 	case "":
-		switch strings.ToLower(filepath.Ext(j.File)) {
+		switch strings.ToLower(filepath.Ext(file)) {
+		case ".sh":
+			return "sh"
+		case ".go":
+			return "go"
+		case ".rb":
+			return "ruby"
+		case ".php":
+			return "php"
+		case ".ts":
+			return "node"
 		case ".py":
 			return "python"
 		case ".js":

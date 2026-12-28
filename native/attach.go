@@ -52,7 +52,13 @@ type Attachment struct {
 
 var packageName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*(\[[A-Za-z0-9._,-]+\])?((==|>=|<=|~=|!=|>|<)[A-Za-z0-9.*+!_-]+(,(==|>=|<=|~=|!=|>|<)[A-Za-z0-9.*+!_-]+)*)?$`)
 
-func validPackages(list []string) bool {
+// npmName is a package of npm with a version or a range of them.
+var npmName = regexp.MustCompile(`^(@[a-z0-9][a-z0-9._-]*/)?[a-z0-9][A-Za-z0-9._-]*(@[A-Za-z0-9^~<>=*][A-Za-z0-9.^~<>=*+_-]*)?$`)
+
+func validPackages(list []string, lang string) bool {
+	if lang == "js" || lang == "ts" {
+		return len(list) <= 100 && !slices.ContainsFunc(list, func(p string) bool { return len(p) > 200 || !npmName.MatchString(p) })
+	}
 	return len(list) <= 100 && !slices.ContainsFunc(list, func(p string) bool { return len(p) > 200 || !packageName.MatchString(p) })
 }
 

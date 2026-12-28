@@ -88,7 +88,15 @@ type TaskSpec struct {
 // ProgramSpec is what runs: exactly one source.
 type ProgramSpec struct {
 	Code     string `json:"code,omitempty"`     // text of a script
-	Language string `json:"language,omitempty"` // py, js, sh or ps1
+	Language string `json:"language,omitempty"` // one of codeFiles
+	// Files are more files of the program: text by path, next to the code.
+	Files map[string]string `json:"files,omitempty"`
+	// Systems replace the action on devices with some systems; on the others
+	// the program itself runs.
+	Systems []SystemSpec `json:"systems,omitempty"`
+	// Convert "wasm" lets devices that cannot run the script itself run it in
+	// WebAssembly.
+	Convert string `json:"convert,omitempty"`
 	// File is the name of the script or archive; on the command line a path
 	// to upload. Module is the uploaded program.
 	File    string      `json:"file,omitempty"`
@@ -592,7 +600,7 @@ func (t TaskSpec) check(at string, add func(field, text string)) {
 		add(at+".program", "укажите один источник: code, file, git, image, profile, search или pi"+map[bool]string{true: "; сейчас " + strings.Join(have, ", ")}[len(have) > 1])
 	}
 	if p.Code != "" && p.Language != "" && codeFiles[p.Language] == "" {
-		add(at+".program.language", "язык — py, js, sh или ps1")
+		add(at+".program.language", "язык — "+strings.Join(codeNames, ", "))
 	}
 	if p.Git != nil {
 		if _, err := parseRepo(p.Git.Repo); err != nil {
@@ -602,6 +610,7 @@ func (t TaskSpec) check(at string, add func(field, text string)) {
 			add(at+".program.command", "укажите команду запуска проекта")
 		}
 	}
+	p.checkSystems(at+".program", t, add)
 	if !relPath(p.Folder) {
 		add(at+".program.folder", "папка указывается относительно проекта")
 	}
@@ -785,7 +794,7 @@ func hasPlaceholder(s string) bool { return placeholder.MatchString(s) }
 // fixedPaths are parts of a description that decide what code runs, so
 // parameters never reach them: whoever may only run a template must not be
 // able to replace its program.
-var fixedPaths = regexp.MustCompile(`^(params|about|orbita)(\[|\.|$)|(^|\.)(task\.)?program\.(code|language|file|module|job|git|folder|image|workdir|profile)(\.|$)|(^|\.)environment\.(packages|setup|tools)(\[|\.|$)|environment\.mounts\[\d+\]\.(path|write|mode)$|environment\.env\.(LD_[A-Z_]+|DYLD_[A-Z_]+|PATH|PYTHONPATH|PYTHONSTARTUP|PYTHONHOME|NODE_OPTIONS|BASH_ENV|ENV|PERL5OPT|RUBYOPT)$|^stages\[\d+\]\.(id|type|template|version|after|on_error|task\.program\.(code|image|git).*)$`)
+var fixedPaths = regexp.MustCompile(`^(params|about|orbita)(\[|\.|$)|(^|\.)(task\.)?program\.(code|language|file|files|systems|convert|module|job|git|folder|image|workdir|profile)(\.|\[|$)|(^|\.)environment\.(packages|setup|tools)(\[|\.|$)|environment\.mounts\[\d+\]\.(path|write|mode)$|environment\.env\.(LD_[A-Z_]+|DYLD_[A-Z_]+|PATH|PYTHONPATH|PYTHONSTARTUP|PYTHONHOME|NODE_OPTIONS|BASH_ENV|ENV|PERL5OPT|RUBYOPT)$|^stages\[\d+\]\.(id|type|template|version|after|on_error|task\.program\.(code|image|git).*)$`)
 
 var openPaths = regexp.MustCompile(`program\.(git\.(repo|ref|sha)|folder|image|profile)$|environment\.(setup|packages|tools)(\[|$)`)
 
@@ -912,11 +921,11 @@ func expand(n *yaml.Node, path string, o evalOptions, errs *specErrors) *yaml.No
 		}
 		if m := placeholder.FindStringSubmatchIndex(n.Value); m[0] == 0 && m[1] == len(n.Value) && (o.open || !strings.HasSuffix(path, ".command")) {
 			expr := n.Value[m[2]:m[3]]
-			if o.secret(expr) != strings.Contains(path, "environment.secrets.") && !token {
+			if o.secret(expr) != forSecrets(path) && !token {
 				if o.secret(expr) {
 					return fail("секрет можно передать только в environment.secrets")
 				}
-				if strings.Contains(path, "environment.secrets.") {
+				if forSecrets(path) {
 					return fail("здесь допускается только параметр типа secret")
 				}
 			}
@@ -961,6 +970,11 @@ func expand(n *yaml.Node, path string, o evalOptions, errs *specErrors) *yaml.No
 	return n
 }
 
+// forSecrets: names of secrets are given here.
+func forSecrets(path string) bool {
+	return strings.Contains(path, "environment.secrets.") || strings.Contains(path, "http.secrets.")
+}
+
 func setLines(n *yaml.Node, line int) {
 	n.Line = line
 	for _, c := range n.Content {
@@ -1000,7 +1014,7 @@ func plainText(v any) string {
 // evalFlags make interpreters run text of an argument as code.
 var evalFlags = []string{"-c", "/c", "/k", "-e", "--eval", "-p", "--print", "-command", "-encodedcommand", "-enc", "-ec", "-m", "-r", "--require", "-lc"}
 
-var interpreter = regexp.MustCompile(`^(python[0-9.]*|py|pypy3?|node|deno|bun|ruby|perl|php|lua|rscript|julia|sh|bash|zsh|dash|cmd|powershell|pwsh)$`)
+var interpreter = regexp.MustCompile(`^(python[0-9.]*|py|pypy3?|node|go|deno|bun|ruby|perl|php|lua|rscript|julia|sh|bash|zsh|dash|cmd|powershell|pwsh)$`)
 
 // expandCommand puts values into a command so that each stays inside its own
 // argument and can neither add options nor become code.

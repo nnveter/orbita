@@ -16,7 +16,7 @@ onmessage = async ({ data }) => {
     let value = null;
     if (data.kind === 'pi') value = pi(data);
     else if (data.kind === 'grep') value = await grep(data.input, data.pattern, data.all);
-    else await runWasi(data.module, data.stdin, (output) => postMessage({ output }));
+    else await runWasi(data.module, data.stdin, (output) => postMessage({ output }), data);
     postMessage({ value });
   } catch (e) {
     postMessage({ error: String(e?.message || e) });

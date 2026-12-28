@@ -18,8 +18,9 @@ const studio = {
   hide: { l: false, r: false, b: true },
   follow: false, // code was in front before a stage without any was chosen
 };
-const codeOf = (id) => stageOf(id)?.task?.program?.code;
-const codeFile = (s) => codeLangs[s.task?.program?.language || 'py']?.[1] || 'main.py';
+// The code of a stage, or of one of its further documents (docOf).
+const codeOf = (key) => docOf(key)?.text;
+const idOf = (key) => key.split('|')[0];
 const narrow = () => innerWidth < 900; // the side panels lie over the scheme
 // What a small screen folds is not carried to a large one.
 const saveStudio = () => narrow() || remember('studio', { size: studio.size, hide: studio.hide, split: studio.split });
@@ -59,9 +60,9 @@ function studioPage(box) {
   put(
     box,
     `<div class="studio" id="studio" role="dialog" aria-modal="true" aria-label="Студия цепочек">
-<header class="stBar"><input id="ceName" value="${esc(ce.doc.name || '')}" aria-label="Название цепочки" maxlength="120" spellcheck="false"><span class="stTools">${tool('undo', 'undo', 'Отменить (Ctrl+Z)')}${tool('redo', 'redo', 'Вернуть (Ctrl+Shift+Z)')}</span>
+<header class="stBar"><input id="ceName" value="${esc(ce.doc.name || '')}" aria-label="Название цепочки" maxlength="120" spellcheck="false">${ce.tpl ? `<button type="button" class="ghost stTpl" data-leavetpl="chain" aria-haspopup="menu" title="Завершить изменение шаблона">Шаблон, версия ${ce.tpl.Version}${icon('close', 14)}</button>` : ''}<span class="stTools">${tool('undo', 'undo', 'Отменить (Ctrl+Z)')}${tool('redo', 'redo', 'Вернуть (Ctrl+Shift+Z)')}</span>
 <span class="stTools">${side('l', 'Дерево этапов')}${side('b', 'Нижняя панель')}${side('r', 'Настройки')}</span><span class="grow"></span>
-<button type="button" class="ghost" data-ce="save">Сохранить шаблон</button><button type="button" class="ghost icon" data-ce="more" aria-haspopup="menu" title="Другие действия" aria-label="Другие действия">${icon('more', 17)}</button><button type="button" class="primary" data-ce="run" title="Запустить (Ctrl+Enter)" aria-label="Запустить">${icon('play', 16)}<span>Запустить</span></button><button type="button" class="ghost icon" data-ce="studio" title="Выйти из полноэкранного режима (Esc)" aria-label="Выйти из полноэкранного режима">${icon('close', 18)}</button></header>
+<button type="button" class="ghost" data-ce="save">${ce.tpl ? 'Сохранить новую версию' : 'Сохранить шаблон'}</button><button type="button" class="ghost icon" data-ce="more" aria-haspopup="menu" title="Другие действия" aria-label="Другие действия">${icon('more', 17)}</button><button type="button" class="primary" data-ce="run" title="Запустить (Ctrl+Enter)" aria-label="Запустить">${icon('play', 16)}<span>Запустить</span></button><button type="button" class="ghost icon" data-ce="studio" title="Выйти из полноэкранного режима (Esc)" aria-label="Выйти из полноэкранного режима">${icon('close', 18)}</button></header>
 <div class="stMid"><nav class="stTree" aria-label="Этапы цепочки"><div class="stFind"><input type="search" id="stFind" value="${esc(studio.find)}" placeholder="Поиск по этапам и коду" aria-label="Поиск по этапам и коду" autocomplete="off" spellcheck="false"><button type="button" class="ghost icon" data-ce="add" title="Добавить этап" aria-label="Добавить этап">${icon('plus', 17)}</button></div><ul id="stTree" role="tree" aria-label="Этапы" aria-multiselectable="true" data-own></ul></nav>${split('l', 'Ширина дерева')}
 <div class="stMain"><div class="stTabs"><div id="stTabs" role="tablist" aria-label="Открытые документы" data-own></div><button type="button" class="ghost icon" data-st-split-view aria-pressed="${studio.split}" title="Схема и код рядом" aria-label="Схема и код рядом">${icon('overview', 16)}</button></div>
 <div class="stDocs"><div class="stScheme"><div class="canvas" id="ceCanvas" tabindex="-1" role="application" aria-label="Схема цепочки. Стрелки перемещают выбранный этап, Delete удаляет, Enter открывает"></div><div class="stZoom"><button type="button" class="ghost icon" data-ce="zoomout" title="Уменьшить (-)" aria-label="Уменьшить">−</button><span id="stScale">100%</span><button type="button" class="ghost icon" data-ce="zoomin" title="Увеличить (+)" aria-label="Увеличить">+</button><button type="button" class="ghost" data-ce="fit" title="Показать целиком (0)">Целиком</button></div><div class="stMini" id="stMini" data-own aria-hidden="true"></div></div>${split('c', 'Высота кода')}
@@ -88,6 +89,7 @@ function showSide() {
   studio.hide.r = false;
   if (narrow()) studio.hide.l = true;
   studioLayout();
+  if (ce.sel && !studio.tab) revealStage(ce.sel); // the scheme has become narrower
 }
 function studioLayout() {
   const el = $('studio');
@@ -110,7 +112,7 @@ function studioSync() {
   if (studio.tab && codeOf(studio.tab) == null) studio.tab = '';
   // While code is in front, choosing another stage shows its code. One that
   // has none is shown on the scheme, until the next one with code.
-  if (ce.sel && ce.sel !== studio.tab && codeOf(ce.sel) != null && (studio.tab || studio.follow)) return openCode(ce.sel);
+  if (ce.sel && ce.sel !== idOf(studio.tab) && codeOf(ce.sel) != null && (studio.tab || studio.follow)) return openCode(ce.sel);
   if (studio.tab && !studio.split && ce.sel && codeOf(ce.sel) == null) {
     leaveCode();
     studio.tab = '';
@@ -197,7 +199,7 @@ function paintTree() {
   };
   let rows = treeRows(),
     first = true;
-  if (q) rows = rows.map(([s]) => [s, 0, (codeOf(s.id) || '').split('\n').flatMap((t, i) => (t.toLowerCase().includes(q) ? [[i + 1, t.trim()]] : []))]).filter(([s, , lines]) => lines.length || (s.name || '').toLowerCase().includes(q) || s.id.toLowerCase().includes(q));
+  if (q) rows = rows.map(([s]) => [s, 0, docsOf(s).flatMap((k) => codeOf(k).split('\n').flatMap((t, i) => (t.toLowerCase().includes(q) ? [[i + 1, t.trim(), k]] : [])))]).filter(([s, , lines]) => lines.length || (s.name || '').toLowerCase().includes(q) || s.id.toLowerCase().includes(q));
   const stop = had[0] && rows.some(([s]) => s.id === had[0]) ? had[0] : rows[0]?.[0].id;
   put(
     box,
@@ -206,17 +208,44 @@ function paintTree() {
         const k = kindOf(s),
           branch = /\.(yes|no)$/.exec((s.after || []).find((a) => stageOf(afterID(a))) || '')?.[1],
           r = state?.(s);
-        const row = `<li role="treeitem" data-key="${esc(s.id)}" data-cetree="${esc(s.id)}" aria-level="${depth + 1}" aria-selected="${had.includes(s.id)}" tabindex="${s.id === stop && first ? 0 : -1}" style="--d:${depth}" class="${ce.bad?.has(s.id) ? 'bad' : ''}">${icon(stageKinds[k][1], 15)}${branch ? `<em>${branch === 'yes' ? 'да' : 'нет'}</em>` : ''}<span class="stName">${mark(s.name || s.id)}</span>${r ? `<i class="stDot ${r.State}" title="${stageStates[r.State]}"></i>` : ''}${ce.bad?.has(s.id) ? '<i class="stDot failed" title="Есть ошибка"></i>' : ''}<small>${codeOf(s.id) != null ? codeFile(s).split('.')[1] : ''}</small></li>`;
+        const row = `<li role="treeitem" data-key="${esc(s.id)}" data-cetree="${esc(s.id)}" aria-level="${depth + 1}" aria-selected="${had.includes(s.id)}" tabindex="${s.id === stop && first ? 0 : -1}" style="--d:${depth}" class="${ce.bad?.has(s.id) ? 'bad' : ''}">${icon(stageKinds[k][1], 15)}${branch ? `<em>${branch === 'yes' ? 'да' : 'нет'}</em>` : ''}<span class="stName">${mark(s.name || s.id)}</span>${r ? `<i class="stDot ${r.State}" title="${stageStates[r.State]}"></i>` : ''}${ce.bad?.has(s.id) ? '<i class="stDot failed" title="Есть ошибка"></i>' : ''}<small>${docOf(s.id)?.name.split('.')[1] || ''}</small></li>${q ? '' : docRows(s, depth)}`;
         first = first && s.id !== stop;
-        return row + (lines || []).slice(0, 6).map(([n, t]) => `<li role="treeitem" class="stHit" data-key="${esc(s.id)}:${n}" data-cehit="${esc(s.id)}:${n}" aria-level="2" tabindex="-1"><small>${n}</small><code>${mark(t.slice(0, 160))}</code></li>`).join('');
+        return row + (lines || []).slice(0, 6).map(([n, t, k]) => `<li role="treeitem" class="stHit" data-key="${esc(k)}:${n}" data-cehit="${esc(k)}:${n}" aria-level="2" tabindex="-1" title="${esc(docOf(k).name)}"><small>${n}</small><code>${mark(t.slice(0, 160))}</code></li>`).join('');
       })
       .join('') || `<li class="quiet" role="none">${q ? 'Совпадений нет.' : 'Этапы отсутствуют.'}</li>`,
     true,
   );
 }
+// docRows are the further documents of a stage below it.
+function docRows(s, depth) {
+  const p = s.task?.program,
+    keys = docsOf(s).slice(p?.code == null ? 0 : 1),
+    other = (p?.systems || []).filter((x) => x.code == null);
+  const row = (key, name, note, ic) => `<li role="treeitem" class="stDoc ${studio.tab === key ? 'on' : ''}" data-key="${esc(key)}" data-cedoc="${esc(key)}" aria-level="${depth + 2}" aria-selected="false" tabindex="-1" style="--d:${depth + 1}">${icon(ic, 14)}<span class="stName">${esc(name)}</span><small>${esc(note)}</small></li>`;
+  return [...keys.map((k) => { const d = docOf(k); return row(k, d.os && !d.file ? systems[d.os][0] : d.name, d.os && !d.file ? d.name.split('.')[1] : d.file && d.os ? systems[d.os][0] : '', d.file ? 'file' : systems[d.os][1]); }), ...other.map((x) => row(docKey(s.id, x.os), systems[x.os]?.[0] || x.os, x.image != null ? 'контейнер' : x.profile != null ? 'программа' : 'команда', systems[x.os]?.[1] || 'devices'))].join('');
+}
+// openDoc opens a document, or the settings of an action without code.
+function openDoc(key) {
+  if (docOf(key)) return openCode(key, 0, true);
+  const [id, os] = key.split('|');
+  pick(id);
+  systemDialog(id, os);
+}
+function docMenu(key, at) {
+  const [id, os, file] = key.split('|'),
+    d = docOf(key);
+  popMenu([d && ['open', 'Открыть', 'local'], ...(file ? [['rename', 'Переименовать', 'edit']] : [['settings', 'Настройки действия', 'settings'], d && ['file', 'Добавить файл', 'plus']]), null, ['delete', 'Удалить', 'trash']].filter((x) => x || x === null), at, (k) => {
+    if (ce.sel !== id) pick(id);
+    if (k === 'open') return openDoc(key);
+    if (k === 'rename') return fileDialog(id, os, file);
+    if (k === 'file') return fileDialog(id, os);
+    if (k === 'settings') return systemDialog(id, os);
+    return file ? dropFile(id, os, file) : dropSystem(id, os);
+  }, { icon: file ? 'file' : systems[os][1], title: file || systems[os][0], note: stageOf(id).name || id });
+}
 function goHit(key) {
-  const [id, n] = key.split(':');
-  openCode(id, +n);
+  const i = key.lastIndexOf(':');
+  openCode(key.slice(0, i), +key.slice(i + 1));
 }
 function renameInTree(id) {
   const li = $('stTree')?.querySelector(`[data-cetree="${CSS.escape(id)}"]`),
@@ -249,6 +278,8 @@ document.addEventListener('click', (e) => {
   const row = e.target.closest('[data-cetree]'),
     hit = e.target.closest('[data-cehit]');
   if (hit) return goHit(hit.dataset.cehit);
+  const doc = e.target.closest('[data-cedoc]');
+  if (doc) return openDoc(doc.dataset.cedoc);
   if (!row || e.target.closest('input')) return;
   const id = row.dataset.cetree;
   if (e.ctrlKey || e.metaKey) return toggleStage(id);
@@ -259,6 +290,7 @@ document.addEventListener('click', (e) => {
     return paintChain(), paintSide();
   }
   pick(id);
+  if (studio.tab && studio.tab !== id && idOf(studio.tab) === id) openCode(id); // from a further file to the code
   if (narrow()) (studio.hide.l = true), studioLayout();
   revealStage(id);
   focusTree(id);
@@ -268,12 +300,13 @@ document.addEventListener('dblclick', (e) => {
   if (row && !e.target.closest('input')) openStage(row.dataset.cetree);
 });
 document.addEventListener('contextmenu', (e) => {
-  const row = e.target.closest?.('[data-cetree]');
+  const row = e.target.closest?.('[data-cetree], [data-cedoc]');
   if (!row) return;
   e.preventDefault();
   const r = row.getBoundingClientRect(),
     inside = e.clientY >= r.top && e.clientY <= r.bottom && e.clientX >= r.left;
-  stageMenu(row.dataset.cetree, inside ? { x: e.clientX, y: e.clientY } : { x: r.left + 24, y: r.bottom });
+  const at = inside ? { x: e.clientX, y: e.clientY } : { x: r.left + 24, y: r.bottom };
+  row.dataset.cedoc ? docMenu(row.dataset.cedoc, at) : stageMenu(row.dataset.cetree, at);
 });
 const focusTree = (id) => $('stTree')?.querySelector(`[data-cetree="${CSS.escape(id)}"]`)?.focus();
 document.addEventListener('keydown', (e) => {
@@ -303,7 +336,7 @@ document.addEventListener('keydown', (e) => {
     else to.focus();
   } else if (e.key === 'Enter') {
     e.preventDefault();
-    row.dataset.cehit ? goHit(row.dataset.cehit) : openStage(row.dataset.cetree);
+    row.dataset.cehit ? goHit(row.dataset.cehit) : row.dataset.cedoc ? openDoc(row.dataset.cedoc) : openStage(row.dataset.cetree);
   }
 });
 
@@ -317,10 +350,10 @@ function openCode(id, line, focus) {
   studio.tab = id;
   studio.follow = false;
   if (narrow() && (focus || line)) studio.hide.l = studio.hide.r = true;
-  if (ce.sel !== id) setChosen([id]), paintChain();
+  if (ce.sel !== idOf(id)) setChosen([idOf(id)]), paintChain();
   studioLayout();
   paintSide();
-  if (studio.split) revealStage(id);
+  if (studio.split) revealStage(idOf(id));
   if (line) goLine(line);
   // From the tree the arrows go on; else the code takes the keyboard.
   if (focus || line || !document.activeElement?.closest?.('#stTree')) $('stText').focus({ preventScroll: true });
@@ -352,13 +385,13 @@ function closeCode(id) {
   studio.open = studio.open.filter((x) => x !== id);
   if (studio.tab === id) {
     studio.tab = studio.open[Math.min(i, studio.open.length - 1)] || '';
-    if (studio.tab) setChosen([studio.tab]), paintChain(), paintSide();
+    if (studio.tab) setChosen([idOf(studio.tab)]), paintChain(), paintSide();
   }
   studioSync();
 }
 function paintTabs() {
-  const tab = (id, text, note) => `<span class="stTab ${studio.tab === id ? 'on' : ''}" data-key="tab-${esc(id)}"><button type="button" role="tab" aria-selected="${studio.tab === id}" data-st-tab="${esc(id)}">${text}${note ? `<small>${note}</small>` : ''}</button>${id ? `<button type="button" class="ghost icon" data-st-close="${esc(id)}" title="Закрыть" aria-label="Закрыть ${esc(stageOf(id)?.name || id)}">${icon('close', 13)}</button>` : ''}</span>`;
-  put($('stTabs'), tab('', 'Схема') + studio.open.map((id) => tab(id, esc(stageOf(id).name || id), codeFile(stageOf(id)))).join(''), true);
+  const tab = (id, text, note) => `<span class="stTab ${studio.tab === id ? 'on' : ''}" data-key="tab-${esc(id)}"><button type="button" role="tab" aria-selected="${studio.tab === id}" data-st-tab="${esc(id)}">${esc(text)}${note ? `<small>${note}</small>` : ''}</button>${id ? `<button type="button" class="ghost icon" data-st-close="${esc(id)}" title="Закрыть" aria-label="Закрыть ${esc(text)}">${icon('close', 13)}</button>` : ''}</span>`;
+  put($('stTabs'), tab('', 'Схема') + studio.open.map((k) => { const d = docOf(k), s = stageOf(d.id); return tab(k, s.name || s.id, d.os ? `${systems[d.os][0]}, ${d.name}` : d.name); }).join(''), true);
   $('stTabs').querySelector('.on')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
 }
 function paintCode() {
@@ -379,13 +412,18 @@ function paintCode() {
 const codeWords = {
   py: 'and as assert async await break class continue def del elif else except False finally for from global if import in is lambda None nonlocal not or pass raise return True try while with yield match case',
   js: 'async await break case catch class const continue default delete do else export extends false finally for function if import in instanceof let new null of return static super switch this throw true try typeof undefined var void while yield',
+  ts: 'abstract any as async await boolean break case catch class const continue declare default delete do else enum export extends false finally for from function if implements import in instanceof interface is keyof let namespace never new null number of private protected public readonly return static string super switch this throw true try type typeof undefined unknown var void while yield',
+  go: 'break case chan const continue default defer else error fallthrough false for func go goto if import interface map nil package range return select string struct switch true type var int int64 float64 bool byte',
+  rb: 'alias and begin break case class def defined do else elsif end ensure false for if in module next nil not or redo require require_relative rescue retry return self super then true undef unless until when while yield puts',
+  php: 'abstract and array as break callable case catch class clone const continue declare default do echo else elseif empty extends false final finally fn for foreach function global if implements include instanceof interface isset match namespace new null or print private protected public readonly require require_once return static switch throw trait true try unset use var while yield',
   ps1: 'begin break catch class continue data do dynamicparam else elseif end enum exit filter finally for foreach function if in param process return switch throw trap try until using while',
   sh: 'if then else elif fi for while until do done case esac in function return exit export local set shift echo read test',
 };
 const codeRules = Object.fromEntries(
   Object.entries(codeWords).map(([k, words]) => {
-    const note = k === 'js' ? '\\/\\/.*|\\/\\*[^]*?(?:\\*\\/|(?![^]))' : k === 'sh' ? '(?<=^|\\s)#.*' : k === 'ps1' ? '<#[^]*?(?:#>|(?![^]))|(?<![\\w`])#.*' : '#.*';
-    const text = k === 'ps1' ? '@"\\n[^]*?(?:\\n"@|(?![^]))|@\'\\n[^]*?(?:\\n\'@|(?![^]))|"(?:`[^]|[^"`])*"?|\'[^\']*\'?' : (k === 'py' ? '"""[^]*?(?:"""|(?![^]))|\'\'\'[^]*?(?:\'\'\'|(?![^]))|' : k === 'js' ? '`(?:\\\\.|[^`\\\\])*`?|' : '') + '"(?:\\\\.|[^"\\\\\\n])*"?|\'(?:\\\\.|[^\'\\\\\\n])*\'?';
+    const c = ['js', 'ts', 'go', 'php'].includes(k); // comments as in C
+    const note = c ? '\\/\\/.*|\\/\\*[^]*?(?:\\*\\/|(?![^]))' : k === 'sh' ? '(?<=^|\\s)#.*' : k === 'ps1' ? '<#[^]*?(?:#>|(?![^]))|(?<![\\w`])#.*' : '#.*';
+    const text = k === 'ps1' ? '@"\\n[^]*?(?:\\n"@|(?![^]))|@\'\\n[^]*?(?:\\n\'@|(?![^]))|"(?:`[^]|[^"`])*"?|\'[^\']*\'?' : (k === 'py' ? '"""[^]*?(?:"""|(?![^]))|\'\'\'[^]*?(?:\'\'\'|(?![^]))|' : ['js', 'ts', 'go'].includes(k) ? '`(?:\\\\.|[^`\\\\])*`?|' : '') + '"(?:\\\\.|[^"\\\\\\n])*"?|\'(?:\\\\.|[^\'\\\\\\n])*\'?';
     return [k, new RegExp(`(${note})|(${text})|\\b(${words.split(' ').join('|')})\\b|\\b(\\d+(?:\\.\\d+)?)\\b`, k === 'ps1' ? 'gim' : 'gm')];
   }),
 );
@@ -404,9 +442,9 @@ function colored(code, lang) {
 }
 function drawCode() {
   const t = $('stText'),
-    s = stageOf(t.dataset.id);
-  if (!s) return;
-  studio.lines = colored(t.value, s.task.program.language || 'py').split('\n');
+    d = docOf(t.dataset.id);
+  if (!d) return;
+  studio.lines = (d.lang ? colored(t.value, d.lang) : esc(t.value)).split('\n');
   studio.drawn = '';
   const n = studio.lines.length;
   if ($('stLines').childElementCount !== n) put($('stLines'), Array.from({ length: n }, (_, i) => `<span>${i + 1}</span>`).join(''), true);
@@ -428,12 +466,12 @@ function bindCode(t) {
   t.onscroll = followCode;
   new ResizeObserver(followCode).observe(t);
   t.oninput = () => {
-    const s = stageOf(t.dataset.id);
-    if (!s) return;
-    if (ce.editing !== s.id + 'code' || Date.now() - ce.editedAt > 3000) mark();
-    ce.editing = s.id + 'code';
+    const d = docOf(t.dataset.id);
+    if (!d) return;
+    if (ce.editing !== t.dataset.id + 'code' || Date.now() - ce.editedAt > 3000) mark();
+    ce.editing = t.dataset.id + 'code';
     ce.editedAt = Date.now();
-    s.task.program.code = t.value;
+    d.set(t.value);
     drawCode();
     saveChainDraft();
     clearTimeout(ce.timer);
@@ -461,7 +499,7 @@ document.addEventListener('keydown', (e) => {
     type(next);
     a === b ? t.setSelectionRange(Math.max(from, a + next.length - old.length), Math.max(from, a + next.length - old.length)) : t.setSelectionRange(from, from + next.length);
   };
-  const lang = stageOf(t.dataset.id || ce.sel)?.task?.program?.language || 'py';
+  const lang = docOf(t.dataset.id || ce.sel)?.lang || 'py';
   if (e.key === 'Tab' && !e.ctrlKey && !e.altKey && !e.metaKey) {
     e.preventDefault();
     if (e.shiftKey) return lines((l) => l.replace(/^( {1,4}|\t)/, ''));
@@ -476,7 +514,7 @@ document.addEventListener('keydown', (e) => {
   }
   if (e.code === 'Slash' && (e.ctrlKey || e.metaKey)) {
     e.preventDefault();
-    const sign = lang === 'js' ? '//' : '#',
+    const sign = ['js', 'ts', 'go', 'php'].includes(lang) ? '//' : '#',
       all = v.slice(from, to).split('\n').filter((l) => l.trim());
     const off = all.length && all.every((l) => l.trimStart().startsWith(sign));
     return lines((l) => (!l.trim() ? l : off ? l.replace(new RegExp(`^(\\s*)${sign} ?`), '$1') : l.replace(/^(\s*)/, `$1${sign} `)));
@@ -525,6 +563,11 @@ async function followRun(r) {
     if (studio.run !== r || !studio.on) return;
     paintChain();
     paintTree();
+    if (r.detail?.Graph.some((g) => asked(g) && r.asked !== g.ID + g.Attempt) && !document.activeElement?.closest('#stText')) {
+      const g = r.detail.Graph.find(asked); // once for a question
+      r.asked = g.ID + g.Attempt;
+      pick(g.ID);
+    }
     paintStudioRun();
     if (r.detail && r.detail.State !== 'running') return;
     await new Promise((ok) => setTimeout(ok, 1200));
@@ -536,8 +579,21 @@ function studioStates() {
   if (!g) return {};
   return {
     state: (s) => g.find((x) => x.ID === s.id),
-    note: (s, r) => `<span class="state ${{ done: 'done', failed: 'failed', running: 'running', skipped: 'cancelled', cancelled: 'cancelled' }[r.State] || 'pending'}">${stageStates[r.State]}</span>${r.Finished && r.Started ? ' ' + span(r.Finished - r.Started) : ''}`,
+    note: (s, r) => asked(r) ? '<span class="state pending">Ожидает решения</span>' : `<span class="state ${{ done: 'done', failed: 'failed', running: 'running', skipped: 'cancelled', cancelled: 'cancelled' }[r.State] || 'pending'}">${stageStates[r.State]}</span>${r.Finished && r.Started ? ' ' + span(r.Finished - r.Started) : ''}`,
   };
+}
+// errorPlace finds the document and the line an error names. Python tells the
+// place last, the others first.
+function errorPlace(s, text) {
+  const found = [];
+  for (const key of docsOf(s)) {
+    const d = docOf(key),
+      name = d.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\//g, '[\\\\/]');
+    for (const m of text.matchAll(new RegExp(`([^\\s"'(]*)${name}(?:", line |:(?: line)? ?| on line )(\\d+)`, 'g')))
+      if (/_on[\\/](\w+)[\\/]/.exec(m[1])?.[1] == (d.os || undefined) && +m[2] <= d.text.split('\n').length) found.push([m.index, key, +m[2], d.lang]);
+  }
+  found.sort((a, b) => a[0] - b[0]);
+  return found.at(found[0]?.[3] === 'py' ? -1 : 0)?.slice(1, 3);
 }
 function paintStudioRun() {
   const r = studio.run,
@@ -546,13 +602,13 @@ function paintStudioRun() {
   if (!box) return;
   if (!d) return put(box, r?.error ? `<p class="error">${esc(r.error)}</p>` : loading, true);
   const live = d.State === 'running',
-    sel = d.Graph.find((g) => g.ID === ce.sel) || d.Graph.find((g) => g.State === 'failed') || d.Graph.filter((g) => g.Output).at(-1);
+    sel = d.Graph.find((g) => g.ID === ce.sel) || d.Graph.find(asked) || d.Graph.find((g) => g.State === 'failed') || d.Graph.filter((g) => g.Output).at(-1);
   // Where the program itself says it broke: the last of its own lines.
-  const line = sel?.State === 'failed' && codeOf(sel.ID) != null && [...`${sel.Error}\n${sel.Output || ''}`.matchAll(/main\.(?:py|js|sh|ps1)(?:", line |:(?: line)? ?)(\d+)/g)].at(/^(js|ps1)$/.test(stageOf(sel.ID).task.program.language) ? 0 : -1)?.[1]; // Python names the place last
+  const hit = sel?.State === 'failed' && stageOf(sel.ID) && errorPlace(stageOf(sel.ID), `${sel.Error}\n${sel.Output || ''}`);
   put(
     box,
-    `<div class="stRunHead"><span class="state ${d.State}">${chainStates[d.State]}</span><span class="muted">${d.Graph.filter((g) => !['waiting', 'running'].includes(g.State)).length} из ${d.Graph.length}</span>${live ? `<button type="button" class="ghost" data-st-run="stop">${icon('stop', 15)}Остановить</button>` : ''}<button type="button" class="ghost" data-st-run="page">${icon('external', 15)}Страница запуска</button><button type="button" class="ghost" data-st-run="clear">Скрыть</button></div>
-<div class="stRunBody"><ul>${d.Graph.map((g) => `<li><button type="button" class="${sel?.ID === g.ID ? 'on' : ''}" data-cesel="${esc(g.ID)}"><i class="stDot ${g.State}"></i><span>${esc(g.Title || g.ID)}</span><small>${g.Finished && g.Started ? span(g.Finished - g.Started) : stageStates[g.State]}</small></button></li>`).join('')}</ul><div class="stOut">${line ? `<button type="button" class="ghost" data-cehit="${esc(sel.ID)}:${line}">${icon('local', 15)}Перейти к строке ${line}</button>` : ''}${sel ? `${sel.Error ? `<pre class="bad">${esc(sel.Error)}</pre>` : ''}${sel.Output ? `<pre>${esc(sel.Output.slice(0, 20000))}</pre>` : sel.Error ? '' : `<p class="quiet">${sel.State === 'done' ? 'Вывод отсутствует.' : stageStates[sel.State]}</p>`}` : '<p class="quiet">Вывод появится после завершения этапа.</p>'}</div></div>`,
+    `<div class="stRunHead"><span class="state ${d.State}">${chainStates[d.State]}</span><span class="muted">${d.Graph.filter((g) => !['waiting', 'running'].includes(g.State)).length} из ${d.Graph.length}</span>${live ? `<button type="button" class="ghost" data-st-run="stop" title="Остановить" aria-label="Остановить">${icon('stop', 15)}<span>Остановить</span></button>` : ''}<button type="button" class="ghost" data-st-run="page" title="Страница запуска" aria-label="Страница запуска">${icon('external', 15)}<span>Страница запуска</span></button><button type="button" class="ghost" data-st-run="clear">Скрыть</button></div>
+<div class="stRunBody"><ul>${d.Graph.map((g) => `<li><button type="button" class="${sel?.ID === g.ID ? 'on' : ''}" data-cesel="${esc(g.ID)}"><i class="stDot ${g.State}"></i><span>${esc(g.Title || g.ID)}</span><small>${asked(g) ? 'Ожидает решения' : g.Finished && g.Started ? span(g.Finished - g.Started) : stageStates[g.State]}</small></button></li>`).join('')}</ul><div class="stOut">${hit ? `<button type="button" class="ghost" data-cehit="${esc(hit[0])}:${hit[1]}">${icon('local', 15)}Перейти к строке ${hit[1]}${docsOf(stageOf(sel.ID)).length > 1 ? ` файла ${esc(docOf(hit[0]).name)}` : ''}</button>` : ''}${sel && asked(sel) ? askForm(sel, r.id) : ''}${sel?.Chain ? `<a class="button" href="#jobs/chains/${sel.Chain}">${icon('share', 15)}Вложенная цепочка</a>` : ''}${sel ? `${sel.Error ? `<pre class="bad">${esc(sel.Error)}</pre>` : ''}${sel.Kind === 'confirm' && sel.State === 'done' ? `<p class="quiet">${sel.Branch === 'yes' ? 'Выполнение подтверждено' : 'Выполнение отклонено'}${sel.By ? `: ${esc(sel.By)}` : ''}</p>` : ''}${sel.Output && !bare(sel) ? `<pre>${esc(sel.Output.slice(0, 20000))}</pre>` : sel.Error || asked(sel) || bare(sel) ? '' : `<p class="quiet">${sel.State === 'done' ? 'Вывод отсутствует.' : stageStates[sel.State]}</p>`}` : '<p class="quiet">Вывод появится после завершения этапа.</p>'}</div></div>`,
   );
 }
 function studioMore(b) {
@@ -575,7 +631,7 @@ function studioMore(b) {
 }
 function studioKeys() {
   const rows = [
-    ['Ctrl+Enter', 'Запустить'], ['Ctrl+S', 'Сохранить шаблон'], ['Ctrl+Z, Ctrl+Shift+Z', 'Отменить, вернуть'], ['Ctrl+F', 'Поиск по этапам и коду'],
+    ['Ctrl+Enter', 'Запустить'], ['Ctrl+Shift+Enter', 'Выполнить только выбранный этап'], ['Ctrl+S', 'Сохранить шаблон'], ['Ctrl+Z, Ctrl+Shift+Z', 'Отменить, вернуть'], ['Ctrl+F', 'Поиск по этапам и коду'],
     ['Ctrl+C, Ctrl+V, Ctrl+D', 'Копировать, вставить, дублировать'], ['Ctrl+A', 'Выделить все этапы'], ['Shift + нажатие или рамка', 'Выбрать несколько этапов'],
     ['Enter, двойное нажатие', 'Открыть код или настройки'], ['F2', 'Переименовать этап'], ['Delete', 'Удалить'], ['Колесо, + и −', 'Масштаб'], ['0', 'Показать схему целиком'], ['Ctrl+/', 'Закомментировать строки кода'], ['Escape', 'Снять выделение, выйти'],
   ];
@@ -676,6 +732,7 @@ document.addEventListener('keydown', (e) => {
     typing = t.matches?.('textarea, select, input:not([type=checkbox], [type=radio])'),
     near = studio.on || t.closest?.('#ceCanvas');
   const act = (f) => (e.preventDefault(), Promise.resolve(f()).catch((err) => $('ceError') && ($('ceError').textContent = err.message)));
+  if (studio.on && main && e.shiftKey && e.key === 'Enter' && ce.sel) return act(() => runOnly(ce.sel).catch((err) => { studioTrouble(false); throw err; }));
   if (studio.on && main && e.key === 'Enter') return act(() => document.querySelector('#studio [data-ce=run]').click());
   if (studio.on && main && e.code === 'KeyS') return act(() => document.querySelector('#studio [data-ce=save]').click());
   if (studio.on && main && e.code === 'KeyF') {

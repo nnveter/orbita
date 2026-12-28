@@ -902,6 +902,11 @@ func (p *pluginPackage) tool(t PluginTool, text []byte) (pluginTool, []Param, er
 				add(at+".program."+k, "программа плагина поставляется в самом пакете: используйте file, code или image")
 			}
 		}
+		for _, k := range []string{"files", "systems", "convert"} {
+			if child(prog, k) != nil {
+				add(at+".program."+k, "в инструментах плагинов это поле не поддерживается: опишите отдельные инструменты")
+			}
+		}
 		native := child(prog, "code") != nil
 		if f := child(prog, "file"); f != nil && child(prog, "code") == nil {
 			name := strings.TrimPrefix(f.Value, "./")
@@ -1008,6 +1013,14 @@ func (p *pluginPackage) tool(t PluginTool, text []byte) (pluginTool, []Param, er
 				need(at+".files", allowManage, "этап копирует, перемещает или удаляет файлы")
 			} else if do != nil && do.Value == "write" {
 				need(at+".files", allowOutputs, "этап сохраняет файл")
+			}
+		}
+		if child(s, "http") != nil {
+			need(at+".http", allowNetwork, "этап обращается к внешнему адресу")
+			for i, x := range childItems(child(child(s, "http"), "secrets")) {
+				if m := placeholder.FindStringSubmatch(x.Value); m == nil || m[0] != strings.TrimSpace(x.Value) || !secret(m[1]) {
+					add(fmt.Sprintf("%s.http.secrets[%d]", at, i), "секрет выбирает пользователь: укажите параметр типа secret")
+				}
 			}
 		}
 		if x := child(s, "notify"); x != nil && child(x, "to") != nil {

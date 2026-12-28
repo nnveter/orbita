@@ -6,16 +6,24 @@ const stageKinds = {
   split: ['Разделение', 'sweep', 'Программа формирует список частей работы'],
   parts: ['Обработка частей', 'tasks', 'Отдельный запуск на каждую часть'],
   reduce: ['Сборка частей', 'check', 'Программа проверяет и объединяет результаты частей'],
-  template: ['Шаблон', 'copy', 'Готовый шаблон задачи'],
+  template: ['Шаблон', 'copy', 'Готовый шаблон задачи или цепочки'],
   files: ['Файлы', 'folder', 'Копирование, перенос, запись'],
   merge: ['Объединение', 'share', 'Сбор результатов этапов'],
+  http: ['HTTP-запрос', 'globe', 'Обращение к внешней службе без устройства'],
   condition: ['Условие', 'help', 'Выбор ветви да или нет'],
+  confirm: ['Подтверждение', 'shield', 'Ожидание решения пользователя'],
   notify: ['Уведомление', 'link', 'Telegram, Slack или вебхук'],
 };
-const starters = { py: 'print("готово")\n', js: 'console.log("готово")\n', sh: 'echo "готово"\n', ps1: 'Write-Output "готово"\n' };
+const starters = { py: 'print("готово")\n', js: 'console.log("готово")\n', sh: 'echo "готово"\n', ps1: 'Write-Output "готово"\n', ts: 'const text: string = "готово";\nconsole.log(text);\n', go: 'package main\n\nimport "fmt"\n\nfunc main() {\n\tfmt.Println("готово")\n}\n', rb: 'puts "готово"\n', php: '<?php\necho "готово\\n";\n' };
+const systems = { linux: ['Linux', 'linux'], windows: ['Windows', 'windows'], darwin: ['macOS', 'apple'], android: ['Android', 'android'] };
+// Languages that run in WebAssembly, and those with packages of their own.
+const inWasm = ['py', 'js'],
+  packagesOf = { py: 'numpy pandas==2.2.*', js: 'lodash sharp@^0.33', ts: 'lodash sharp@^0.33' };
 const stageStates = { waiting: 'Ожидает', running: 'Выполняется', done: 'Готов', failed: 'Ошибка', skipped: 'Пропущен', cancelled: 'Отменён' };
 const chainStates = { running: 'Выполняется', done: 'Готово', failed: 'Ошибка', cancelled: 'Отменена' };
-const kindOf = (s) => s.type || (s.task ? 'task' : s.template ? 'template' : s.files ? 'files' : s.merge ? 'merge' : s.if ? 'condition' : s.notify ? 'notify' : 'task');
+const kindOf = (s) => s.type || (s.task ? 'task' : s.template != null ? 'template' : s.files ? 'files' : s.merge ? 'merge' : s.if != null ? 'condition' : s.notify ? 'notify' : s.http ? 'http' : s.confirm ? 'confirm' : 'task');
+const forks = (kind) => kind === 'condition' || kind === 'confirm'; // stages with the ways yes and no
+const asked = (r) => r.Kind === 'confirm' && r.State === 'running';
 const afterID = (a) => a.split('.')[0];
 const NW = 208,
   NH = 74;
@@ -78,9 +86,9 @@ function graphHTML(stages, view) {
       const k = kindOf(s),
         r = view.state?.(s),
         [title, ic] = stageKinds[k];
-      const cond = k === 'condition';
+      const cond = forks(k);
       return `<div class="gnode ${k === 'parts' ? '' : k} ${r?.State || ''} ${view.sel === s.id || view.many?.includes(s.id) ? 'sel' : ''} ${view.bad?.has(s.id) ? 'bad' : ''}" style="left:${s.x}px;top:${s.y}px" data-node="${esc(s.id)}" tabindex="0" role="button" aria-label="${esc(title + ': ' + (s.name || s.id) + (r ? ', ' + stageStates[r.State] : ''))}">
-${view.edit ? '<i class="port in" data-in></i>' : ''}<span class="kind">${icon(ic, 16)}</span><span class="gt"><b>${esc(s.name || s.id)}</b><small>${r ? view.note(s, r) : esc(s.when ? 'если ' + s.when : s.if || title)}</small></span>
+${view.edit ? '<i class="port in" data-in></i>' : ''}<span class="kind">${icon(ic, 16)}</span><span class="gt"><b>${esc(s.name || s.id)}</b><small>${r ? view.note(s, r) : esc(s.when ? 'если ' + s.when : s.if || s.http?.url || s.confirm?.text || title)}</small></span>
 ${view.edit ? (cond ? '<i class="port out yes" data-out="yes" title="Да">да</i><i class="port out no" data-out="no" title="Нет">нет</i>' : '<i class="port out" data-out="" title="Перетащите к следующему этапу"></i>') : cond && r?.Branch ? `<em class="branch">${r.Branch === 'yes' ? 'да' : 'нет'}</em>` : ''}</div>`;
     })
     .join('');
@@ -92,12 +100,24 @@ ${view.edit ? (cond ? '<i class="port out yes" data-out="yes" title="Да">да<
 let ce = null; // { doc, tpl, sel, plan, errors, past }
 const newChain = () => ({ orbita: 1, name: 'Новая цепочка', stages: [] });
 function openChainEditor(doc, tpl) {
+  const all = readDrafts();
+  if (tpl && all.chain && !all.chain.tpl) (all.chainKept = all.chain), writeDrafts(all); // comes back afterwards
   ce = { doc: structuredClone(doc), tpl, sel: '', past: [] };
   delete ce.doc.schedule;
   layout(ce.doc.stages);
   saveChainDraft();
   go('new/chain');
   if (view === 'new') renderNew(true);
+}
+// leaveTemplate ends the work on a template: back to the chain that was made
+// before it, or on with this one as a chain of its own.
+function leaveTemplate(back) {
+  if (!back) return (ce.tpl = null), saveChainDraft();
+  const all = readDrafts();
+  all.chainKept ? (all.chain = all.chainKept) : delete all.chain;
+  delete all.chainKept;
+  writeDrafts(all);
+  ce = null;
 }
 function saveChainDraft() {
   const all = readDrafts();
@@ -115,7 +135,7 @@ async function chainEditorPage(box) {
   if (!location.hash.startsWith('#new/chain')) return;
   if (studio.on) return studioPage(box);
   put(box, `<div class="ceHead"><input id="ceName" value="${esc(ce.doc.name || '')}" aria-label="Название цепочки" maxlength="120"><div class="row"><button type="button" class="ghost" data-ce="undo">${icon('undo', 16)}Отменить</button><button type="button" class="ghost icon" data-ce="redo" title="Вернуть" aria-label="Вернуть">${icon('redo', 16)}</button><button type="button" class="ghost" data-ce="params"><span>Параметры: <span id="cePN">${ce.doc.params?.length || 0}</span></span></button><button type="button" class="ghost" data-ce="tidy">Выровнять</button><button type="button" class="ghost" data-ce="yaml">YAML</button><button type="button" class="ghost" data-ce="new">Очистить</button><button type="button" data-ce="studio">${icon('expand', 16)}На весь экран</button></div></div>
-${ce.tpl ? `<p class="fit slim">Изменяется шаблон «${esc(ce.tpl.Name)}», версия ${ce.tpl.Version}.</p>` : ''}
+${tplNote(ce.tpl, 'chain')}
 <div class="palette" role="toolbar" aria-label="Добавить этап">${Object.entries(stageKinds).map(([k, [t, ic, d]]) => `<button type="button" data-ceadd="${k}" title="${d}">${icon(ic, 16)}${t}</button>`).join('')}</div>
 <div class="ceBody"><div class="canvas" id="ceCanvas" tabindex="-1" role="application" aria-label="Схема цепочки. Стрелки перемещают выбранный этап, Delete удаляет, Enter открывает"></div><aside class="inspector" id="ceSide" aria-label="Настройки этапа"></aside></div>
 <div class="ceFoot"><p id="ceState" class="ntState" role="status"></p><div class="row"><button type="button" class="primary" data-ce="run">${icon('play', 16)}Запустить</button><button type="button" data-ce="check">Проверить</button><button type="button" data-ce="schedule">${icon('clock', 16)}По расписанию</button><button type="button" data-ce="save">${ce.tpl ? 'Сохранить новую версию' : 'Сохранить шаблон'}</button></div></div><ul class="errList" id="ceErrors"></ul><p class="error" id="ceError" role="alert"></p><form id="ceParams" class="grid" novalidate></form>`, true);
@@ -471,7 +491,7 @@ function goProblem(id, field) {
   if (/\.program(\.code)?$/.test(field) && codeOf(id) != null && studio.on) return openCode(id, 0, true);
   selectStage(id);
   showSide();
-  const what = { input: 'inKind', if: 'if', template: 'template', when: 'when', notify: 'ntext', files: 'ffrom' }[/^stages\[\d+\]\.(?:task\.)?(\w+)/.exec(field)?.[1]];
+  const what = { input: 'inKind', if: 'if', template: 'template', when: 'when', notify: 'ntext', files: 'ffrom', http: 'hurl', confirm: 'cask' }[/^stages\[\d+\]\.(?:task\.)?(\w+)/.exec(field)?.[1]];
   const el = what && $('ceSide')?.querySelector(`[data-s="${what}"]`);
   el?.closest('details')?.setAttribute('open', '');
   el?.focus();
@@ -527,6 +547,7 @@ function stageMenu(id, at) {
     [
       ['next', 'Добавить следующий этап', 'plus'],
       s.task?.program?.code != null && ['code', 'Открыть код', 'local'],
+      ['only', 'Выполнить только этот этап', 'play'],
       ['dup', 'Дублировать', 'copy'],
       ['copy', 'Копировать', 'file', 'Ctrl+C'],
       s.task && ['stageYaml', 'Все настройки этапа', 'settings'],
@@ -690,7 +711,7 @@ print(sum(p["output"]["count"] for p in parts))
 function addStage(kind, how = {}) {
   mark();
   const sel = stageOf(how.edge ? afterID(how.edge.split('|')[1]) : how.from || (how.place ? '' : ce.sel)),
-    id = freeID({ task: 'step', split: 'split', parts: 'parts', reduce: 'join', template: 'tpl', files: 'files', merge: 'merge', condition: 'check', notify: 'notify' }[kind]);
+    id = freeID({ task: 'step', split: 'split', parts: 'parts', reduce: 'join', template: 'tpl', files: 'files', merge: 'merge', condition: 'check', notify: 'notify', http: 'http', confirm: 'confirm' }[kind]);
   const s = {
     id,
     name: stageKinds[kind][0],
@@ -704,9 +725,11 @@ function addStage(kind, how = {}) {
       merge: { merge: { how: 'lines' } },
       condition: { if: sel ? `stages.${sel.id}.state == "done"` : 'params.x > 0' },
       notify: { notify: { text: 'Цепочка завершена' } },
+      http: { http: { url: 'https://' } },
+      confirm: { confirm: { text: 'Продолжить выполнение?' } },
     }[kind],
   };
-  if (sel) Object.assign(s, { after: [kindOf(sel) === 'condition' ? sel.id + '.' + (how.branch || 'yes') : sel.id], x: sel.x + NW + 70, y: sel.y });
+  if (sel) Object.assign(s, { after: [forks(kindOf(sel)) ? sel.id + '.' + (how.branch || 'yes') : sel.id], x: sel.x + NW + 70, y: sel.y });
   else Object.assign(s, { x: 30, y: 30 });
   if (how.place) {
     // Left of the first stage or above it there is no place: all move over.
@@ -722,11 +745,12 @@ function addStage(kind, how = {}) {
     const [to, ref] = how.edge.split('|'),
       next = stageOf(to);
     s.after = [ref];
-    if (next?.after) next.after = next.after.map((a) => (a === ref ? (kind === 'condition' ? id + '.yes' : id) : a));
+    if (next?.after) next.after = next.after.map((a) => (a === ref ? (forks(kind) ? id + '.yes' : id) : a));
     // Those that follow move over to make room.
     if (next && next.x < s.x + NW + 40) for (const o of ce.doc.stages) if (o !== s && o.x >= next.x) o.x += NW + 70;
   }
   setChosen([id]);
+  if (!s.task) showSide(); // its settings are all there is to it
   touchChain(true);
   revealStage(id, 200); // the next one goes to the right of it
 }
@@ -772,12 +796,12 @@ function paintSide() {
   const src = p.code != null ? 'code' : p.image != null ? 'image' : p.profile != null ? 'local' : 'other';
   const many = ['values', 'files', 'each', 'manifest'].includes(inKind);
   const taskForm = () => `<div class="pills" role="radiogroup" aria-label="Источник">${[['code', 'Код'], ['image', 'Контейнер'], ['local', 'Программа']].map(([v, n]) => `<label><input type="radio" name="sgSrc" value="${v}" ${src === v ? 'checked' : ''}>${n}</label>`).join('')}</div>
-${src === 'code' ? `<label>Язык<select data-s="lang">${Object.entries(codeLangs).map(([v, [n]]) => opt(v, n, p.language || 'py')).join('')}</select></label><label class="codeField">Код<textarea class="code" rows="8" data-s="code" spellcheck="false" wrap="off">${esc(p.code)}</textarea></label><button type="button" class="ghost fit" data-ce="code">${icon('local', 16)}Открыть в редакторе кода</button>` : src === 'image' ? `<label>Образ<input data-s="image" value="${esc(p.image)}"></label><label>Команда<input data-s="args" value="${esc((p.args || []).map(quoteArg).join(' '))}"></label>` : src === 'local' ? `<label>Программа<input data-s="profile" value="${esc(p.profile)}" list="sgProfiles"></label><datalist id="sgProfiles">${[...new Set(data.Nodes.flatMap((n) => n.Profiles || []))].map((x) => `<option value="${esc(x)}">`).join('')}</datalist>` : '<p class="hint">Проект из GitHub или загруженный файл. Изменяется в полных настройках.</p>'}
+${src === 'code' ? `<label>Язык<select data-s="lang">${Object.entries(codeLangs).map(([v, [n]]) => opt(v, n, p.language || 'py')).join('')}</select></label><label class="codeField">Код<textarea class="code" rows="8" data-s="code" spellcheck="false" wrap="off">${esc(p.code)}</textarea></label><button type="button" class="ghost fit" data-ce="code">${icon('local', 16)}Открыть в редакторе кода</button>${packagesOf[p.language || 'py'] ? `<label>Библиотеки<input data-s="packages" value="${esc([].concat(t.environment?.packages || []).join(' '))}" placeholder="${packagesOf[p.language || 'py']}" spellcheck="false" autocapitalize="off"></label>` : ''}` : src === 'image' ? `<label>Образ<input data-s="image" value="${esc(p.image)}"></label><label>Команда<input data-s="args" value="${esc((p.args || []).map(quoteArg).join(' '))}"></label>` : src === 'local' ? `<label>Программа<input data-s="profile" value="${esc(p.profile)}" list="sgProfiles"></label><datalist id="sgProfiles">${[...new Set(data.Nodes.flatMap((n) => n.Profiles || []))].map((x) => `<option value="${esc(x)}">`).join('')}</datalist>` : '<p class="hint">Проект из GitHub или загруженный файл. Изменяется в полных настройках.</p>'}
 <label>Вход<select data-s="inKind">${[['none', 'Не требуется'], ['text', 'Текст'], ['from', 'Результат этапа целиком'], ['manifest', 'Части из манифеста'], ['values', 'Список: запуск на каждый элемент'], ['each', 'Файлы: запуск на каждый файл'], ['files', 'Большой файл по частям'], ...(inKind === 'other' ? [['other', 'Перебор параметров']] : [])].map(([v, n]) => opt(v, n, inKind)).join('')}</select></label>
 ${inKind === 'text' ? `<label>Текст<textarea rows="2" data-s="text" id="sgText">${esc(inp.text)}</textarea></label>${insert('sgText')}` : inKind === 'from' || inKind === 'manifest' ? `<label>${inKind === 'from' ? 'Этап' : 'Этап разделения'}<select data-s="${inKind}">${refs.filter(([v]) => v.endsWith('.job }}')).map(([v, n]) => opt(v, n.split(':')[0], inp[inKind])).join('') || '<option value="">Требуется связь с предыдущим этапом</option>'}</select></label>` : inKind === 'values' ? `<label>Значения<textarea rows="2" data-s="values" id="sgValues" placeholder="По одному в строке или данные этапа">${esc(Array.isArray(inp.values) ? inp.values.join('\n') : inp.values)}</textarea></label>${insert('sgValues')}` : inKind === 'each' || inKind === 'files' ? `<label>Файлы или папка<input data-s="files" id="sgFiles" value="${esc([].concat(inp.files).join(', '))}" list="sgFolders"></label>${insert('sgFiles')}<datalist id="sgFolders" data-folders="folder:">${folderOptions('folder:')}</datalist>` : ''}
 ${many ? `<label>Сборка результата<select data-s="merge">${Object.entries({ lines: 'Общий текст', json: 'Список JSON', sum: 'Сумма чисел', table: 'Таблица CSV', parts: 'Результаты и файлы частей' }).map(([v, n]) => opt(v, n, t.distribute?.merge || 'json')).join('')}</select></label>` : ''}
 <label>Файлы рядом с программой<input data-s="attach" id="sgAttach" value="${esc([].concat(t.environment?.files || []).join(', '))}" placeholder="Папки, файлы или данные этапа"></label>${insert('sgAttach')}
-<div class="cols"><label>CPU<input type="number" min="1" data-s="cpu" value="${esc(t.resources?.cpu ?? 1)}"></label><label>Память, МиБ<input type="number" min="128" step="128" data-s="mem" value="${esc(t.resources?.memory_mib ?? 512)}"></label></div>
+${src === 'other' ? '' : waysForm(s, p, src)}<div class="cols"><label>CPU<input type="number" min="1" data-s="cpu" value="${esc(t.resources?.cpu ?? 1)}"></label><label>Память, МиБ<input type="number" min="128" step="128" data-s="mem" value="${esc(t.resources?.memory_mib ?? 512)}"></label></div>
 <button type="button" class="ghost fit" data-ce="stageYaml">${icon('settings', 16)}Все настройки этапа</button>`;
   const body = {
     task: taskForm,
@@ -786,19 +810,153 @@ ${many ? `<label>Сборка результата<select data-s="merge">${Objec
     reduce: () => taskForm() + `<label>Повторов непригодных частей<input type="number" min="0" data-s="redo" value="${esc(s.redo ?? 0)}"></label><p class="hint">Этап указывает непригодные части строкой <code>{"redo": ["003"]}</code> в <code>CLUSTER_PROGRESS</code> и завершается с ошибкой; повторно выполняются только указанные части.</p>`,
     template: () => {
       const x = (templates || []).find((y) => y.ID === s.template);
-      return `<label>Шаблон<select data-s="template"><option value="">Выберите</option>${(templates || []).filter((y) => y.Kind === 'task' && has(y, 'run')).map((y) => opt(y.ID, y.Name, s.template)).join('')}</select></label>${x ? `<label>Версия<select data-s="version">${opt('', 'Последняя', s.version || '')}${Array.from({ length: x.Versions }, (_, i) => opt(x.Version - i > 0 ? x.Version - i : 1, `Версия ${x.Version - i}`, s.version || '')).join('')}</select></label><div id="sgParams" class="grid">${paramForm(x.Params, s.params || {}, refs.map(([v, n]) => [v.slice(4, -3), n]))}</div>` : ''}`;
+      return `<label>Шаблон<select data-s="template"><option value="">Выберите</option>${[['task', 'Задачи'], ['chain', 'Цепочки']].map(([kind, title]) => [title, (templates || []).filter((y) => (kind === 'task') === (y.Kind === 'task') && has(y, 'run') && y.ID !== ce.tpl?.ID)]).filter(([, list]) => list.length).map(([title, list]) => `<optgroup label="${title}">${list.map((y) => opt(y.ID, y.Name, s.template)).join('')}</optgroup>`).join('')}</select></label>${x && x.Kind !== 'task' ? '<p class="hint">Результат этапа — вывод и файлы последних этапов вложенной цепочки.</p>' : ''}${x ? `<label>Версия<select data-s="version">${opt('', 'Последняя', s.version || '')}${Array.from({ length: x.Versions }, (_, i) => opt(x.Version - i > 0 ? x.Version - i : 1, `Версия ${x.Version - i}`, s.version || '')).join('')}</select></label><div id="sgParams" class="grid">${paramForm(x.Params, s.params || {}, refs.map(([v, n]) => [v.slice(4, -3), n]))}</div>` : ''}`;
     },
     files: () => `<label>Действие<select data-s="fdo">${Object.entries({ copy: 'Копировать', move: 'Переместить', delete: 'Удалить в корзину', write: 'Записать текст в файл', list: 'Составить список' }).map(([v, n]) => opt(v, n, s.files.do)).join('')}</select></label>${s.files.do === 'write' ? `<label>Текст<textarea rows="3" data-s="ftext" id="sgFText">${esc(s.files.text || '')}</textarea></label>${insert('sgFText')}` : `<label>Файлы или папка<input data-s="ffrom" id="sgFFrom" value="${esc([].concat(s.files.from || []).join(', '))}"></label>${insert('sgFFrom')}`}${['copy', 'move', 'write'].includes(s.files.do) ? `<label>${s.files.do === 'write' ? 'Имя файла' : 'Папка назначения'}<input data-s="fto" id="sgFTo" value="${esc(s.files.to || '')}" placeholder="${s.files.do === 'write' ? 'Отчёты/итог.txt' : 'Папка'}"></label>${insert('sgFTo')}` : ''}${['copy', 'move'].includes(s.files.do) ? `<label class="check"><input type="checkbox" data-s="ftree" ${s.files.tree ? 'checked' : ''}>Сохранять подпапки</label>` : ''}`,
     merge: () => `<label>Как объединить<select data-s="mhow">${Object.entries({ lines: 'Соединить текст', json: 'Собрать список JSON', sum: 'Сложить числа' }).map(([v, n]) => opt(v, n, s.merge.how || 'lines')).join('')}</select></label><label>Сохранить в файл<input data-s="mto" value="${esc(s.merge.to || '')}" placeholder="Не сохранять"></label><p class="hint">Объединяются результаты предшествующих этапов. Файлы передаются в полном составе.</p>`,
     condition: () => `<label>Условие<textarea rows="2" data-s="if" id="sgIf" spellcheck="false">${esc(s.if)}</textarea></label>${refs.length ? `<select class="eventPick" data-insertraw="sgIf" aria-label="Подставить значение"><option value="">Подставить…</option>${refs.map(([v, n]) => opt(v.slice(4, -3), n)).join('')}</select>` : ''}<p class="hint">Например: <code>stages.step1.json.count &gt; 10</code>. Последующие этапы соедините с выходами «да» и «нет».</p>`,
     notify: () => `<label>Текст<textarea rows="3" data-s="ntext" id="sgNText">${esc(s.notify.text || '')}</textarea></label>${insert('sgNText')}<label>Адрес<input type="url" data-s="nto" value="${esc(s.notify.to || '')}" placeholder="По умолчанию для цепочки или кластера"></label><p class="hint">Поддерживаются Slack, Mattermost, Discord, собственный вебхук и Telegram: <code>https://api.telegram.org/botТОКЕН/sendMessage?chat_id=ID</code>.</p>`,
+    http: () => {
+      const h = s.http,
+        lines = (o, sep) => Object.entries(o || {}).map(([a, b]) => a + sep + b).join('\n');
+      return `<label>Адрес<input type="url" data-s="hurl" id="sgHUrl" value="${esc(h.url || '')}" placeholder="https://example.org/api" spellcheck="false"></label>${insert('sgHUrl')}<div class="cols"><label>Метод<select data-s="hmethod">${['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD'].map((m) => opt(m, m, h.method || (h.body ? 'POST' : 'GET'))).join('')}</select></label><label>Ожидание, с<input type="number" min="1" max="600" data-s="htimeout" value="${esc(h.timeout ?? '')}" placeholder="30"></label></div>
+<label>Тело запроса<textarea rows="3" class="code" data-s="hbody" id="sgHBody" spellcheck="false" placeholder="Например: {&quot;id&quot;: 1}">${esc(h.body || '')}</textarea></label>${insert('sgHBody')}
+<label>Заголовки<textarea rows="2" class="code" data-s="hheaders" spellcheck="false" placeholder="Authorization: Bearer {TOKEN}">${esc(lines(h.headers, ': '))}</textarea></label>
+<label>Секреты<textarea rows="1" class="code" data-s="hsecrets" spellcheck="false" placeholder="TOKEN=имя секрета">${esc(lines(h.secrets, '='))}</textarea></label><p class="hint">Секрет подставляется в заголовки и тело вместо <code>{TOKEN}</code>.${secretList?.length ? ` Доступны: ${secretList.slice(0, 8).map((x) => `<code>${esc(x.Name)}</code>`).join(', ')}.` : ''}</p>
+<div class="cols"><label>Файл для ответа<input data-s="hto" value="${esc(h.to || '')}" placeholder="Не сохранять"></label><label>Повторов<input type="number" min="0" max="10" data-s="hretries" value="${esc(h.retries ?? '')}" placeholder="0"></label></div>
+<label class="check"><input type="checkbox" data-s="hany" ${h.any_status ? 'checked' : ''}>Любой код ответа считать успешным</label><p class="hint">Запрос отправляет Main. Код ответа доступен как <code>stages.${esc(s.id)}.status</code>.</p>`;
+    },
+    confirm: () => `<label>Вопрос<textarea rows="3" data-s="cask" id="sgCAsk">${esc(s.confirm.text || '')}</textarea></label>${insert('sgCAsk')}<div class="cols"><label>Ожидать, мин<input type="number" min="1" data-s="ctime" value="${esc(s.confirm.timeout ? s.confirm.timeout / 60 : '')}" placeholder="Бессрочно"></label><label>По истечении<select data-s="celse" ${s.confirm.timeout ? '' : 'disabled'}>${opt('', 'Отклонить', s.confirm.otherwise === 'yes' ? 'yes' : '')}${opt('yes', 'Подтвердить', s.confirm.otherwise || '')}</select></label></div><label>Адрес уведомления<input type="url" data-s="cto" value="${esc(s.confirm.notify || '')}" placeholder="По умолчанию для цепочки или кластера"></label><p class="hint">Решение принимается в студии или на странице запуска. Этапы, соединённые с выходом «нет», выполняются после отклонения.</p>`,
   }[k]();
   const others = ce.doc.stages.filter((o) => o.id !== s.id);
-  put(box, `<div class="head"><h2>${stageKinds[k][0]}</h2><span class="row"><button type="button" class="ghost icon" data-ce="dup" title="Дублировать" aria-label="Дублировать">${icon('copy', 16)}</button><button type="button" class="ghost icon" data-ce="del" title="Удалить" aria-label="Удалить этап">${icon('trash', 16)}</button><button type="button" class="ghost icon" data-ce="close" title="Закрыть" aria-label="Закрыть настройки">${icon('close', 16)}</button></span></div>
+  put(box, `<div class="head"><h2>${stageKinds[k][0]}</h2><span class="row"><button type="button" class="ghost icon" data-ce="only" title="Выполнить только этот этап" aria-label="Выполнить только этот этап">${icon('play', 16)}</button><button type="button" class="ghost icon" data-ce="dup" title="Дублировать" aria-label="Дублировать">${icon('copy', 16)}</button><button type="button" class="ghost icon" data-ce="del" title="Удалить" aria-label="Удалить этап">${icon('trash', 16)}</button><button type="button" class="ghost icon" data-ce="close" title="Закрыть" aria-label="Закрыть настройки">${icon('close', 16)}</button></span></div>
 <form class="grid" novalidate><div class="cols"><label>Название<input data-s="name" value="${esc(s.name || '')}" maxlength="80"></label><label>Имя для ссылок<input data-s="id" value="${esc(s.id)}" maxlength="40" spellcheck="false"></label></div>${body}
-<details class="more" ${s.when || s.on_error || others.length > 6 ? 'open' : ''}><summary>Связи и ошибки</summary><div class="grid"><fieldset class="plain"><legend>Предшествующие этапы</legend>${others.flatMap((o) => (kindOf(o) === 'condition' ? [[o.id + '.yes', (o.name || o.id) + ': да'], [o.id + '.no', (o.name || o.id) + ': нет']] : [[o.id, o.name || o.id]])).map(([v, n]) => `<label class="check"><input type="checkbox" data-after="${esc(v)}" ${(s.after || []).includes(v) ? 'checked' : ''}>${esc(n)}</label>`).join('') || '<p class="hint">Другие этапы отсутствуют.</p>'}</fieldset>
+<details class="more" ${s.when || s.on_error || others.length > 6 ? 'open' : ''}><summary>Связи и ошибки</summary><div class="grid"><fieldset class="plain"><legend>Предшествующие этапы</legend>${others.flatMap((o) => (forks(kindOf(o)) ? [[o.id + '.yes', (o.name || o.id) + ': да'], [o.id + '.no', (o.name || o.id) + ': нет']] : [[o.id, o.name || o.id]])).map(([v, n]) => `<label class="check"><input type="checkbox" data-after="${esc(v)}" ${(s.after || []).includes(v) ? 'checked' : ''}>${esc(n)}</label>`).join('') || '<p class="hint">Другие этапы отсутствуют.</p>'}</fieldset>
 <label>Запускать, если<input data-s="when" value="${esc(s.when || '')}" placeholder="предыдущие этапы успешны" spellcheck="false"></label><label>При ошибке этапа<select data-s="on_error">${opt('', 'Остановить зависящие этапы', s.on_error || '')}${opt('continue', 'Продолжать цепочку', s.on_error || '')}</select></label><label>Доля в общем ходе<input type="number" min="0" max="1000" step="any" data-s="weight" value="${esc(s.weight ?? '')}" placeholder="1"></label></div></details></form>`, true);
   box.onchange = box.oninput = (e) => stageInput(s, e);
+}
+/* Further files of a program, actions for systems, WebAssembly */
+// A document of a stage is named "stage" for its code, or "stage|system|file"
+// for another file, or for the action of a system.
+const docKey = (id, os = '', file = '') => (os || file ? [id, os, file].join('|') : id);
+function docOf(key) {
+  const [id, os = '', file = ''] = String(key || '').split('|'),
+    s = stageOf(id),
+    p = s?.task?.program,
+    at = os ? p?.systems?.find((x) => x.os === os) : p;
+  if (!at || (file ? at.files?.[file] == null : at.code == null)) return null;
+  const lang = file ? Object.keys(codeLangs).find((k) => file.endsWith('.' + k)) || '' : at.language || 'py';
+  return { id, os, file, at, lang, name: file || codeLangs[lang]?.[1] || 'main.py', text: file ? at.files[file] : at.code, set: (v) => (file ? (at.files[file] = v) : (at.code = v)) };
+}
+const docsOf = (s) => {
+  const p = s.task?.program;
+  if (!p) return [];
+  const own = (at, os) => (at.code == null ? [] : [docKey(s.id, os), ...Object.keys(at.files || {}).sort().map((f) => docKey(s.id, os, f))]);
+  return [...own(p, ''), ...(p.systems || []).flatMap((x) => own(x, x.os))];
+};
+const wayText = (x) => (x.code != null ? codeLangs[x.language || 'py']?.[0] : x.image != null ? 'Контейнер ' + x.image : x.profile != null ? 'Программа ' + x.profile : x.command || '');
+function waysForm(s, p, src) {
+  const files = Object.keys(p.files || {}).sort(),
+    ways = p.systems || [],
+    lang = p.language || 'py',
+    wasm = src === 'code' && inWasm.includes(lang);
+  const line = (what, key, name, note, ic) => `<li>${icon(ic, 15)}<button type="button" class="link" data-ceway="${what}" data-key="${esc(key)}"><span>${esc(name)}</span>${note ? `<small>${esc(note)}</small>` : ''}</button><button type="button" class="ghost icon" data-ceway="drop-${what}" data-key="${esc(key)}" title="Удалить" aria-label="Удалить: ${esc(name)}">${icon('close', 14)}</button></li>`;
+  return `${src === 'code' ? `<fieldset class="plain ways"><legend>Исходные файлы</legend>${files.length ? `<ul>${files.map((f) => line('file', f, f, '', 'file')).join('')}</ul>` : ''}<button type="button" class="ghost fit" data-ceway="new-file">${icon('plus', 15)}Добавить файл</button></fieldset>` : ''}
+<fieldset class="plain ways"><legend>Действия по системам</legend>${ways.length ? `<ul>${ways.map((x) => line('system', x.os, systems[x.os]?.[0] || x.os, wayText(x), systems[x.os]?.[1] || 'devices')).join('')}</ul><p class="hint">На остальных устройствах выполняется основное действие.</p>` : ''}${ways.length < Object.keys(systems).length ? `<button type="button" class="ghost fit" data-ceway="new-system">${icon('plus', 15)}Добавить систему</button>` : ''}</fieldset>
+${wasm || p.convert ? `<label class="check"><input type="checkbox" data-s="convert" ${p.convert ? 'checked' : ''}>Преобразовать для WebAssembly</label><p class="hint">Этап выполняется и на устройствах, где запуск программ запрещён. Сеть, библиотеки и запуск других программ в этом режиме недоступны.</p>` : ''}`;
+}
+// fileDialog asks for the name of one more file; os is the system it is for.
+function fileDialog(id, os = '', old = '') {
+  formModal(old ? 'Переименовать файл' : 'Новый файл', `<form class="grid"><label>Имя файла<input id="cfName" value="${esc(old)}" placeholder="lib/util.py" autocomplete="off" spellcheck="false" autocapitalize="off" required maxlength="200"></label><p class="hint">Имя указывается относительно программы. Подпапки создаются автоматически.</p><div class="actions"><button class="primary">${old ? 'Переименовать' : 'Создать'}</button></div></form>`, () => {
+    const name = $('cfName').value.trim().replace(/\\/g, '/'),
+      p = stageOf(id).task.program,
+      at = os ? p.systems.find((x) => x.os === os) : p;
+    if (!name || /^[./]|[<>:"|?*]|\/\/|(^|\/)\.\.?(\/|$)|\/$/.test(name) || name.startsWith('_on/')) throw Error('Имя файла указывается относительно программы, например lib/util.py');
+    const taken = [codeLangs[at.language || 'py'][1], ...Object.keys(at.files || {})].filter((x) => x !== old).map((x) => x.toLowerCase());
+    if (taken.includes(name.toLowerCase())) throw Error('Такой файл уже есть');
+    mark();
+    const text = old ? at.files[old] : '';
+    if (old) delete at.files[old];
+    (at.files ||= {})[name] = text;
+    closeLayer($('modal'));
+    touchChain(true);
+    if (old && studio.open) studio.open = studio.open.map((k) => (k === docKey(id, os, old) ? docKey(id, os, name) : k));
+    openCode(docKey(id, os, name), 0, true);
+  });
+}
+async function dropFile(id, os, file) {
+  const p = stageOf(id).task.program,
+    at = os ? p.systems.find((x) => x.os === os) : p;
+  mark();
+  delete at.files[file];
+  if (!Object.keys(at.files).length) delete at.files;
+  touchChain(true);
+}
+// systemDialog sets what devices with one system do.
+function systemDialog(id, os) {
+  const p = stageOf(id).task.program,
+    x = p.systems?.find((y) => y.os === os) || { os, language: os === 'windows' ? 'ps1' : 'sh' },
+    way = x.image != null ? 'image' : x.profile != null ? 'local' : x.code == null && x.command != null ? 'command' : 'code';
+  const kinds = [['code', 'Код'], ...(p.code != null ? [['command', 'Команда']] : []), ['image', 'Контейнер'], ['local', 'Программа']];
+  formModal(`Действие для ${systems[os][0]}`, `<form class="grid" id="swForm"><div class="pills" role="radiogroup" aria-label="Действие">${kinds.map(([v, n]) => `<label><input type="radio" name="swKind" value="${v}" ${v === way ? 'checked' : ''}>${n}</label>`).join('')}</div>
+<label data-way="code">Язык<select id="swLang">${Object.entries(codeLangs).map(([v, [n]]) => opt(v, n, x.language || 'py')).join('')}</select></label><p class="hint" data-way="code">Код изменяется в редакторе студии.</p>
+<label data-way="command">Команда запуска<input id="swCommand" value="${esc(x.code == null ? x.command || '' : '')}" placeholder="python main.py --fast" spellcheck="false"></label><p class="hint" data-way="command">Выполняется код этапа с другой командой.</p>
+<label data-way="image">Образ<input id="swImage" value="${esc(x.image || '')}" placeholder="python:3.13-slim" spellcheck="false"></label><label data-way="image">Команда<input id="swArgs" value="${esc((x.args || []).map(quoteArg).join(' ') || (x.image != null && x.command) || '')}" placeholder="Как в образе" spellcheck="false"></label>
+<label data-way="local">Программа<input id="swProfile" value="${esc(x.profile || '')}" list="sgProfiles" spellcheck="false"></label><div class="actions"><button class="primary">Готово</button></div></form>`, () => {
+    const kind = document.querySelector('[name=swKind]:checked').value,
+      need = (v, text) => { if (!v) throw Error(text); return v; };
+    const lang = $('swLang').value,
+      same = x.code != null && !Object.values(starters).includes(x.code);
+    const next = { code: () => ({ os, language: lang, code: same ? x.code : starters[lang], ...(x.files ? { files: x.files } : {}) }), command: () => ({ os, command: need($('swCommand').value.trim(), 'Укажите команду запуска') }), image: () => { const args = splitArgs($('swArgs').value); return { os, image: need($('swImage').value.trim(), 'Укажите образ контейнера'), ...(args.length ? { args } : {}) }; }, local: () => ({ os, profile: need($('swProfile').value.trim(), 'Укажите программу устройства') }) }[kind]();
+    mark();
+    const list = (stageOf(id).task.program.systems ||= []),
+      i = list.findIndex((y) => y.os === os);
+    i < 0 ? list.push(next) : (list[i] = next);
+    closeLayer($('modal'));
+    touchChain(true);
+    if (kind === 'code') openCode(docKey(id, os), 0, true);
+  });
+  const show = () => {
+    const kind = document.querySelector('[name=swKind]:checked').value;
+    for (const n of document.querySelectorAll('#swForm [data-way]')) n.hidden = n.dataset.way !== kind;
+  };
+  $('swForm').addEventListener('change', show);
+  show();
+}
+async function dropSystem(id, os) {
+  const p = stageOf(id).task.program;
+  mark();
+  p.systems = p.systems.filter((x) => x.os !== os);
+  if (!p.systems.length) delete p.systems;
+  touchChain(true);
+}
+const newSystem = (id, at) => popMenu(Object.entries(systems).filter(([os]) => !stageOf(id).task.program.systems?.some((x) => x.os === os)).map(([os, [n, ic]]) => [os, n, ic]), at, (os) => systemDialog(id, os), { icon: 'devices', title: 'Система', note: 'Для неё задаётся отдельное действие' });
+document.addEventListener('click', (e) => {
+  const b = e.target.closest('[data-ceway]');
+  if (!b || !ce?.sel) return;
+  const id = ce.sel,
+    key = b.dataset.key;
+  if (b.dataset.ceway === 'new-file') return fileDialog(id);
+  if (b.dataset.ceway === 'new-system') return newSystem(id, b);
+  if (b.dataset.ceway === 'file') return openCode(docKey(id, '', key), 0, true);
+  if (b.dataset.ceway === 'system') return systemDialog(id, key);
+  if (b.dataset.ceway === 'drop-file') return dropFile(id, '', key);
+  if (b.dataset.ceway === 'drop-system') return dropSystem(id, key);
+});
+/* One stage by itself: on the results of the latest run that has them */
+function sourceRun(id) {
+  const need = new Set(),
+    walk = (x) => (stageOf(x)?.after || []).forEach((a) => !need.has(afterID(a)) && (need.add(afterID(a)), walk(afterID(a))));
+  walk(id);
+  if (!need.size) return '';
+  const last = studio.run?.detail && studio.run.detail.State !== 'running' ? [studio.run.detail] : [],
+    all = (data.Chains || []).filter((c) => c.Name === ce.doc.name && c.State !== 'running' && !c.Parent).reverse();
+  const fits = (c) => [...need].every((x) => c.Stages.find((s) => s.ID === x)?.State === 'done');
+  return ([...last, ...all].find(fits) || [...last, ...all][0])?.ID || '';
+}
+async function runOnly(id) {
+  const out = await work('launch', { Spec: ce.doc, Params: readParams($('ceParams')), Only: id, From: sourceRun(id), RequestID: requestID() }, 120000);
+  return studio.on && out.Chain ? studioRun(out.Chain) : started(out);
 }
 const setIn = (o, path, v) => {
   const ks = path.split('.');
@@ -843,7 +1001,7 @@ function stageInput(s, e) {
     return touchChain();
   }
   if (!k) return;
-  const redraw = ['inKind', 'template', 'fdo'].includes(k);
+  const redraw = ['inKind', 'template', 'fdo', 'lang', 'ctime'].includes(k);
   if (redraw && e.type !== 'change') return;
   if (e.type === 'change' && !redraw && k !== 'id' && el.tagName !== 'SELECT') return;
   if (ce.editing !== s.id + k || Date.now() - ce.editedAt > 3000) mark();
@@ -859,11 +1017,39 @@ function stageInput(s, e) {
       renameStage(s.id, v);
       break;
     case 'lang':
+      if (packagesOf[t.program.language || 'py'] !== packagesOf[v]) setIn(t, 'environment.packages', '');
       // Code nobody has touched changes with the language.
       if (Object.values(starters).includes(t.program.code)) t.program.code = starters[v];
       t.program.language = v;
+      if (!inWasm.includes(v)) delete t.program.convert;
       break;
     case 'code': t.program.code = v; break;
+    case 'packages': setIn(t, 'environment.packages', v.split(/[\s]+/).filter(Boolean)); break;
+    case 'convert': el.checked ? (t.program.convert = 'wasm') : delete t.program.convert; break;
+    case 'hmethod': setIn(s, 'http.method', v === (s.http.body ? 'POST' : 'GET') ? '' : v); break;
+    case 'hurl': s.http.url = v; break;
+    case 'hbody': {
+      const m = s.http.method || (s.http.body ? 'POST' : 'GET');
+      setIn(s, 'http.body', v);
+      if (v && m === 'GET') delete s.http.method;
+      const box = $('ceSide').querySelector('[data-s=hmethod]');
+      if (box) box.value = s.http.method || (v ? 'POST' : 'GET');
+      break;
+    }
+    case 'hheaders': case 'hsecrets': {
+      const sep = k === 'hheaders' ? ':' : '=';
+      const pairs = nonEmpty(v).map((x) => { const i = x.indexOf(sep); return i < 0 ? [x.trim(), ''] : [x.slice(0, i).trim(), x.slice(i + 1).trim()]; }).filter(([a]) => a);
+      setIn(s, k === 'hheaders' ? 'http.headers' : 'http.secrets', pairs.length ? Object.fromEntries(pairs) : '');
+      break;
+    }
+    case 'hto': setIn(s, 'http.to', v); break;
+    case 'htimeout': setIn(s, 'http.timeout', +v || ''); break;
+    case 'hretries': setIn(s, 'http.retries', +v || ''); break;
+    case 'hany': el.checked ? (s.http.any_status = true) : delete s.http.any_status; break;
+    case 'cask': setIn(s, 'confirm.text', v); break;
+    case 'ctime': setIn(s, 'confirm.timeout', Math.round(+v * 60) || ''); if (!s.confirm.timeout) delete s.confirm.otherwise; break;
+    case 'celse': setIn(s, 'confirm.otherwise', v); break;
+    case 'cto': setIn(s, 'confirm.notify', v); break;
     case 'image': t.program.image = v; break;
     case 'args': try { setIn(t, 'program.args', splitArgs(v)); } catch { return; } break;
     case 'profile': t.program.profile = v; break;
@@ -976,6 +1162,8 @@ async function chainAct(what, b) {
       return stepBack(true);
     case 'code':
       return openCode(ce.sel, 0, true);
+    case 'only':
+      return runOnly(ce.sel);
     case 'studio':
       return studio.on ? leaveStudio() : enterStudio();
     case 'fit':
@@ -1046,7 +1234,7 @@ async function chainAct(what, b) {
       return checkChain();
     case 'save': {
       const { Text } = await work('format', { Spec: ce.doc });
-      return saveTemplate(Text, ce.tpl, () => ((ce = null), saveChainDraft()));
+      return saveTemplate(Text, ce.tpl, () => (ce.tpl ? leaveTemplate(true) : ((ce = null), saveChainDraft())));
     }
     case 'schedule': {
       const { Text } = await work('format', { Spec: ce.doc });
@@ -1108,7 +1296,7 @@ const chainTime = (c) => (c.State === 'running' ? `<span data-since="${c.Created
 const chainsShown = 25;
 let chainsAt = { page: 0, text: '', state: '' };
 function chainsPage(box) {
-  const all = (data.Chains || []).slice().reverse();
+  const all = (data.Chains || []).filter((c) => !c.Parent).reverse(); // those inside others are opened from them
   const q = chainsAt.text.trim().toLowerCase();
   const list = all.filter((c) => (!chainsAt.state || c.State === chainsAt.state) && (!q || [c.Name, c.ID, c.Error].join(' ').toLowerCase().includes(q)));
   const pages = Math.max(1, Math.ceil(list.length / chainsShown));
@@ -1122,7 +1310,7 @@ function chainsPage(box) {
       ? `<div class="toolbar"><div class="chips" role="group" aria-label="Состояние">${chip('', 'Все', all.length)}${Object.keys(chainStates).filter((s) => tally[s]).map((s) => chip(s, chainStates[s], tally[s])).join('')}</div><div class="tools"><label class="field search"><span data-icon="search">${icon('search', 16)}</span><input type="search" id="chainsText" value="${esc(chainsAt.text)}" placeholder="Поиск" aria-label="Поиск по цепочкам"></label></div></div>${list.length ? '' : '<p class="quiet">Совпадений не найдено.</p>'}`
         + (list.length ? `<div class="tableWrap"><table class="jobs full chainsT"><thead><tr><th>Цепочка</th><th>Состояние</th><th>Этапы</th><th>Создана</th><th>Время</th></tr></thead><tbody>${list
           .slice(at * chainsShown, (at + 1) * chainsShown)
-          .map((c) => `<tr data-chainrow="${c.ID}" tabindex="0"><td><div class="task"><span class="kind">${icon('share', 16)}</span><div><b>${esc(c.Name)}</b><small>${c.Origin?.startsWith('rule:') ? 'по событию' : c.Origin ? 'по расписанию' : 'вручную'}</small></div></div></td><td><span class="state ${c.State}">${chainStates[c.State]}</span>${c.Paused ? '<span class="sub">приостановлена</span>' : ''}</td><td data-label="Этапы:"><span class="stageDots">${c.Stages.map((s) => `<i class="${s.State}" title="${esc(s.Name || s.ID)}: ${stageStates[s.State]}"></i>`).join('')}</span></td><td data-label="Создана:" title="${stamp(c.Created)}">${ago(c.Created)}</td><td data-label="Время:">${chainTime(c)}</td></tr>`)
+          .map((c) => `<tr data-chainrow="${c.ID}" tabindex="0"><td><div class="task"><span class="kind">${icon('share', 16)}</span><div><b>${esc(c.Name)}</b><small>${c.Origin?.startsWith('rule:') ? 'по событию' : c.Origin ? 'по расписанию' : c.Only ? 'отдельный этап' : 'вручную'}</small></div></div></td><td><span class="state ${c.State}">${chainStates[c.State]}</span>${c.Paused ? '<span class="sub">приостановлена</span>' : c.Stages.some(asked) ? '<span class="sub warnText">ожидает решения</span>' : ''}</td><td data-label="Этапы:"><span class="stageDots">${c.Stages.map((s) => `<i class="${s.State}" title="${esc(s.Name || s.ID)}: ${stageStates[s.State]}"></i>`).join('')}</span></td><td data-label="Создана:" title="${stamp(c.Created)}">${ago(c.Created)}</td><td data-label="Время:">${chainTime(c)}</td></tr>`)
           .join('')}</tbody></table></div>${pages > 1 ? `<div class="pager"><button type="button" data-chainpage="-1" ${at ? '' : 'disabled'}>Назад</button><span>${at + 1} из ${pages}</span><button type="button" data-chainpage="1" ${at + 1 < pages ? '' : 'disabled'}>Далее</button></div>` : ''}` : '')
       : `<p class="quiet">Цепочки отсутствуют. ${ownCode() ? '<a href="#new/chain">Собрать цепочку</a>' : '<a href="#new/templates">Запустить шаблон</a>'}</p>`,
   );
@@ -1174,6 +1362,7 @@ function paintRun(box) {
   const note = (s, r) => {
     const j = live(r),
       pct = j?.Plan ? groupPct(j) : j?.Live?.Progress != null ? Math.floor(100 * j.Live.Progress) : null;
+    if (asked(r)) return '<span class="state pending">Ожидает решения</span>';
     if (r.State === 'running') return `<span class="state running">${pct != null ? pct + '%' : 'выполняется'}</span>${j?.State === 'pending' ? ' в очереди' : ''} <span data-since="${r.Started}">${span(now() / 1000 - r.Started)}</span>`;
     return `<span class="state ${{ done: 'done', failed: 'failed', skipped: 'cancelled', cancelled: 'cancelled' }[r.State] || 'pending'}">${stageStates[r.State]}</span>${r.Finished && r.Started ? ' ' + span(r.Finished - r.Started) : ''}`;
   };
@@ -1183,7 +1372,7 @@ function paintRun(box) {
   const own = role !== 'tenant' || d.Owner === me().ID || may('tasks.manage');
   put(
     box,
-    `<div class="ntBack"><a href="#jobs/chains">${icon('undo', 16)}Цепочки</a><b>${esc(d.Name)}</b><span class="state ${d.State}">${chainStates[d.State]}</span>${d.Paused ? '<span class="warnText">приостановлена</span>' : ''}<span class="muted">${doneN} из ${d.Stages.length}, ${chainTime(d)}</span></div>
+    `<div class="ntBack"><a href="#jobs/chains">${icon('undo', 16)}Цепочки</a><b>${esc(d.Name)}</b><span class="state ${d.State}">${chainStates[d.State]}</span>${d.Paused ? '<span class="warnText">приостановлена</span>' : ''}${d.Parent ? `<a href="#jobs/chains/${d.Parent}">Внешняя цепочка</a>` : ''}<span class="muted">${doneN} из ${d.Stages.length}, ${chainTime(d)}</span></div>
 ${d.Error ? `<p class="fit wait slim">${esc(d.Error)}</p>` : ''}
 ${own ? `<div class="row">${active ? `<button data-run="${d.Paused ? 'chain-resume' : 'chain-pause'}">${icon(d.Paused ? 'play' : 'pause', 16)}${d.Paused ? 'Продолжить' : 'Приостановить'}</button><button class="danger" data-run="chain-cancel">${icon('stop', 16)}Отменить</button>` : `<button data-run="relaunch">${icon('repeat', 16)}Запустить снова</button>`}${d.Source ? `<button data-run="edit">${icon('settings', 16)}Открыть в конструкторе</button>` : ''}<button data-run="logs">${icon('logs', 16)}Журнал</button>${active ? '' : `<button class="danger" data-run="chain-delete">${icon('trash', 16)}Удалить</button>`}</div>` : ''}
 <div class="ceBody alone"><div class="canvas" id="runCanvas" ${run.room ? `style="${run.room}"` : ''}>${graphHTML(stages, { state: st, note, sel: run.sel })}</div>${sel ? `<aside class="inspector">${stageCard(sel, own, active)}</aside>` : ''}</div>${runFacts(d)}<section id="runParts" class="block" aria-label="Части" data-own></section>`,
@@ -1203,12 +1392,30 @@ function runFacts(d) {
   const facts = [['Начало', stamp(d.Created)], d.Finished ? ['Завершение', stamp(d.Finished)] : null, d.Event ? ['Событие', esc(d.Event.path || d.Event.name || d.Event.type)] : null, ...list.map(([k, v]) => [esc(asked[k]?.title || k), esc(paramText(asked[k], v))]), ['Идентификатор', `<code>${d.ID}</code>`]].filter(Boolean);
   return `<details class="more runFacts"><summary>Параметры запуска</summary><dl class="facts">${facts.map(([k, v]) => `<div><dt>${k}</dt><dd>${v}</dd></div>`).join('')}</dl></details>`;
 }
+// askForm lets a person decide; without a run only the question is shown.
+const askForm = (s, id) => `<div class="askBox"><p>${esc(s.Ask || 'Требуется решение для продолжения цепочки.')}</p>${id ? `<div class="askActs"><label>Комментарий<input data-asknote maxlength="1000" autocomplete="off"></label><button type="button" class="primary" data-ask="yes" data-id="${id}" data-stage="${esc(s.ID)}">Подтвердить</button><button type="button" data-ask="no" data-id="${id}" data-stage="${esc(s.ID)}">Отклонить</button></div>` : ''}${s.Until ? `<p class="hint">Решение ожидается до ${stamp(s.Until)}.</p>` : ''}</div>`;
+document.addEventListener('click', async (e) => {
+  const b = e.target.closest('[data-ask]');
+  if (!b) return;
+  const box = b.closest('.askBox');
+  for (const x of box.querySelectorAll('button')) x.disabled = true;
+  try {
+    await work('chain-answer', { ID: b.dataset.id, Stage: b.dataset.stage, Output: b.dataset.ask, Note: box.querySelector('[data-asknote]').value });
+    toast(b.dataset.ask === 'yes' ? 'Выполнение подтверждено' : 'Выполнение отклонено');
+    if (run) run.stamp = '';
+  } catch (err) {
+    fail(err);
+    for (const x of box.querySelectorAll('button')) x.disabled = false;
+  }
+});
+const bare = (s) => s.Kind === 'confirm' && s.Output === s.Branch; // a decision without a comment
 function stageCard(s, own, active) {
   const over = !['waiting', 'running'].includes(s.State);
-  return `<div class="head"><h2>${esc(s.Title)}</h2><button type="button" class="ghost icon" data-runsel="" aria-label="Закрыть">${icon('close', 16)}</button></div><p><span class="state ${{ done: 'done', failed: 'failed', running: 'running' }[s.State] || 'cancelled'}">${stageStates[s.State]}</span>${s.Attempt > 1 ? `, попытка ${s.Attempt}` : ''}${s.Note ? `, ${esc(s.Note)}` : ''}</p>
+  return `<div class="head"><h2>${esc(s.Title)}</h2><button type="button" class="ghost icon" data-runsel="" aria-label="Закрыть">${icon('close', 16)}</button></div><p><span class="state ${asked(s) ? 'pending' : { done: 'done', failed: 'failed', running: 'running' }[s.State] || 'cancelled'}">${asked(s) ? 'Ожидает решения' : stageStates[s.State]}</span>${s.Kind === 'confirm' && s.State === 'done' ? `, ${s.Branch === 'yes' ? 'подтверждено' : 'отклонено'}${s.By ? `: ${esc(s.By)}` : ''}` : ''}${s.Status ? `, код ответа ${s.Status}` : ''}${s.Attempt > 1 ? `, попытка ${s.Attempt}` : ''}${s.Note && !asked(s) ? `, ${esc(s.Note)}` : ''}</p>
+${asked(s) ? askForm(s, own ? run.id : '') : ''}
 ${s.Error ? `<pre class="bad">${esc(s.Error)}</pre>` : ''}
-<div class="row">${s.Jobs?.length ? s.Jobs.slice(0, 50).map((id, i) => `<button data-open="${id}">${icon('external', 16)}Вариант ${i + 1}</button>`).join('') : s.Job ? `<button data-open="${s.Job}">${icon('external', 16)}Задача этапа</button>` : ''}${own && over ? `<button data-run="chain-retry" data-stage="${esc(s.ID)}">${icon('repeat', 16)}Повторить с этого этапа</button>` : ''}${own && ['failed', 'cancelled', 'waiting', 'running'].includes(s.State) && (active || over) ? `<button data-run="chain-skip" data-stage="${esc(s.ID)}">Пропустить</button>` : ''}</div>
-${s.Output ? `<h3>Вывод${s.Cut ? ' (начало)' : ''}</h3><pre id="stageOut">${esc(s.Output.slice(0, 20000))}</pre>${s.Full ? `<p class="hint">Показано начало. Полный вывод сохранён <button class="link" data-fopen="${s.Full}">файлом в хранилище</button>.</p>` : ''}` : ''}
+<div class="row">${s.Jobs?.length ? s.Jobs.slice(0, 50).map((id, i) => `<button data-open="${id}">${icon('external', 16)}Вариант ${i + 1}</button>`).join('') : s.Job ? `<button data-open="${s.Job}">${icon('external', 16)}Задача этапа</button>` : ''}${s.Chain ? `<a class="button" href="#jobs/chains/${s.Chain}">${icon('share', 16)}Вложенная цепочка</a>` : ''}${own && over ? `<button data-run="chain-retry" data-stage="${esc(s.ID)}">${icon('repeat', 16)}Повторить с этого этапа</button>` : ''}${own && !asked(s) && ['failed', 'cancelled', 'waiting', 'running'].includes(s.State) && (active || over) ? `<button data-run="chain-skip" data-stage="${esc(s.ID)}">Пропустить</button>` : ''}</div>
+${s.Output && !bare(s) ? `<h3>${s.Kind === 'confirm' ? 'Комментарий' : 'Вывод'}${s.Cut ? ' (начало)' : ''}</h3><pre id="stageOut">${esc(s.Output.slice(0, 20000))}</pre>${s.Full ? `<p class="hint">Показано начало. Полный вывод сохранён <button class="link" data-fopen="${s.Full}">файлом в хранилище</button>.</p>` : ''}` : ''}
 ${s.Files?.length ? `<h3>Файлы</h3><ul class="plainList stageFiles">${s.Files.slice(0, 50).map((f) => `<li><button class="link" data-fopen="${f.File}">${esc(f.Name)}</button> <small class="muted">${size(f.Size)}</small></li>`).join('')}${s.Files.length > 50 ? `<li class="muted">и ещё ${s.Files.length - 50}</li>` : ''}</ul>` : ''}`;
 }
 /* The parts of a stage on a line, wide by their share of the work */

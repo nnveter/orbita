@@ -57,6 +57,7 @@ function node() {
     Capacity: s.capacity,
     ConfigRev: remote.Rev,
     InputStream: true,
+    Engines: s.engine ? [s.engine] : [],
     ReadsBlobs: true,
     UsedCPU: sum('CPU'),
     UsedMiB: sum('MiB'),
@@ -162,8 +163,8 @@ async function execute(job, abort) {
   const timer = setTimeout(() => abort.abort(new Error('context deadline exceeded')), Math.min(2 ** 31 - 1, Math.max(1, job.Timeout) * 1000));
   try {
     if (job.Kind === 'wasm') {
-      const [module, stdin] = await Promise.all([moduleOf(job, abort.signal), inputBytes(job, abort.signal)]);
-      await compute({ kind: 'wasm', module, stdin }, [stdin.buffer], abort.signal, output);
+      const [module, stdin, script] = await Promise.all([moduleOf(job, abort.signal), inputBytes(job, abort.signal), job.Engine ? scriptOf(job, abort.signal) : null]);
+      await compute({ kind: 'wasm', module, stdin, ...script }, [stdin.buffer], abort.signal, output);
     } else if (job.Kind === 'grep') {
       // A large input is searched as it arrives, without keeping it.
       const input = job.Stream ? (await request('input?id=' + job.ID, node(), abort.signal)).body : (await inputBytes(job, abort.signal)).buffer;
@@ -177,6 +178,11 @@ async function execute(job, abort) {
   } catch (e) {
     const why = abort.signal.aborted ? abort.signal.reason : e;
     result.Error = String(why?.message || why).slice(0, 1000);
+    if (job.Engine && !abort.signal.aborted) {
+      // The script names its error itself, as in tools.go.
+      const said = (await new Blob(output).text()).split('\n').filter((l) => /^(Uncaught )?([A-Z][A-Za-z]*)?(Error|Exception)(: .|$)/.test(l)).at(-1);
+      if (said) result.Error = `${said.slice(0, 500)} (${result.Error})`;
+    }
   }
   clearTimeout(timer);
   abort.abort(); // ends the other workers of a failed task
@@ -217,19 +223,37 @@ async function inputBytes(job, signal) {
   return new Uint8Array(await crypto.subtle.decrypt({ name: 'AES-CTR', counter: hex(job.BlobIV), length: 128 }, key, data));
 }
 
+async function checked(path, want, signal) {
+  const data = await (await request(path, node(), signal)).arrayBuffer();
+  const sum = new Uint8Array(await crypto.subtle.digest('SHA-256', data));
+  if (Array.from(sum, (b) => b.toString(16).padStart(2, '0')).join('') !== want) throw new Error('контрольная сумма модуля не совпадает');
+  return data;
+}
+
+// A script in JavaScript: the interpreter gets it as a file, with the names
+// Node.js has (node.js) loaded first.
+async function scriptOf(job, signal) {
+  const text = new TextEncoder();
+  const [script, like] = await Promise.all([checked('module?raw=1&id=' + job.ID, job.Module, signal), fetch('node.js').then((r) => r.arrayBuffer())]);
+  const env = { CLUSTER_CPU: 1, CLUSTER_MEMORY_MIB: job.MiB, CLUSTER_PART: job.Index || 0, CLUSTER_TASK: job.ID, CLUSTER_WASM: 1, ...job.Env, ...job.SecretEnv };
+  return {
+    args: ['qjs', '--std', '-I', '/.engine/node.js', '/' + job.File],
+    env: Object.entries(env).map(([k, v]) => text.encode(`${k}=${v}\0`)),
+    files: { '.engine/node.js': new Uint8Array(like), [job.File]: new Uint8Array(script) },
+  };
+}
+
 // Parts of one task share a module: it is loaded and compiled once.
 const modules = new Map();
 async function moduleOf(job, signal) {
   const pages = Math.min(job.MiB - 64, 4096) * 16;
-  const id = job.Module + ':' + pages;
+  const [path, want] = job.Engine ? [`engine?name=${job.Engine}&sum=${settings.engineSum}`, settings.engineSum] : ['module?raw=1&id=' + job.ID, job.Module];
+  const id = want + ':' + pages;
   let m = modules.get(id);
   modules.delete(id);
   if (!m) {
     m = (async () => {
-      const data = await (await request('module?raw=1&id=' + job.ID, node(), signal)).arrayBuffer();
-      const sum = new Uint8Array(await crypto.subtle.digest('SHA-256', data));
-      if (Array.from(sum, (b) => b.toString(16).padStart(2, '0')).join('') !== job.Module) throw new Error('контрольная сумма модуля не совпадает');
-      return WebAssembly.compile(limitMemory(new Uint8Array(data), pages));
+      return WebAssembly.compile(limitMemory(new Uint8Array(await checked(path, want, signal)), pages));
     })();
   }
   modules.set(id, m);

@@ -307,7 +307,7 @@ func (q *queue) submitGroup(a request, now time.Time) (Job, error) {
 	}
 	root.MeshSite = q.chooseMesh(root, part)
 	db.Jobs[len(q.Jobs)].MeshSite = root.MeshSite
-	keep := len(a.Binary) > 0 && (part.Kind == "wasm" || part.Kind == "program")
+	keep := len(a.Binary) > 0 && (part.Kind == "wasm" || part.Kind == "program" || len(part.Variants) > 0)
 	return root, q.saveNew(&db, &a, keep)
 }
 

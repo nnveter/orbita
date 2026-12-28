@@ -127,10 +127,14 @@ func execute(parent context.Context, j Job, programs map[string]Program, base, k
 			// "exit status 1" says nothing: the last line of the output does.
 			var exit *exec.ExitError
 			last := lastLine(said)
-			if j.Kind == "program" && strings.EqualFold(filepath.Ext(j.File), ".ps1") {
+			var code exitCode
+			switch {
+			case j.Editor == "ps1" || j.Kind == "program" && strings.EqualFold(filepath.Ext(j.File), ".ps1"):
 				last = shellError(said)
+			case j.Editor == "js" || j.Editor == "ts":
+				last = scriptError(said)
 			}
-			if errors.As(err, &exit) && last != "" && ctx.Err() == nil {
+			if (errors.As(err, &exit) || errors.As(err, &code)) && last != "" && ctx.Err() == nil {
 				r.Error = last + " (" + r.Error + ")"
 			}
 			if timeout {
@@ -205,7 +209,7 @@ func execute(parent context.Context, j Job, programs map[string]Program, base, k
 	var sink io.Writer = output
 	// Files left in the output folder go to storage after a good run.
 	outDir := ""
-	if j.Kind == "local" || j.Kind == "program" || j.Kind == "image" {
+	if j.Kind == "local" || j.Kind == "program" || j.Kind == "image" || j.Engine != "" {
 		if outDir, err = os.MkdirTemp(workDir("tmp"), "out-*"); err != nil {
 			return
 		}
@@ -299,6 +303,10 @@ func execute(parent context.Context, j Job, programs map[string]Program, base, k
 		cmd.Env = append(append(cmd.Env, run.env(run.dir)...), streams...)
 		err = run.runMeasured(cmd, outDir)
 	case "wasm":
+		if j.Engine != "" {
+			err = runScript(ctx, run, j, stdin, sink, errSink, node, outDir, files)
+			return
+		}
 		var m *cachedModule
 		if m, err = acquireModule(ctx, base, key, node, j); err != nil {
 			return

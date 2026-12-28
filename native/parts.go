@@ -271,6 +271,12 @@ func (p partPlan) task(t Task) Task {
 	}
 	t.Attach = p.attach
 	t.Tools = append(slices.Clone(t.Tools), p.Tools...)
+	if len(p.Tools) > 0 && len(t.Variants) > 0 {
+		t.Variants = slices.Clone(t.Variants)
+		for i := range t.Variants {
+			t.Variants[i].Tools = append(slices.Clone(t.Variants[i].Tools), p.Tools...)
+		}
+	}
 	if t.Kind == "program" || t.Kind == "image" {
 		t.Env = withEnv(t.Env, "CLUSTER_PART_ID", p.ID)
 	}

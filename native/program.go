@@ -102,6 +102,12 @@ func defaultCommand(file string) []string {
 		return []string{name, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", file}
 	case ".js":
 		return []string{"node", file}
+	case ".ts":
+		return append(strings.Fields(codeCommands["ts"]), file)
+	case ".rb":
+		return []string{"ruby", file}
+	case ".php":
+		return []string{"php", file}
 	}
 	return []string{file}
 }
@@ -244,10 +250,20 @@ func runProgram(ctx context.Context, run *runner, m *cachedModule, j Job, stdin 
 	if err != nil {
 		return err
 	}
-	py := pythonFor(j)
-	packages, err := preparePackages(ctx, j.Packages, dir, py, errs)
-	if err != nil {
-		return environmentError{err}
+	py, packages := pythonFor(j), ""
+	switch {
+	case (j.Editor == "js" || j.Editor == "ts") && len(j.Packages) > 0:
+		if dir, err = nodeProject(ctx, j, m.digest, dir, errs); err != nil {
+			return environmentError{err}
+		}
+	default:
+		if packages, err = preparePackages(ctx, j.Packages, dir, py, errs); err != nil {
+			return environmentError{err}
+		}
+	}
+	script := j.File
+	if j.Entry != "" {
+		script = j.Entry
 	}
 	if err := run.restore(ctx); err != nil {
 		return err
@@ -257,8 +273,15 @@ func runProgram(ctx context.Context, run *runner, m *cachedModule, j Job, stdin 
 		return err
 	}
 	if len(args) == 0 {
-		if args = defaultCommand(j.File); strings.EqualFold(filepath.Ext(j.File), ".ps1") {
-			args = powerShell(j, filepath.Join(dir, j.File))
+		switch args = defaultCommand(script); {
+		case strings.EqualFold(filepath.Ext(script), ".ps1"):
+			args = powerShell(j, filepath.Join(dir, script))
+		case j.Editor == "go":
+			exe, err := goProgram(ctx, m.digest, dir, j.Folder, errs)
+			if err != nil {
+				return err
+			}
+			args = []string{exe}
 		}
 	}
 	switch args[0] {
@@ -287,12 +310,12 @@ func runProgram(ctx context.Context, run *runner, m *cachedModule, j Job, stdin 
 	defer os.RemoveAll(tmp)
 	cmd := exec.CommandContext(ctx, args[0], args[1:]...)
 	cmd.Dir = dir
-	if files != "" && !strings.EqualFold(filepath.Ext(j.File), ".zip") {
+	if files != "" && !strings.EqualFold(filepath.Ext(script), ".zip") {
 		// A lone script finds its files right where it runs.
 		cmd.Dir = files
 		for i := range cmd.Args {
-			if i > 0 && cmd.Args[i] == j.File {
-				cmd.Args[i] = filepath.Join(dir, j.File)
+			if i > 0 && cmd.Args[i] == script {
+				cmd.Args[i] = filepath.Join(dir, script)
 			}
 		}
 	}
@@ -327,6 +350,9 @@ func runProgram(ctx context.Context, run *runner, m *cachedModule, j Job, stdin 
 		return err
 	}
 	read := []string{packages, files}
+	if j.Editor == "go" {
+		read = append(read, filepath.Dir(cmd.Path))
+	}
 	if err := isolate(cmd, read, dir, tmp, run.dir, outDir, files); err != nil {
 		drop(false)
 		return err

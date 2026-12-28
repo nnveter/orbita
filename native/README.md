@@ -6,20 +6,76 @@ How to install and run Orbita. [Overview and screenshots](https://github.com/nnv
 
 ## Contents
 
-1. [Overview](#1-overview)
-2. [Installation](#2-installation)
-3. [Web panel](#3-web-panel)
-4. [Distributed computing](#4-distributed-computing)
-5. [Distributed storage](#5-distributed-storage)
-6. [Hosting sites and applications](#6-hosting-sites-and-apps)
-7. [Users and limits](#7-users-and-limits)
-8. [Programming interfaces](#8-programming-interfaces)
-9. [Reference](#9-reference)
-10. [Operation](#10-operation)
-11. [Security](#11-security)
-12. [Limitations](#12-limitations)
-13. [Comparison with other systems](#13-comparison-with-other-systems)
-14. [Development](#14-development)
+- [1. Overview](#1-overview)
+- [2. Installation](#2-installation)
+  - [2.1. Requirements](#21-requirements)
+  - [2.2. Local start on Windows](#22-local-start-on-windows)
+  - [2.3. Main on a server](#23-main-on-a-server)
+  - [2.4. Connecting devices](#24-connecting-devices)
+  - [2.5. Device settings](#25-device-settings)
+  - [2.6. PostgreSQL and moving from JSON](#26-postgresql-and-moving-from-json)
+  - [2.7. Standby Main and gateways](#27-standby-main-and-gateways)
+- [3. Web panel](#3-web-panel)
+  - [3.1. Language](#31-language)
+- [4. Distributed computing](#4-distributed-computing)
+  - [4.1. Creating a task](#41-creating-a-task)
+  - [4.2. Running programs](#42-running-programs)
+  - [4.3. Distribution and scheduling](#43-distribution-and-scheduling)
+  - [4.4. Dependencies, schedules and labels](#44-dependencies-schedules-and-labels)
+  - [4.5. Notifications](#45-notifications)
+  - [4.6. Output files](#46-output-files)
+  - [4.7. Repeating slow parts](#47-repeating-slow-parts)
+  - [4.8. Data exchange between parts](#48-data-exchange-between-parts)
+  - [4.9. Templates and parameters](#49-templates-and-parameters)
+  - [4.10. Chains of stages](#410-chains-of-stages)
+  - [4.11. Descriptions in YAML and JSON](#411-descriptions-in-yaml-and-json)
+  - [4.12. Progress, logs and checkpoints](#412-progress-logs-and-checkpoints)
+  - [4.13. Splitting work with a program](#413-splitting-work-with-a-program)
+  - [4.14. Distributed video processing](#414-distributed-video-processing)
+  - [4.15. Plugins](#415-plugins)
+- [5. Distributed storage](#5-distributed-storage)
+  - [5.1. How the storage works](#51-how-the-storage-works)
+  - [5.2. Working with files](#52-working-with-files)
+  - [5.3. Storage devices and external buckets](#53-storage-devices-and-external-buckets)
+  - [5.4. S3 and the network drive](#54-s3-and-the-network-drive)
+  - [5.5. Command line](#55-command-line)
+  - [5.6. Folder sync](#56-folder-sync)
+  - [5.7. File life cycle](#57-file-life-cycle)
+  - [5.8. Locations](#58-locations)
+  - [5.9. Storage folders inside a task](#59-storage-folders-inside-a-task)
+- [6. Hosting sites and apps](#6-hosting-sites-and-apps)
+  - [6.1. Projects](#61-projects)
+  - [6.2. Addresses and domains](#62-addresses-and-domains)
+  - [6.3. Placement of copies](#63-placement-of-copies)
+  - [6.4. Databases and permanent disks](#64-databases-and-permanent-disks)
+  - [6.5. Docker Compose](#65-docker-compose)
+  - [6.6. Gradual release](#66-gradual-release)
+- [7. Users and limits](#7-users-and-limits)
+  - [7.1. Roles and permissions](#71-roles-and-permissions)
+- [8. Programming interfaces](#8-programming-interfaces)
+  - [8.1. Command line](#81-command-line)
+  - [8.2. Python SDK](#82-python-sdk)
+  - [8.3. HTTP API of the panel](#83-http-api-of-the-panel)
+  - [8.4. GA4GH TES](#84-ga4gh-tes)
+- [9. Reference](#9-reference)
+  - [9.1. cluster main](#91-cluster-main)
+  - [9.2. cluster worker](#92-cluster-worker)
+  - [9.3. cluster submit](#93-cluster-submit)
+  - [9.4. Environment variables](#94-environment-variables)
+  - [9.5. cluster gateway](#95-cluster-gateway)
+- [10. Operation](#10-operation)
+  - [10.1. Maintenance](#101-maintenance)
+  - [10.2. Backups](#102-backups)
+  - [10.3. Monitoring](#103-monitoring)
+  - [10.4. Reliability](#104-reliability)
+- [11. Security](#11-security)
+- [12. Limitations](#12-limitations)
+- [13. Comparison with other systems](#13-comparison-with-other-systems)
+- [14. Development](#14-development)
+  - [14.1. Building and tests](#141-building-and-tests)
+  - [14.2. Structure of the source](#142-structure-of-the-source)
+  - [14.3. Third-party components](#143-third-party-components)
+  - [14.4. Translations](#144-translations)
 
 ---
 
@@ -135,7 +191,7 @@ The **Connect a device** button opens a dialog: first the name, resources and pe
 
 **The Android application** requires Android 8 and a 64-bit ARM processor. Before connecting it shows the address of the cluster, the limits and the permissions; Main must be available over HTTPS. If code is allowed, it runs programs for Android and `sh` scripts; the application has no Python and Node.js, select Termux for them. The application is built for an old API level (28), since Android would otherwise not permit the agent to update itself; Play Protect may therefore display a warning. The QR code and the link contain the device key and must not be disclosed to third parties. If the combined length of the name and the address of Main exceeds the capacity of a QR code, the panel offers a link.
 
-**An agent in a browser** works while the browser is open and runs WebAssembly modules, text search and the computation of π. Code, containers, sites, the video card and data storage are not available to it: such tasks are assigned to other devices. Clicking the icon displays the status and the limits and permits the agent to be enabled or disabled. The name and the limits cannot be changed in the extension: the limits are specified upon connection and in the device settings in the panel. As with an ordinary agent, "All resources" provides all processors and memory except 10% (2 GiB at most); one WebAssembly task can have up to 4 GiB. If the rule "Only encrypted disks" is on, only text search is assigned to the browser. The extension does not update itself: download it again after Main is updated.
+**An agent in a browser** works while the browser is open and runs WebAssembly modules, [scripts in JavaScript](#conversion-to-webassembly), text search and the computation of π. Other code, containers, sites, the video card and data storage are not available to it: such tasks are assigned to other devices. Clicking the icon displays the status and the limits and permits the agent to be enabled or disabled. The name and the limits cannot be changed in the extension: the limits are specified upon connection and in the device settings in the panel. As with an ordinary agent, "All resources" provides all processors and memory except 10% (2 GiB at most); one WebAssembly task can have up to 4 GiB. If the rule "Only encrypted disks" is on, only text search is assigned to the browser. The extension does not update itself: download it again after Main is updated.
 
 **Shared token.** The option "Several devices" issues one token for any number of agents, up to 1000: the same installer, command or extension runs on each. The agent selects its name itself (`-name auto`: the computer name and a random tail) and keeps it in the working folder (in a browser, in the data of the extension). After the first connection the name belongs to the token, and another token cannot take it. The token is shown once. Revoking it on the **Devices** page immediately disconnects all agents using it; an individual device cannot be revoked, and separate keys should therefore be issued for untrusted computers.
 
@@ -147,6 +203,7 @@ The option "Offer all resources" starts the agent with `-cpu max -memory-mib max
 |---|---|---|---|---|---|---|
 | WebAssembly, text search, computing π | yes | yes | yes | yes | yes | yes |
 | Programs and scripts | yes | yes | yes | yes | yes, Python and Node.js in Termux | no |
+| [Scripts in WebAssembly](#conversion-to-webassembly) without permission for code | yes | yes | yes | yes | yes | JavaScript |
 | Hosting, storage, direct exchange, Mesh | yes | yes | yes | yes | yes | no |
 | Docker containers | yes | yes | yes | no | no | no |
 | NVIDIA video card | yes | yes | no | yes, `--gpus all` | no | no |
@@ -377,11 +434,9 @@ In the quick start, the action is selected first:
 | Find text | Counts lines or matches in storage files or in pasted text |
 | Check the cluster | Distributed computation of π |
 
-**The program** is typed directly into the form (Python, JavaScript, Shell, PowerShell), uploaded as a file (`.py`, `.js`, `.sh`, `.ps1`, `.exe`, a `.wasm` module, a zip archive of a project with a launch command), taken from a GitHub repository (branch, tag or commit; the exact commit is saved in the task), given as a container image from a registry or selected from the programs described by the owner of the device. The data is passed to stdin; it can also be inserted into the command as arguments: `{input}` is the whole line, `{1}`, `{2}` are its columns (separated by a tab, semicolon, comma or space), for example `python main.py --lr {1} --batch {2}`.
+**The program** is typed directly into the form ([eight languages](#languages-and-source-files)), uploaded as a file (`.py`, `.js`, `.sh`, `.ps1`, `.exe`, a `.wasm` module, a zip archive of a project with a launch command), taken from a GitHub repository (branch, tag or commit), given as a container image from a registry or selected from the programs described by the owner of the device. The data is passed to stdin; it can also be inserted into the command as arguments: `{input}` is the whole line, `{1}`, `{2}` are its columns (separated by a tab, semicolon, comma or space), for example `python main.py --lr {1} --batch {2}`.
 
-**PowerShell.** Code from the form is run by the newest installed version: PowerShell 7 (`pwsh`), or on Windows without it the built-in Windows PowerShell 5.1. A version is set in the required programs: `powershell>=7`. On Linux and macOS PowerShell 7 is installed separately; devices without it do not receive such tasks. An uploaded `.ps1` file on Windows is run by Windows PowerShell, as before.
-
-**Python libraries** are listed in a separate field (`numpy pandas==2.2.*` or `requirements.txt` from the archive) and are installed on a device once. **Files next to the program** (a model, table or scene) are taken from the storage or from the computer: a single script opens them by name, in a container they are in `/input`, for the rest the folder is in `CLUSTER_FILES`. A device keeps them in its cache; therefore, a hundred runs download a file once.
+**Files next to the program** (a model, table or scene) are taken from the storage or from the computer: a script opens them by name, in a container they are in `/input`, for the rest the folder is in `CLUSTER_FILES`. A device keeps them in its cache; therefore, a hundred runs download a file once. The value `requirements.txt` in the field of libraries installs the dependencies of the project archive.
 
 **Results** of several runs are added up, joined in order, collected into a JSON list or a CSV table with parameters, or remain separate tasks. **Resources** are selected from predefined sizes or specified exactly; for a video card, the amount of video memory is specified, and several tasks then share one card. Without the amount a task takes the whole card.
 
@@ -389,7 +444,9 @@ On the right is the plan, which Main creates by the same rules as at launch: how
 
 ### 4.2. Running programs
 
-A program reads its input from stdin and writes the result to stdout; stderr is included in the result. These variables are available:
+A program reads its input from stdin and writes the result to stdout; stderr is included in the result. The output of a program with a single run is shown on the task card in real time.
+
+The program has the variables:
 
 | Variable | Value |
 |---|---|
@@ -397,6 +454,8 @@ A program reads its input from stdin and writes the result to stdout; stderr is 
 | `CLUSTER_CPU`, `CLUSTER_MEMORY_MIB` | Resources given |
 | `CLUSTER_TMP` | Temporary folder of the run |
 | `CLUSTER_OUTPUT` | Folder for output files (`/output` in a container) |
+| `CLUSTER_WASM` | `1` if the program [runs in WebAssembly](#conversion-to-webassembly) |
+| `CLUSTER_TRIAL` | `1` in a trial run |
 | `PARAM_NAME` | Value of a parameter of a template or sweep |
 | `CLUSTER_PROGRESS` | File to which the program appends JSON lines about its progress ([4.12](#412-progress-logs-and-checkpoints)) |
 | `CLUSTER_CHECKPOINTS`, `CLUSTER_RESTORE` | Folder for new checkpoints and the folder with the latest ready one |
@@ -410,7 +469,18 @@ A program reads its input from stdin and writes the result to stdout; stderr is 
 | `CUDA_VISIBLE_DEVICES`, `ROCR_VISIBLE_DEVICES` or `HIP_VISIBLE_DEVICES`, `ZE_AFFINITY_MASK` | Cards given, for CUDA, ROCm and oneAPI |
 | `CLUSTER_MESH_URL`, `CLUSTER_MESH_TOKEN`, `CLUSTER_PARTS` | Data exchange between parts ([4.8](#48-data-exchange-between-parts)) |
 
-**Uploaded code** runs only on agents with `-allow-code`. For a single file, the command is determined automatically; for a project archive, a command is specified, for example `python -m app.main`, which runs in the folder of the unpacked project. The agent unpacks a project once for all parts. Install dependencies on the device or include them in the archive.
+#### Program sources
+
+| Source | YAML field | Conditions |
+|---|---|---|
+| Code from the editor | `code`, `language`, `files` | An agent with `-allow-code` and the interpreter installed, or [conversion to WebAssembly](#conversion-to-webassembly) |
+| File or project archive | `file`, `command` | An agent with `-allow-code`. An archive needs a command, for example `python -m app.main`; it runs in the folder of the unpacked project |
+| GitHub repository | `git`, `command` | The same; the exact commit is saved in the task |
+| WebAssembly module | `file` with the extension `.wasm` | Any agent, including the browser extension |
+| Container image | `image`, `args` | An agent with `-allow-docker` and `-allow-code` |
+| Program of a device | `profile` | A profile described by the owner of the device |
+
+The agent unpacks a project once for all parts. An image is pulled from a registry at the first run and is executed with the limits `--cpus`, `--memory` and a number of processes.
 
 **Programs of a device (profiles)** are described by its owner in JSON and connected with `-profiles`:
 
@@ -420,15 +490,63 @@ A program reads its input from stdin and writes the result to stdout; stderr is 
 }
 ```
 
-**WebAssembly.** The wazero runtime does not provide a module with folders, sockets or variables of the host; linear memory is limited to 4096 MiB and to the budget of the task. An example of a module in Go is provided in `examples/sum`.
+#### Languages and source files
 
-**Container images** run on devices with Docker (an agent with `-allow-docker` and `-allow-code`) with the limits `--cpus`, `--memory` and a number of processes; the image is pulled from a registry at the first run.
+| Language | `language` | File | Executed by |
+|---|---|---|---|
+| Python | `py` | `main.py` | `python3` or `python`; a version is set by the requirement `python>=3.12` |
+| JavaScript | `js` | `main.js` | Node.js |
+| TypeScript | `ts` | `main.ts` | Node.js 22.6 or newer; types are removed without checking |
+| Shell | `sh` | `main.sh` | `sh`; on Windows if it is installed, for example with Git |
+| PowerShell | `ps1` | `main.ps1` | The newest installed version: `pwsh`, or on Windows without it Windows PowerShell 5.1. A version is set by the requirement `powershell>=7` |
+| Go | `go` | `main.go` | Built on the device, once for each version of the code |
+| Ruby | `rb` | `main.rb` | `ruby` |
+| PHP | `php` | `main.php` | `php` |
 
-**GPU.** The flag `-gpus` offers video cards of NVIDIA, AMD, Intel, Apple and other manufacturers: numbers separated by commas, names of manufacturers (`-gpus amd,intel`), `discrete` (discrete cards only) or `all`; the old `-gpu` is the same as `-gpus 0`. The agent writes the numbers of the cards to its log at start: NVIDIA cards are listed first. A task occupies an entire card or specifies an amount of video memory, and then several tasks share one card. Several cards, a model and a card number can be requested. Only the assigned cards are visible to a program: the agent sets the variables of CUDA, ROCm and oneAPI and passes only the assigned devices to a container. The scheduler accounts for video memory, but the driver does not limit the program: it learns its share from `CLUSTER_GPU_MIB` and must observe it itself.
+Only devices with the required interpreter receive a task; the plan states why the others do not. An uploaded `.ps1` file on Windows is run by Windows PowerShell.
+
+**Source files.** A program may consist of several files (up to 100). They are listed in `files` and are available by the usual rules of the language: `import util`, `require('./lib/util')`, `require_relative`. A larger project is uploaded as an archive.
+
+**Libraries** are listed in the field `environment.packages`: as in pip for Python (`numpy pandas==2.2.*`), as in npm for JavaScript and TypeScript (`lodash sharp@^0.33`). They are installed on a device once for each list.
+
+#### Actions by system
+
+One task may perform different actions depending on the operating system of the device. The action given in the program itself is the main one; the list `systems` replaces it on devices with the systems `linux`, `windows`, `darwin` and `android`.
+
+```yaml
+program:
+  language: sh
+  code: uname -a
+  systems:
+    - os: windows
+      language: ps1
+      code: Get-ComputerInfo -Property OsName, OsVersion
+    - {os: darwin, command: sh main.sh --short}      # the same code, another command
+    - {os: android, profile: device-info}            # also image with args
+```
+
+The input, files, resources and the way results are joined are common to all actions. A device that cannot perform the action of its system does not receive the task: the main action is not run instead. Checkpoints are not supported together with `systems`.
+
+#### Conversion to WebAssembly
+
+With the field `convert: wasm`, code in JavaScript and Python also runs on devices that cannot start it in the usual way: programs are not allowed there, or the interpreter is not installed. A device with an interpreter still uses it, which is faster.
+
+| Device | JavaScript | Python |
+|---|---|---|
+| Agent on Windows, Linux, macOS, Android without `-allow-code` | yes | yes |
+| Browser extension | a single file, without attached files and the result folder | no |
+
+The code is not rewritten: an interpreter, QuickJS 0.19 or CPython 3.14, is started in an isolated environment. QuickJS is part of Main; CPython (14 MB) is downloaded by Main from GitHub at the first use and checked against its checksum. Without internet access, the file is placed next to the state of Main manually; its name and address are given in the error message.
+
+A program sees its source files, the files next to the program and the folder `CLUSTER_OUTPUT`; writing does not change the original data. The network, starting other programs, threads, pip and npm libraries, the video card, storage folders and checkpoints are not available. JavaScript has the modules `fs`, `path`, `os`, `util`, `assert`, `readline`, `buffer` and `process`. The variable `CLUSTER_WASM=1` indicates this mode. Python takes a few seconds to start, and longer at the first start on a device.
+
+**WASI modules of your own** receive only stdin and stdout. Linear memory is limited to 4096 MiB and to the budget of the task. An example in Go is provided in `examples/sum`.
+
+#### Video cards
+
+The flag `-gpus` offers video cards of NVIDIA, AMD, Intel, Apple and other manufacturers: numbers separated by commas, names of manufacturers (`-gpus amd,intel`), `discrete` (discrete cards only) or `all`; the old `-gpu` is the same as `-gpus 0`. The agent writes the numbers of the cards to its log at start: NVIDIA cards are listed first. A task occupies an entire card or specifies an amount of video memory, and then several tasks share one card. Several cards, a model and a card number can be requested. Only the assigned cards are visible to a program: the agent sets the variables of CUDA, ROCm and oneAPI and passes only the assigned devices to a container. The scheduler accounts for video memory, but the driver does not limit the program: it learns its share from `CLUSTER_GPU_MIB` and must observe it itself.
 
 **Video card manufacturer.** A task names the manufacturers whose cards its program works with: "Maker of the video card" in the form, `gpu: {vendors: [amd, intel]}` in YAML, `cluster submit -gpu-vendor amd,intel` in the CLI. The values are `nvidia`, `amd`, `intel`, `apple`, `qualcomm`, `moore` or `any`. If no manufacturer is specified, the task receives NVIDIA as before: such programs are usually written for CUDA. Tasks specifying a card model are an exception: any manufacturer is suitable for them. A run with several cards receives cards of one manufacturer, discrete ones before integrated ones. The program determines the assigned card from `CLUSTER_GPU_VENDOR`.
-
-The output of a program with a single run is shown on the task card in real time.
 
 ### 4.3. Distribution and scheduling
 
@@ -500,15 +618,92 @@ The built-in templates: video conversion, [distributed video processing](#414-di
 
 ### 4.10. Chains of stages
 
-A stage of a chain is a program, template, action with files, merge, condition or notification. An arrow means "after"; a condition has two outputs. Conditions are expressions over parameters and results: `stages.count.json.words > 10 && contains(stages.a.output, "ok")`; `when: failure()` runs a stage after a failure, `when: always()` in any case. Results of earlier stages are inserted as `${{ stages.NAME.output }}`, `.json.field`, `.files`.
+A chain is a graph of stages without cycles. A link sets the order of execution: a stage starts after those before it have succeeded. The state of a chain is kept on Main, so it continues after a restart.
 
-In the builder the right mouse button (or Shift+F10 on a selected stage) opens the menu of a stage or a link, and the middle button moves the diagram. The “Full screen” button opens the studio: a tree of stages with search by name and code, a code editor with tabs, the settings of a stage, and below them the problems, parameters and progress of a run. A run started in the studio stays there: states are shown on the diagram, and an error opens the line of code it came from. Keyboard shortcuts are listed in the “More actions” menu. On the page of a run the menu of a stage contains its task, repeating and skipping.
+#### Kinds of stages
 
-The page of a run displays the status of each stage and permits the chain to be suspended and cancelled, repeated from a stage, or a stage to be skipped with its result specified manually. Finished stages are not run again. A chain keeps a full copy of the description and the version numbers of templates selected when it was created: a new version of a template affects neither a chain already started nor a repeat of its stage. A new run takes the new version, an exact repeat the previous one. If access to a template is revoked, the stage ends with an explanation.
+| Stage | YAML field | Purpose |
+|---|---|---|
+| Program | `task` | Any [program](#42-running-programs) with its own resources, retries and way of joining results |
+| Split, processing and joining of parts | `type: split`, `parts`, `reduce` | [Splitting work with a program](#413-splitting-work-with-a-program) |
+| Template | `template`, `params` | A ready template of a task or a [nested chain](#nested-chains) |
+| Files | `files` | Copying, moving, deleting, writing and listing files of the storage |
+| Merge | `merge` | Joining outputs: `lines` one after another, `json` as a list, `sum` as a sum of numbers |
+| HTTP request | `http` | A [request to an external service](#http-request) |
+| Condition | `if` | A choice between the branches `yes` and `no` |
+| Approval | `confirm` | [Waiting for the decision](#approval) of a user |
+| Notification | `notify` | A message to Telegram, Slack, Mattermost, Discord or a webhook |
 
-A stage with `mode: separate` runs its values as separate tasks and is completed when all of them have. If any fails, the stage fails, unless `on_error: continue` is set. Its `output` is a JSON list with the outputs of the tasks in the order of values, `files` are the files of all tasks; the reference `.job` does not work for such a stage. Loops are rejected during the check.
+Files, merges, requests, conditions, approvals and notifications are handled by Main; they need no devices.
 
-A `merge` stage merges outputs of earlier stages of any size: `lines` one after another, `json` as a list, `sum` as a sum of numbers. With the field `to` the result is saved at the given storage path and passed on through `.files`. Without it, a result exceeding 64 KiB is placed in the folder `Full outputs`, and subsequent `merge` stages read it in full.
+#### Data and conditions
+
+Results of earlier stages are inserted into the fields of later ones:
+
+| Placeholder | Value |
+|---|---|
+| `${{ stages.NAME.output }}`, `.lines` | The output as a whole or by lines |
+| `${{ stages.NAME.json.field }}` | A field of an output in JSON |
+| `${{ stages.NAME.files }}`, `.file`, `.folder` | Files of the result, the first of them, their folder |
+| `${{ stages.NAME.job }}` | A reference to a result of any size, for `input.from` |
+| `${{ stages.NAME.state }}`, `.error`, `.branch`, `.status`, `.by` | State, error, chosen branch, HTTP status code, author of the decision |
+
+Conditions are written as expressions: `stages.count.json.words > 10 && contains(stages.a.output, "ok")`. The field `when: failure()` runs a stage after a failure, `when: always()` in any case, and `on_error: continue` continues the chain after a failure of the stage itself. The outputs of a condition and an approval are referred to as `after: [check.yes]`.
+
+A stage with `mode: separate` runs its values as separate tasks and ends with the last of them. Its `output` is a JSON list with the outputs of the tasks in the order of values; the reference `.job` does not work for such a stage. A `merge` stage with the field `to` saves the result at the given storage path; without it, a result exceeding 64 KiB is placed in the folder `Full outputs`.
+
+#### HTTP request
+
+```yaml
+- id: publish
+  after: [report]
+  http:
+    url: https://example.org/api/reports
+    method: POST                              # by default GET, or POST when there is a body
+    headers: {Authorization: "Bearer {TOKEN}"}
+    secrets: {TOKEN: reports-key}             # replaced in the headers and the body
+    body: '{"text": "${{ stages.report.json.title }}"}'
+    timeout: 30                               # seconds, up to 600
+    retries: 3                                # on network errors, 429 and 5xx
+    to: Answers/report.json                   # save the answer as a file
+```
+
+A status code outside 200–299 is a failure of the stage unless `any_status: true` is set. In a request with a secret, the server address must not contain placeholders. Requests of users are not sent to addresses inside the network. If Main is restarted during a request that changes data, the request is not repeated and the stage ends with an explanation.
+
+#### Approval
+
+```yaml
+- {id: approve, after: [build], confirm: {text: "Publish version ${{ stages.build.output }}?", timeout: 86400, otherwise: no}}
+- {id: deploy, after: [approve], template: deploy-site}
+- {id: cancel, after: [approve.no], notify: {text: The publication was declined}}
+```
+
+The chain waits for the decision of its owner or an administrator; the question is sent to the notification address. After a refusal, only stages linked to the output `no` run. If no decision is made within `timeout`, `otherwise` applies (`no` by default). The author of the decision and the comment are kept in the stage.
+
+#### Nested chains
+
+A `template` stage also runs a template of a chain. The result of such a stage is the output and files of the last stages of the nested chain, or a JSON list when there are several. Suspending and cancelling extend to the nested chain. Chains are nested up to five levels deep; a chain cannot contain itself.
+
+#### Builder and studio
+
+| Action | How |
+|---|---|
+| Add a stage | A double click on an empty place, or a button of the stage bar |
+| Link stages | Dragging from the right edge of a stage; released on an empty place, it creates the next stage |
+| Insert a stage into a link | A click on the link |
+| Open the menu of a stage or a link | The right mouse button or Shift+F10 |
+| Move the diagram | Dragging an empty place, or the middle mouse button |
+| Select several stages | Shift and a click, or a frame |
+
+The **Full screen** button opens the studio. On the left is the tree of stages with their source files and actions by system, and a search by name and code; in the centre, the diagram and a code editor with tabs; on the right, the settings; below, the problems, parameters and progress of a run. A run does not leave the studio: states are shown on the diagram, and an error opens the line of code it came from. Keyboard shortcuts are listed in the **More actions** menu.
+
+**Running a single stage** (Ctrl+Shift+Enter) executes only the selected stage. The results of the stages before it are taken from the latest suitable run, and the other stages are skipped.
+
+**Editing a template** ends with saving a new version or with the button **Finish editing**, which returns to the template without saving or detaches the work from the template. A draft begun before the template was opened is restored.
+
+#### Page of a run
+
+The page shows the state of each stage and allows the chain to be suspended and cancelled, repeated from a stage, or a stage to be skipped with its result specified manually. Finished stages are not run again. A chain keeps a full copy of the description and the version numbers of templates selected when it was created: a new version of a template affects neither a chain already started nor a repeat of its stage. A new run takes the new version, an exact repeat the previous one. If access to a template is revoked, the stage ends with an explanation.
 
 ### 4.11. Descriptions in YAML and JSON
 
@@ -521,7 +716,7 @@ params:
   # labels are names of the options in the same order; more puts it under "Other parameters"
   - {name: format, title: Format, type: list, default: jpg, options: [jpg, webp], labels: [JPEG, WebP], more: true}
 task:
-  program: {file: app, command: python main.py}     # code, file, git, image, profile, search, pi, job
+  program: {file: app, command: python main.py}     # code, file, git, image, profile, search, pi, job; systems, convert
   input: {files: ["${{ params.folder }}"], per_file: true}   # text, values, range, matrix, rows, files, from
   distribute: {merge: lines, keep_going: true}      # merge: sum, lines, json, table, parts
   environment:
@@ -536,7 +731,7 @@ task:
 schedule: {cron: "0 3 * * *", zone: Europe/London, overlap: skip}
 ```
 
-A chain has `stages` with a list of stages (`id`, `name`, `after`, `if`, `when`, `task`, `template`, `files`, `merge`, `notify`) instead of `task`. Unknown fields and type errors are shown with the line number.
+A chain has `stages` with a list of stages (`id`, `name`, `after`, `when`, `on_error` and one action: `task`, `template`, `files`, `merge`, `if`, `notify`, `http` or `confirm`, [4.10](#410-chains-of-stages)) instead of `task`. Unknown fields and type errors are shown with the line number.
 
 `matrix` runs all combinations, `rows` the selected ones: `rows: [{rate: 0.1, size: 16}, {rate: 0.01, size: 64}]`. `distribute.parallel` limits the number of concurrent runs on all devices together, also with `mode: separate` and in scheduled runs.
 
@@ -1006,7 +1201,7 @@ Simple functions of one integer argument (constants, addition, subtraction, mult
 | `POST /status`, `POST /events` | State of the cluster; `/events` is a stream of events, with `?delta=1` only changes are sent after the first state; with `Accept-Encoding: gzip` the stream is compressed |
 | `POST /action` | Actions: `detail`, `why`, `cancel`, `hold`, `release`, `priority`, `repeat`, `repeat-failed`, `continue`, `delete`, `purge`, `schedule`, `schedule-preview`, `schedule-update`, `schedule-run`, `schedule-pause`, `schedule-resume`, `schedule-delete` and the administrator's actions with devices (`configure`, `pause`, `resume`, `issue`, `revoke`, `trust`, `untrust`, `device-rules`, `bench`, `group`), `cluster-settings`, `audit` |
 | `POST /plan` | Plan of a task in the `/submit` format without creating it: runs, devices, reasons for refusal |
-| `POST /work` | Descriptions and everything around them, field `Action`: `launch` (with `Check` or `Trial`), `relaunch`, `parse`, `format`, `export`, `module`, `git`, `schedule`; `templates`, `template`, `template-*`, `diff`; `chain`, `chain-*`; `secrets`, `secret-*`; `rules`, `rule-*`; `logs`, `log-file` (with `Format: "text"`, a stream of plain text), `log-link` (a link to download the log), `attempts`, `series`, `projects`, `compare`, `report`; `syncs`, `sync-*`; `life`, `life-*`. Errors in a description are returned with code 422 and a list `Errors` (`Line`, `Field`, `Text`) |
+| `POST /work` | Descriptions and everything around them, field `Action`: `launch` (with `Check` or `Trial`), `relaunch`, `parse`, `format`, `export`, `module`, `git`, `schedule`; `templates`, `template`, `template-*`, `diff`; `chain`, `chain-*` (including `chain-answer`, a decision: `Stage`, `Output` with the value `yes` or `no`, `Note`), `launch` with the field `Only`, a run of one stage on the data of the run `From`; `secrets`, `secret-*`; `rules`, `rule-*`; `logs`, `log-file` (with `Format: "text"`, a stream of plain text), `log-link` (a link to download the log), `attempts`, `series`, `projects`, `compare`, `report`; `syncs`, `sync-*`; `life`, `life-*`. Errors in a description are returned with code 422 and a list `Errors` (`Line`, `Field`, `Text`) |
 | `POST /work`, `plugin-*` and `github-*` | [Plugins](https://github.com/nnveter/orbita/blob/v1.13.1/docs/plugins.md#command-line-and-api) and GitHub connections |
 | `POST /work/hook/ID` | Address of an event rule, authorised with the rule key, repeats are cut off by `Idempotency-Key` |
 | `POST /hosting/keep`, `/hosting/compose` | Databases, disks and backups; plan and publication of a Compose file |
@@ -1089,6 +1284,10 @@ Main implements GA4GH Task Execution Service 1.1 at `/ga4gh/tes/v1/`: `GET /serv
 | `ORBITA_REPAIR_MIBPS` | Main | Speed of restoring and balancing in MiB/s. 64 by default, 0 removes the limit. For a local start set it in `main.env` and run `start.cmd` again |
 | `ORBITA_HOSTING_DOMAIN` | Main | Domain for subdomains of projects (the value in the cluster settings takes precedence) |
 | `ORBITA_GITHUB_API` | Main | Address of the GitHub API (for GitHub Enterprise and tests) |
+| `ORBITA_GITHUB_WEB` | Main | Address of the GitHub site (for GitHub Enterprise) |
+| `ORBITA_ACME_DIRECTORY` | gateway | ACME directory instead of Let's Encrypt |
+| `ORBITA_GATEWAY_HTTPS`, `ORBITA_GATEWAY_HTTP` | agent with a gateway | Addresses on which the gateway accepts visitors: `:443` and `:80` by default |
+| `ORBITA_HOST_ADDRS` | agent in a container | Addresses of the computer separated by commas: they are not visible from a container |
 | `ORBITA_WEB_DIR` | Main | Panel folder to develop it without rebuilding |
 | `ORBITA_WORK_DIR` | agent | Working folder (`/data` in the image) |
 | `ORBITA_HWID` | agent | Identifier of the physical computer |
@@ -1179,6 +1378,8 @@ Alerts are also sent without Prometheus: in **Settings → Notifications**, spec
 - **Keys.** The administrator key provides full access and is not sent to devices. Device keys are issued for each device separately or as a shared token for several and are revoked in the panel. The holder of a shared token can connect any device; therefore, keep it like a password. Main has only hashes. User keys are kept on Main as hashes.
 - **Two-step sign-in.** **Settings → Security** enables two-step sign-in for the administrator: besides the key, a six-digit code from an authenticator application is required (TOTP, RFC 6238: Google Authenticator, Microsoft Authenticator, Aegis and others). The application is connected with a QR code or by entering the key manually; 10 single-use recovery codes are issued. After that the administrator key is not accepted anywhere without a code: neither in the panel nor in the HTTP API, `/metrics`, `/backup`, WebDAV and the command line. The panel exchanges the key and the code for a session (12 hours); a code is accepted once, and after five wrong codes in 5 minutes sign-in is paused. For scripts, the CLI, SDK, Prometheus and WebDAV create **access tokens** (`ot_…`): they are used instead of the administrator key (`CLUSTER_ADMIN_TOKEN`, the WebDAV password), are kept on Main as hashes, are revoked one by one and cannot manage security. "Sign out on all devices" ends the other sessions of the panel. If the phone and the recovery codes are lost, start Main once with the variable `ORBITA_ADMIN_2FA=off`, which turns two-step sign-in off, and then remove the variable. Changing the administrator key ends all sessions and invalidates the secret of the application (the recovery codes remain).
 - **Code on devices.** Uploaded code, builds, images and projects run with the rights of the agent. Enable `-allow-code`, `-allow-hosting` and `-allow-docker` only on trusted devices; access to Docker is equal to administrator rights on the host. Open to users those devices where the agent runs in a container or under a separate account.
+- **Scripts in WebAssembly** run even without `-allow-code`: the interpreter works in the wazero runtime, sees only the folder of the task, the files next to the program and the result folder, has no access to the network and starts no programs. The amount written is limited by the disk resource of the task, or 1 GiB without it. Main and the agent verify the runtimes by checksum.
+- **HTTP requests of chains** are sent by Main. A request of a user does not reach addresses inside the network; a request with a secret neither changes the server address nor follows redirects to another server.
 - **Limits of programs on Linux.** Programs and sites without a container are limited in CPU, memory and number of processes with cgroup v2 if control of the groups is delegated to the agent service. New installations enable this; in an existing service add `Delegate=yes` to the `[Service]` section, run `systemctl daemon-reload` and restart the agent. A program that exceeds its memory is stopped.
 - **Containers of tasks and sites** start with `no-new-privileges` and without the rights `NET_RAW`, `MKNOD`, `AUDIT_WRITE`, `SETFCAP`. If an image needs them, set `ORBITA_CONTAINER_RIGHTS=docker` for the agent.
 - **Isolation of programs on Linux.** With `ORBITA_ISOLATION=auto` or `on`, programs, builds and sites without a container write only to the folders of their task and to temporary folders, cannot read the files of the agent and private folders of the user (`~/.ssh`, `~/.aws`, `~/.config` and the like) and cannot see the memory of other processes. If the agent runs as root, a program gets a separate user without rights (61234 or `ORBITA_TASK_USER`). This requires kernel 5.13 with Landlock and a work folder this user can reach, for example `/var/lib/orbita-agent` and not the home folder of root. `on` does not start a program when isolation is unavailable, `auto` starts it as before. New installations enable `auto`; existing agents do not change, because their tasks may write to other folders. `ORBITA_ISOLATION_HIDE` adds hidden paths, separated by colons. The device card shows the state. Network and sockets are not restricted: do not keep the agent in the `docker` group if it runs foreign code without a container.
@@ -1191,7 +1392,7 @@ Alerts are also sent without Prometheus: in **Settings → Notifications**, spec
 - **Plugins.** Installing a plugin confirms particular contents by SHA-256 and its permissions. Pages of plugins work in a frame without an origin and network, containers without rights in the system. Programs without a container are executed with the privileges of the agent and only on trusted devices; only plugins of trusted authors should therefore be installed. [More](https://github.com/nnveter/orbita/blob/v1.13.1/docs/plugins.md#security)
 - **Isolation of users.** A user without roles has access only to their own tasks, projects and files; their tasks and data are placed only on devices with "User access" enabled. Users' projects at `/s/name/` receive the header `Content-Security-Policy: sandbox`; for full isolation, `ORBITA_HOSTING_DOMAIN` is recommended.
 - **Transport.** Agents require HTTPS; HTTP is allowed only for addresses of this computer. GitHub tokens are stored encrypted; a webhook is checked by its HMAC signature.
-- **Proxy.** Paths of agents: `/poll`, `/module`, `/input`, `/config`, `/agent/*`, `/hosting/sync`, `/hosting/tunnel`, `/hosting/code`, `/hosting/artifact`, `/hosting/buildlog`, `/storage/tunnel`, `/storage/blob`, `/storage/output`, `/mesh/*`. Paths of users: `/`, files of the panel, `/s/*`, `/hosting/*`, `/status`, `/events`, `/submit`, `/action`, `/download`, `/storage/*`, `/ga4gh/tes/v1/*` and project addresses. Other paths (including `/metrics`) can be restricted to a list of administrative addresses.
+- **Proxy.** Paths of agents: `/poll`, `/module`, `/engine`, `/input`, `/config`, `/agent/*`, `/hosting/sync`, `/hosting/tunnel`, `/hosting/code`, `/hosting/artifact`, `/hosting/buildlog`, `/storage/tunnel`, `/storage/blob`, `/storage/output`, `/mesh/*`. Paths of users: `/`, files of the panel, `/s/*`, `/hosting/*`, `/status`, `/events`, `/submit`, `/action`, `/download`, `/storage/*`, `/ga4gh/tes/v1/*` and project addresses. Other paths (including `/metrics`) can be restricted to a list of administrative addresses.
 - **Data.** Files, code and builds in the storage are encrypted with keys of their parts; a device receives the keys only of the parts it processes. While code runs, it is on the disk of the device in unencrypted form, as with any program; the rule "Only encrypted disks" in the settings sends code only to devices with BitLocker, FileVault or LUKS. The administrator of Main has access to all data.
 
 ## 12. Limitations
@@ -1205,6 +1406,9 @@ Alerts are also sent without Prometheus: in **Settings → Notifications**, spec
 | Repository archive / build result / archive of a retention rule | 1 / 2 / 20 GiB, can be changed |
 | Log of one attempt | 8 MiB, up to 1024 in **Settings → General**; over the limit only the beginning is kept |
 | Output on the task card and values of chain stages | the first 64 KiB; the full output is saved as a file |
+| Source files of a program in a description | 100; 512 KiB for the whole description |
+| Nesting depth of chains | 5 |
+| Answer to an HTTP request of a chain | 1 GiB when saved to a file, otherwise the first 64 KiB |
 | Manifest of parts | 16 MiB |
 | Message of the exchange between parts | 8 MiB |
 
@@ -1221,8 +1425,9 @@ Values marked "can be changed" are in **Settings → Limits**.
 - The scheduler accounts for video memory but does not limit the program itself: it learns its share from `CLUSTER_GPU_MIB`. The Alpine base image does not support GPUs.
 - Hosting takes HTTP and WebSocket. Databases and other TCP services are not published outside. No private network exists between applications.
 - The storage catalogue is attached as a file system only on Linux with FUSE, on other systems files are copied before and after the run.
-- Android: containers, databases and the video card are not available; the "power" and "Wi-Fi" conditions require an updated Orbita application and do not work in Termux. The browser extension runs only WebAssembly, text search and the computation of π.
+- Android: containers, databases and the video card are not available; the "power" and "Wi-Fi" conditions require an updated Orbita application and do not work in Termux. The browser extension runs only WebAssembly, scripts in JavaScript of a single file, text search and the computation of π.
 - A plugin: an archive of up to 64 MiB, up to 256 MiB unpacked, up to 5000 files. Other limitations are in the [guide](https://github.com/nnveter/orbita/blob/v1.13.1/docs/plugins.md#limitations).
+- Conversion to WebAssembly supports only JavaScript and Python, without the network, libraries and threads; the other limits are listed in [section 4.2](#conversion-to-webassembly).
 - A GitHub rule polls the branch once a minute.
 - Traffic statistics are kept for 24 hours.
 - Resources of programs are limited by a Job Object on Windows, by options of the container in Docker and by cgroup v2 on Linux if it is delegated to the agent. On macOS a program is itself responsible for keeping to its resources.
@@ -1258,7 +1463,7 @@ go test ./...                                    # Go tests
 python -B -m unittest discover -s sdk            # SDK tests
 ```
 
-For PostgreSQL integration tests specify the address of a separate test database in `ORBITA_TEST_DATABASE_URL` and run `go test -count=1 -run '(?i)postgres' .`. Tests with a real Docker run with the variable `ORBITA_DOCKER_TEST=1`, MySQL also with `ORBITA_DOCKER_MYSQL=1`. Attaching folders is tested on Linux with `/dev/fuse` and the `SYS_ADMIN` right, otherwise the test is skipped. GitHub Actions runs gofmt, go vet, tests with the race detector on Linux, tests on Windows, PostgreSQL 17 checks, SDK tests on Python 3.10 and 3.13, a check of the panel's JavaScript and a build of the image. To edit the panel without rebuilding, start Main with `ORBITA_WEB_DIR` pointing to the `web` folder.
+For PostgreSQL integration tests specify the address of a separate test database in `ORBITA_TEST_DATABASE_URL` and run `go test -count=1 -run '(?i)postgres' .`. `ORBITA_NPM_TEST=1` checks the installation of npm libraries; `ORBITA_TEST_WASM_PYTHON` is the path to the archive of CPython for WASI, used to test Python in WebAssembly. Tests with a real Docker run with the variable `ORBITA_DOCKER_TEST=1`, MySQL also with `ORBITA_DOCKER_MYSQL=1`. Attaching folders is tested on Linux with `/dev/fuse` and the `SYS_ADMIN` right, otherwise the test is skipped. GitHub Actions runs gofmt, go vet, tests with the race detector on Linux, tests on Windows, PostgreSQL 17 checks, SDK tests on Python 3.10 and 3.13, a check of the panel's JavaScript and a build of the image. To edit the panel without rebuilding, start Main with `ORBITA_WEB_DIR` pointing to the `web` folder.
 
 `go run ./android` builds the Android application from `bin/cluster-android-arm64` and the sources in `android/app`; it requires the Android SDK (build-tools and any platform) and JDK 11 or newer, Gradle is not required. Without them, `build.ps1` skips this step if `bin/orbita.apk` does not yet exist, and the panel offers only Termux. The signing key is created at the first build in `~/.orbita/android.jks` (another file is set with `ORBITA_ANDROID_KEYSTORE`, the password with `ORBITA_ANDROID_KEYSTORE_PASSWORD`). Keep a copy of it: an application signed with another key cannot be installed over the former one.
 
@@ -1303,10 +1508,11 @@ clang --target=wasm32 -O3 -nostdlib -Wl,--no-entry -Wl,--export=_start -Wl,--str
 | `peerplan.go`, `peer.go` | Choosing a route on Main, direct exchange of encrypted parts and relaying |
 | `hosting.go`, `hostagent.go`, `projects.go`, `container.go`, `github.go`, `build.go`, `buildlog.go` | Hosting, projects, builds, logs |
 | `spec.go`, `params.go`, `launch.go`, `work.go`, `sources.go`, `templates.go`, `templates/` | YAML and JSON descriptions, parameters, launch, `POST /work`, source code for the editor, templates |
-| `plugins.go`, `pluginspec.go`, `pluginrun.go`, `pluginui.go`, `plugingit.go`, `plugincli.go`, `semver.go`, `web/plugins.js`, `web/pluginsdk.js`, `sdk/ui/` | Plugins: life cycle and permissions, package check, running and programs on devices, pages and their calls, GitHub, command line, UI SDK |
-| `chain.go`, `expr.go`, `rules.go`, `schedule.go`, `secrets.go` | Chains, expressions, event rules, schedules, secrets |
+| `plugins.go`, `pluginspec.go`, `pluginrun.go`, `pluginui.go`, `plugingit.go`, `plugincli.go`, `plugindev.go`, `packages*.go`, `privileged_*.go`, `semver.go`, `web/plugins.js`, `web/pluginsdk.js`, `sdk/ui/` | Plugins: life cycle and permissions, package check, running and programs on devices, pages and their calls, GitHub, command line, UI SDK |
+| `chain.go`, `chainprogress.go`, `stages.go`, `expr.go`, `rules.go`, `schedule.go`, `secrets.go` | Chains and their progress; HTTP requests, approvals, nested chains and runs of a single stage; expressions, event rules, schedules, secrets |
 | `plan.go`, `device.go`, `tools.go`, `senses_*.go` | Placement plan, owner's rules and speed, programs and sensors of a device |
 | `parts.go`, `stream.go`, `media.go`, `bench/` | Manifest of parts, results and repeating single parts; reading files by ranges; checking video encoders; speed measurement |
+| `variants.go`, `codelang.go`, `wasmrun.go`, `engines/` | Actions by system and several source files, npm libraries and building Go, running scripts in WebAssembly and the runtimes for it |
 | `runner.go`, `runs.go`, `logexport.go`, `history.go` | Progress of a run on the agent, logs and checkpoints on Main, log export, history and comparison |
 | `sync.go`, `lifecycle.go`, `sites.go`, `mounts*.go` | Synchronisation, life cycle, locations, folders inside tasks |
 | `keep.go`, `keeper.go`, `compose.go`, `rollout.go` | Disks and databases, their upkeep on the agent, Docker Compose, gradual release |
@@ -1322,7 +1528,10 @@ clang --target=wasm32 -O3 -nostdlib -Wl,--no-entry -Wl,--export=_start -Wl,--str
 | `jointoken.go` | Shared tokens of devices, names of agents |
 | `extension.go`, `extension/` | Browser extension: creating the archive, the agent in JavaScript |
 | `watch.go` | Notifications about the state of the cluster |
-| `web/` | Web panel (HTML, CSS, JavaScript without a build); `morph.js` updates blocks without recreating them and is called through `put()` |
+| `web/app.js`, `web/morph.js`, `web/theme.js`, `web/art.js`, `web/connect.js` | Foundation of the panel, updating blocks without recreating them (called through `put()`), theme and language, icons, the connection page |
+| `web/newtask.js`, `web/work.js`, `web/chains.js`, `web/studio.js` | Task form, templates and configuration, the builder and runs of chains, the studio |
+| `web/storage.js`, `web/files.js`, `web/lists.js`, `web/keep.js`, `web/hosting.js`, `web/project.js` | Storage, lists, databases and volumes, hosting |
+| `web/devices.js`, `web/users.js`, `web/roles.js`, `web/settings.js` | Devices, users and roles, settings |
 | `sdk/` | Python SDK |
 | `examples/`, `kernels/` | Examples and built-in WebAssembly modules |
 
@@ -1330,7 +1539,7 @@ clang --target=wasm32 -O3 -nostdlib -Wl,--no-entry -Wl,--export=_start -Wl,--str
 
 The code of Orbita is distributed under the [MIT licence](https://github.com/nnveter/orbita/blob/main/LICENSE). © 2026 nnveter.
 
-The licences of the components used are in the files `LICENSE-Go.txt`, `LICENSE-wazero.txt`, `LICENSE-x-sys.txt`, `LICENSE-x-crypto.txt` (also x/net and x/text), `LICENSE-PostgreSQL-client.txt`, `LICENSE-yaml.txt`, `LICENSE-xz.txt`, `LICENSE-go-fuse.txt` and `LICENSE-Manrope.txt`.
+The licences of the components used are in the files `LICENSE-Go.txt`, `LICENSE-wazero.txt`, `LICENSE-QuickJS.txt`, `LICENSE-x-sys.txt`, `LICENSE-x-crypto.txt` (also x/net and x/text), `LICENSE-PostgreSQL-client.txt`, `LICENSE-yaml.txt`, `LICENSE-xz.txt`, `LICENSE-go-fuse.txt` and `LICENSE-Manrope.txt`. CPython for WebAssembly is downloaded separately and distributed under the PSF licence, which is included in the downloaded archive.
 
 ### 14.4. Translations
 

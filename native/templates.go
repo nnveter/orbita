@@ -168,7 +168,7 @@ func codeDigest(tree *yaml.Node) string {
 	for i, s := range items(child(tree, "stages")) {
 		at := fmt.Sprintf("stages[%d]", i)
 		task(child(s, "task"), at)
-		for _, k := range []string{"type", "template", "version", "files", "merge", "notify"} {
+		for _, k := range []string{"type", "template", "version", "files", "merge", "notify", "http", "confirm"} {
 			if x := child(s, k); x != nil {
 				walk(x, at+"."+k)
 			}
