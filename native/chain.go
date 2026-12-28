@@ -270,7 +270,11 @@ func (s Spec) checkStages(add func(field, text string)) {
 		before := ancestors(s.Stages, x.ID)
 		for _, m := range stageRef.FindAllStringSubmatch(string(b), -1) {
 			if !before[m[1]] {
-				add(fmt.Sprintf("stages[%d]", i), "этап берёт данные «"+m[1]+"», но не связан с ним: добавьте связь")
+				why := "этап берёт данные «" + m[1] + "», но не связан с ним: добавьте связь"
+				if !slices.ContainsFunc(s.Stages, func(y Stage) bool { return y.ID == m[1] }) {
+					why = "этап берёт данные «" + m[1] + "», но такого этапа нет"
+				}
+				add(fmt.Sprintf("stages[%d]", i), why)
 				break
 			}
 		}

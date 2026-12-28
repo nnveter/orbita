@@ -30,13 +30,24 @@ function layout(stages, gap = 70) {
     seen.add(id);
     return (level[id] = Math.max(-1, ...(s.after || []).map((a) => depth(afterID(a), seen))) + 1);
   };
-  const col = {};
-  for (const s of stages) {
-    const d = depth(s.id);
-    col[d] = (col[d] || 0) + 1;
-    s.x = 30 + d * (NW + gap);
-    s.y = 30 + (col[d] - 1) * (NH + 34);
-  }
+  const cols = [];
+  for (const s of stages) (cols[depth(s.id)] ||= []).push(s);
+  // In a column the stages follow the order of those they come after: fewer
+  // links cross.
+  const row = {};
+  cols.forEach((list, d) => {
+    const mean = (s) => {
+      const before = (s.after || []).map((a) => row[afterID(a)] + (a.endsWith('.no') ? 0.4 : 0)).filter((v) => v >= 0);
+      return before.length ? before.reduce((a, b) => a + b, 0) / before.length : Infinity;
+    };
+    const rank = new Map(list.map((s, i) => [s, d ? mean(s) : i]));
+    list.sort((a, b) => (rank.get(a) === rank.get(b) ? 0 : rank.get(a) - rank.get(b)));
+    list.forEach((s, i) => {
+      row[s.id] = i;
+      s.x = 30 + d * (NW + gap);
+      s.y = 30 + i * (NH + 34);
+    });
+  });
 }
 function edgePath(a, b, branch) {
   const x1 = a.x + NW,
@@ -57,7 +68,7 @@ function graphHTML(stages, view) {
         if (!by[id]) return '';
         const cls = view.state ? view.state(by[id])?.State || '' : '';
         const p = edgePath(by[id], s, br);
-        return `<g class="edge ${cls}"><path d="${p}" marker-end="url(#arrow)"/>${view.edit ? `<path class="hit" d="${p}" data-edge="${esc(s.id)}|${esc(a)}"><title>Нажмите, чтобы удалить связь</title></path>` : ''}</g>`;
+        return `<g class="edge ${cls}"><path d="${p}" marker-end="url(#arrow)"/>${view.edit ? `<path class="hit" d="${p}" data-edge="${esc(s.id)}|${esc(a)}"><title>Меню связи</title></path>` : ''}</g>`;
       }),
     )
     .join('');
@@ -67,12 +78,13 @@ function graphHTML(stages, view) {
         r = view.state?.(s),
         [title, ic] = stageKinds[k];
       const cond = k === 'condition';
-      return `<div class="gnode ${k === 'parts' ? '' : k} ${r?.State || ''} ${view.sel === s.id ? 'sel' : ''} ${view.bad?.has(s.id) ? 'bad' : ''}" style="left:${s.x}px;top:${s.y}px" data-node="${esc(s.id)}" tabindex="0" role="button" aria-label="${esc(title + ': ' + (s.name || s.id) + (r ? ', ' + stageStates[r.State] : ''))}">
+      return `<div class="gnode ${k === 'parts' ? '' : k} ${r?.State || ''} ${view.sel === s.id || view.many?.includes(s.id) ? 'sel' : ''} ${view.bad?.has(s.id) ? 'bad' : ''}" style="left:${s.x}px;top:${s.y}px" data-node="${esc(s.id)}" tabindex="0" role="button" aria-label="${esc(title + ': ' + (s.name || s.id) + (r ? ', ' + stageStates[r.State] : ''))}">
 ${view.edit ? '<i class="port in" data-in></i>' : ''}<span class="kind">${icon(ic, 16)}</span><span class="gt"><b>${esc(s.name || s.id)}</b><small>${r ? view.note(s, r) : esc(s.when ? 'если ' + s.when : s.if || title)}</small></span>
 ${view.edit ? (cond ? '<i class="port out yes" data-out="yes" title="Да">да</i><i class="port out no" data-out="no" title="Нет">нет</i>' : '<i class="port out" data-out="" title="Перетащите к следующему этапу"></i>') : cond && r?.Branch ? `<em class="branch">${r.Branch === 'yes' ? 'да' : 'нет'}</em>` : ''}</div>`;
     })
     .join('');
-  return `<div class="graph" style="width:${w}px;height:${h}px"><svg width="${w}" height="${h}" aria-hidden="true"><defs><marker id="arrow" viewBox="0 0 8 8" refX="6" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 8 4 0 8z" fill="currentColor"/></marker></defs>${edges}<path id="rubber" class="rubber" d=""/></svg>${nodes}</div>`;
+  const k = view.k || 1;
+  return `<div class="graph" style="width:${w * k}px;height:${h * k}px"><div class="gscale" style="width:${w}px;height:${h}px;${k === 1 ? '' : `transform:scale(${k})`}"><svg width="${w}" height="${h}" aria-hidden="true"><defs><marker id="arrow" viewBox="0 0 8 8" refX="6" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 8 4 0 8z" fill="currentColor"/></marker></defs>${edges}<path id="rubber" class="rubber" d=""/></svg>${nodes}</div></div>`;
 }
 
 /* The editor */
@@ -100,10 +112,11 @@ async function chainEditorPage(box) {
   put(box, loading, true);
   await Promise.all([templates ? 0 : loadTemplates(), loadSecrets()]).catch(() => {});
   if (!location.hash.startsWith('#new/chain')) return;
-  put(box, `<div class="ceHead"><input id="ceName" value="${esc(ce.doc.name || '')}" aria-label="Название цепочки" maxlength="120"><div class="row"><button type="button" class="ghost" data-ce="undo">${icon('undo', 16)}Отменить</button><button type="button" class="ghost" data-ce="params"><span>Параметры: <span id="cePN">${ce.doc.params?.length || 0}</span></span></button><button type="button" class="ghost" data-ce="tidy">Выровнять</button><button type="button" class="ghost" data-ce="yaml">YAML</button><button type="button" class="ghost" data-ce="new">Очистить</button></div></div>
+  if (studio.on) return studioPage(box);
+  put(box, `<div class="ceHead"><input id="ceName" value="${esc(ce.doc.name || '')}" aria-label="Название цепочки" maxlength="120"><div class="row"><button type="button" class="ghost" data-ce="undo">${icon('undo', 16)}Отменить</button><button type="button" class="ghost icon" data-ce="redo" title="Вернуть" aria-label="Вернуть">${icon('redo', 16)}</button><button type="button" class="ghost" data-ce="params"><span>Параметры: <span id="cePN">${ce.doc.params?.length || 0}</span></span></button><button type="button" class="ghost" data-ce="tidy">Выровнять</button><button type="button" class="ghost" data-ce="yaml">YAML</button><button type="button" class="ghost" data-ce="new">Очистить</button><button type="button" data-ce="studio">${icon('expand', 16)}На весь экран</button></div></div>
 ${ce.tpl ? `<p class="fit slim">Изменяется шаблон «${esc(ce.tpl.Name)}», версия ${ce.tpl.Version}.</p>` : ''}
 <div class="palette" role="toolbar" aria-label="Добавить этап">${Object.entries(stageKinds).map(([k, [t, ic, d]]) => `<button type="button" data-ceadd="${k}" title="${d}">${icon(ic, 16)}${t}</button>`).join('')}</div>
-<div class="ceBody"><div class="canvas" id="ceCanvas" role="application" aria-label="Схема цепочки. Стрелки перемещают выбранный этап, Delete удаляет"></div><aside class="inspector" id="ceSide" aria-label="Настройки этапа"></aside></div>
+<div class="ceBody"><div class="canvas" id="ceCanvas" tabindex="-1" role="application" aria-label="Схема цепочки. Стрелки перемещают выбранный этап, Delete удаляет, Enter открывает"></div><aside class="inspector" id="ceSide" aria-label="Настройки этапа"></aside></div>
 <div class="ceFoot"><p id="ceState" class="ntState" role="status"></p><div class="row"><button type="button" class="primary" data-ce="run">${icon('play', 16)}Запустить</button><button type="button" data-ce="check">Проверить</button><button type="button" data-ce="schedule">${icon('clock', 16)}По расписанию</button><button type="button" data-ce="save">${ce.tpl ? 'Сохранить новую версию' : 'Сохранить шаблон'}</button></div></div><ul class="errList" id="ceErrors"></ul><p class="error" id="ceError" role="alert"></p><form id="ceParams" class="grid" novalidate></form>`, true);
   $('ceName').oninput = (e) => ((ce.doc.name = e.target.value), saveChainDraft());
   bindCanvas($('ceCanvas'));
@@ -114,7 +127,19 @@ ${ce.tpl ? `<p class="fit slim">Изменяется шаблон «${esc(ce.tpl
 const stageOf = (id) => ce.doc.stages.find((s) => s.id === id);
 function mark() {
   ce.past.push(JSON.stringify(ce.doc));
-  if (ce.past.length > 50) ce.past.shift();
+  if (ce.past.length > 100) ce.past.shift();
+  ce.future = [];
+}
+// stepBack undoes the last change, or brings back one that was undone.
+function stepBack(forward) {
+  const from = forward ? ce.future : ce.past;
+  if (!from?.length) return;
+  (forward ? ce.past : (ce.future ||= [])).push(JSON.stringify(ce.doc));
+  ce.doc = JSON.parse(from.pop());
+  ce.editing = '';
+  setChosen(chosen());
+  if ($('ceName')) $('ceName').value = ce.doc.name || '';
+  touchChain(true);
 }
 function touchChain(side = false) {
   saveChainDraft();
@@ -129,9 +154,10 @@ function paintChain() {
   layout(ce.doc.stages);
   const y = c.scrollTop,
     x = c.scrollLeft;
-  put(c, ce.doc.stages.length ? graphHTML(ce.doc.stages, { edit: true, sel: ce.sel, bad: ce.bad }) : '<div class="emptyGraph"><p>Добавьте этапы с помощью кнопок выше. Чтобы связать этапы, перетащите линию от правого края одного этапа к другому.</p><button type="button" data-ce="demo">Показать пример</button></div>', true);
+  put(c, ce.doc.stages.length ? graphHTML(ce.doc.stages, { edit: true, sel: ce.sel, many: ce.many, bad: ce.bad, k: canvasK, ...studioStates() }) : `<div class="emptyGraph"><p>Двойное нажатие на свободное место добавляет этап. Связь создаётся перетаскиванием линии от правого края одного этапа к другому.</p><div class="row"><button type="button" class="primary" data-ce="add">${icon('plus', 16)}Добавить этап</button><button type="button" data-ce="demo">Показать пример</button></div></div>`, true);
   c.scrollTop = y;
   c.scrollLeft = x;
+  chainMoved();
 }
 const reaches = (from, to) => {
   // to is before from already: a link back would close a circle.
@@ -151,62 +177,106 @@ function linkStages(from, branch, to) {
 }
 function bindCanvas(c) {
   c.scrollTo(0, 0); // the room of an earlier visit is gone
+  let last = null, // the latest move while something is dragged
+    frame = 0;
+  const stopAll = () => {
+    c.onpointermove = c.onpointerup = null;
+    cancelAnimationFrame(frame);
+    last = null;
+  };
+  // drag calls f for every move and scrolls on when the pointer is held at an
+  // edge: what is dragged may go further than the eye sees.
+  const drag = (f) => {
+    c.onpointermove = (ev) => f((last = ev));
+    const step = () => {
+      frame = requestAnimationFrame(step);
+      if (!last) return;
+      const r = c.getBoundingClientRect(),
+        by = (v, from, to) => (v < from + 36 ? -10 : v > to - 36 ? 10 : 0),
+        dx = by(last.clientX, r.left, r.right),
+        dy = by(last.clientY, r.top, r.bottom);
+      if (!dx && !dy) return;
+      roomy(c);
+      c.scrollBy(dx, dy);
+      f(last);
+    };
+    frame = requestAnimationFrame(step);
+  };
+  c.onpointercancel = stopAll;
+  c.ondblclick = (e) => {
+    // A pressed pointer belongs to the canvas: ask what lies under it.
+    const under = document.elementFromPoint(e.clientX, e.clientY),
+      node = under?.closest('#ceCanvas [data-node]');
+    if (node) return openStage(node.dataset.node);
+    if (!under || !c.contains(under) || under.closest('[data-edge], button')) return;
+    stageKindMenu({ x: e.clientX, y: e.clientY }, { place: graphAt(c, e) });
+  };
+  c.onclick = (e) => {
+    const edge = e.target.closest('[data-edge]');
+    if (edge) edgeMenu(edge.dataset.edge, { x: e.clientX, y: e.clientY });
+  };
   c.onpointerdown = (e) => {
     // The right button opens the menu, the middle one moves the picture.
-    if (e.button || e.ctrlKey) return;
+    if (e.button || (e.ctrlKey && onMac)) return;
     const port = e.target.closest('[data-out]'),
-      node = e.target.closest('[data-node]');
-    if (e.target.closest('[data-edge]')) {
-      return dropEdge(e.target.closest('[data-edge]').dataset.edge);
+      node = e.target.closest('[data-node]'),
+      more = e.shiftKey || e.ctrlKey || e.metaKey;
+    if (e.target.closest('[data-edge], button')) return;
+    if (!node) {
+      if (!c.querySelector('.graph') || e.pointerType === 'touch') return; // a finger scrolls
+      e.preventDefault();
+      c.focus({ preventScroll: true });
+      return e.shiftKey ? marquee(c, e) : panCanvas(c, e, () => pick(''));
     }
-    if (!node) return;
     const id = node.dataset.node,
-      s = stageOf(id),
-      graph = c.querySelector('.graph'),
-      g = graph.getBoundingClientRect(),
-      at = (ev) => [ev.clientX - g.left - graph.clientLeft, ev.clientY - g.top - graph.clientTop];
+      s = stageOf(id);
     e.preventDefault();
     c.setPointerCapture(e.pointerId);
     if (port) {
       const br = port.dataset.out,
         start = { x: s.x, y: s.y };
-      c.onpointermove = (ev) => {
-        const [x, y] = at(ev);
+      drag((ev) => {
+        const [x, y] = graphAt(c, ev);
         c.querySelector('#rubber').setAttribute('d', edgePath(start, { x: x + 6, y: y - NH / 2 }, br));
-      };
+      });
       c.onpointerup = (ev) => {
-        stop();
-        const over = document.elementsFromPoint(ev.clientX, ev.clientY).find((n) => n.closest?.('[data-node]'))?.closest('[data-node]');
+        stopAll();
+        const hit = document.elementsFromPoint(ev.clientX, ev.clientY),
+          over = hit.find((n) => n.closest?.('#ceCanvas [data-node]'))?.closest('[data-node]');
         c.querySelector('#rubber')?.setAttribute('d', '');
-        if (over) linkStages(id, br, over.dataset.node);
+        if (over) return linkStages(id, br, over.dataset.node);
+        // Let go in an empty place, the link asks what it should lead to.
+        if (hit.includes(c) && Math.hypot(ev.clientX - e.clientX, ev.clientY - e.clientY) > 30) {
+          const [x, y] = graphAt(c, ev);
+          stageKindMenu({ x: ev.clientX, y: ev.clientY }, { from: id, branch: br, place: [x, y - NH / 2] });
+        }
       };
-    } else {
-      const [x0, y0] = at(e),
-        ox = s.x,
-        oy = s.y;
-      let moved = false;
-      c.onpointermove = (ev) => {
-        const [x, y] = at(ev);
-        if (!moved && Math.hypot(x - x0, y - y0) < 4) return;
-        if (!moved) mark();
-        moved = true;
-        s.x = Math.max(10, Math.round((ox + x - x0) / 10) * 10);
-        s.y = Math.max(10, Math.round((oy + y - y0) / 10) * 10);
-        paintChain();
-      };
-      c.onpointerup = () => {
-        stop();
-        if (moved) return saveChainDraft();
-        ce.sel = id;
-        paintChain();
-        paintSide();
-        c.querySelector(`[data-node="${CSS.escape(id)}"]`)?.focus({ preventScroll: true });
-      };
+      return;
     }
-    function stop() {
-      c.onpointermove = c.onpointerup = null;
-    }
-    c.onpointercancel = stop;
+    const [x0, y0] = graphAt(c, e),
+      set = chosen().includes(id) ? chosen() : [id],
+      was = set.map((x) => [stageOf(x), stageOf(x).x, stageOf(x).y]),
+      least = [Math.min(...was.map((w) => w[1])), Math.min(...was.map((w) => w[2]))];
+    let moved = false;
+    drag((ev) => {
+      const [x, y] = graphAt(c, ev);
+      if (!moved && Math.hypot(x - x0, y - y0) * canvasK < 4) return;
+      if (!moved) {
+        mark();
+        if (!chosen().includes(id)) (ce.sel = id), (ce.many = []);
+      }
+      moved = true;
+      const dx = Math.max(10 - least[0], Math.round((x - x0) / 10) * 10),
+        dy = Math.max(10 - least[1], Math.round((y - y0) / 10) * 10);
+      for (const [st, ox, oy] of was) (st.x = ox + dx), (st.y = oy + dy);
+      paintChain();
+    });
+    c.onpointerup = () => {
+      stopAll();
+      if (moved) return saveChainDraft(), paintSide();
+      if (more) return toggleStage(id);
+      selectStage(id);
+    };
   };
   c.onkeydown = (e) => {
     const id = e.target.closest?.('[data-node]')?.dataset.node;
@@ -220,11 +290,9 @@ function bindCanvas(c) {
       touchChain();
     } else if (e.key === 'Enter' || e.key === ' ') {
       e.preventDefault();
-      ce.sel = id;
-      paintChain();
-      paintSide();
-    } else if (e.key === 'Delete') return dropStage(id);
-    else return;
+      if (e.key === 'Enter' && ce.sel === id) return openStage(id);
+      pick(id);
+    } else return;
     c.querySelector(`[data-node="${CSS.escape(id)}"]`)?.focus({ preventScroll: true });
   };
 }
@@ -252,7 +320,10 @@ document.addEventListener('mousedown', (e) => {
 });
 document.addEventListener('pointerdown', (e) => {
   const c = e.button === 1 && e.target.closest?.('.canvas');
-  if (!c || !c.querySelector('.graph')) return;
+  if (c && c.querySelector('.graph')) panCanvas(c, e);
+});
+// panCanvas moves the picture with the pointer; tap is a press without a move.
+function panCanvas(c, e, tap) {
   let from = null;
   const move = (ev) => {
     if (ev.pointerId !== e.pointerId) return;
@@ -269,16 +340,159 @@ document.addEventListener('pointerdown', (e) => {
     document.documentElement.classList.remove('panning');
     c.removeEventListener('pointermove', move);
     for (const t of ['pointerup', 'pointercancel', 'lostpointercapture']) c.removeEventListener(t, end);
+    if (!from && ev.type === 'pointerup') tap?.();
   };
   c.setPointerCapture(e.pointerId);
   c.addEventListener('pointermove', move);
   for (const t of ['pointerup', 'pointercancel', 'lostpointercapture']) c.addEventListener(t, end);
-});
+}
+// marquee selects the stages a frame touches.
+function marquee(c, e) {
+  const frame = document.createElement('div');
+  frame.className = 'marquee';
+  document.body.append(frame);
+  frame.popover = 'manual';
+  frame.showPopover();
+  const old = chosen();
+  c.setPointerCapture(e.pointerId);
+  c.onpointermove = (ev) => {
+    const x = Math.min(e.clientX, ev.clientX),
+      y = Math.min(e.clientY, ev.clientY),
+      w = Math.abs(e.clientX - ev.clientX),
+      h = Math.abs(e.clientY - ev.clientY);
+    Object.assign(frame.style, { left: x + 'px', top: y + 'px', width: w + 'px', height: h + 'px' });
+    const inside = [...c.querySelectorAll('.gnode')].filter((n) => {
+      const r = n.getBoundingClientRect();
+      return r.left < x + w && r.right > x && r.top < y + h && r.bottom > y;
+    });
+    setChosen([...new Set([...old, ...inside.map((n) => n.dataset.node)])]);
+    paintChain();
+  };
+  c.onpointerup = c.onpointercancel = () => {
+    c.onpointermove = c.onpointerup = c.onpointercancel = null;
+    frame.remove();
+    paintSide();
+  };
+}
+/* Scale of the editor */
+let canvasK = 1;
+// graphAt is the place of the pointer on the graph, whatever its scale.
+function graphAt(c, e) {
+  const g = c.querySelector('.graph');
+  if (!g) return [30, 30];
+  const r = g.getBoundingClientRect();
+  return [(e.clientX - r.left - g.clientLeft) / canvasK, (e.clientY - r.top - g.clientTop) / canvasK];
+}
+function zoomChain(k, x, y) {
+  const c = $('ceCanvas');
+  if (!c?.querySelector('.graph')) return;
+  k = Math.min(2, Math.max(0.2, k));
+  roomy(c);
+  const g = c.querySelector('.graph'),
+    px = x ?? c.clientWidth / 2,
+    py = y ?? c.clientHeight / 2,
+    at = [(c.scrollLeft + px - g.clientLeft) / canvasK, (c.scrollTop + py - g.clientTop) / canvasK];
+  canvasK = k;
+  paintChain();
+  c.scrollTo(at[0] * k + g.clientLeft - px, at[1] * k + g.clientTop - py);
+  chainMoved();
+}
+// fitChain shows the whole graph in the middle, never larger than it is.
+function fitChain() {
+  const c = $('ceCanvas'),
+    list = ce.doc.stages;
+  if (!c || !list.length) return;
+  const x0 = Math.min(...list.map((s) => s.x)),
+    y0 = Math.min(...list.map((s) => s.y)),
+    w = Math.max(...list.map((s) => s.x)) + NW + 20 - x0,
+    h = Math.max(...list.map((s) => s.y)) + NH - y0;
+  canvasK = Math.min(1, Math.max(0.2, Math.min((c.clientWidth - 60) / w, (c.clientHeight - (studio.on ? 130 : 60)) / h)));
+  paintChain();
+  roomy(c);
+  const g = c.querySelector('.graph');
+  c.scrollTo(g.clientLeft + (x0 + w / 2) * canvasK - c.clientWidth / 2, g.clientTop + (y0 + h / 2) * canvasK - (c.clientHeight - (studio.on ? 60 : 0)) / 2);
+  chainMoved();
+}
+// revealStage moves the picture just enough to show a stage.
+function revealStage(id, room = 24) {
+  const c = $('ceCanvas'),
+    s = stageOf(id),
+    g = c?.querySelector('.graph');
+  if (!g || !s || !c.clientWidth) return;
+  const by = (from, size, at, view, after) => (from < at + 24 ? from - 24 - at : from + size > at + view - after ? from + size + after - at - view : 0);
+  const dx = by(g.clientLeft + s.x * canvasK, (NW + 20) * canvasK, c.scrollLeft, c.clientWidth, room),
+    dy = by(g.clientTop + s.y * canvasK, NH * canvasK, c.scrollTop, c.clientHeight, studio.on ? 80 : 24);
+  if (!dx && !dy) return;
+  roomy(c);
+  c.scrollBy(dx, dy);
+}
+document.addEventListener(
+  'wheel',
+  (e) => {
+    const c = e.target.closest?.('#ceCanvas');
+    // As on the scheme of the network: with Ctrl, or on the whole screen.
+    if (!c || !(e.ctrlKey || e.metaKey || (studio.on && !e.shiftKey))) return;
+    e.preventDefault();
+    const r = c.getBoundingClientRect();
+    zoomChain(canvasK * Math.exp(-Math.max(-60, Math.min(60, e.deltaY)) / 240), e.clientX - r.left - c.clientLeft, e.clientY - r.top - c.clientTop);
+  },
+  { passive: false },
+);
+/* What is selected: one stage in ce.sel, or several in ce.many */
+const onMac = /Mac/.test(navigator.platform);
+const chosen = () => (ce.many?.length ? ce.many : ce.sel ? [ce.sel] : []);
+function setChosen(ids) {
+  ids = ids.filter(stageOf);
+  ce.many = ids.length > 1 ? ids : [];
+  ce.sel = ids.length === 1 ? ids[0] : '';
+}
+function pick(id) {
+  ce.editing = '';
+  setChosen(id ? [id] : []);
+  paintChain();
+  paintSide();
+}
+function toggleStage(id) {
+  const had = chosen();
+  setChosen(had.includes(id) ? had.filter((x) => x !== id) : [...had, id]);
+  paintChain();
+  paintSide();
+}
+// openStage goes to what is worked on in a stage: its code, else its settings.
+function openStage(id) {
+  if (stageOf(id)?.task?.program?.code != null) return openCode(id, 0, true);
+  selectStage(id);
+  showSide();
+  $('ceSide')?.querySelector('[data-s="name"]')?.focus();
+}
+// goProblem opens a stage at the field a problem is about.
+function goProblem(id, field) {
+  if (/\.program(\.code)?$/.test(field) && codeOf(id) != null && studio.on) return openCode(id, 0, true);
+  selectStage(id);
+  showSide();
+  const what = { input: 'inKind', if: 'if', template: 'template', when: 'when', notify: 'ntext', files: 'ffrom' }[/^stages\[\d+\]\.(?:task\.)?(\w+)/.exec(field)?.[1]];
+  const el = what && $('ceSide')?.querySelector(`[data-s="${what}"]`);
+  el?.closest('details')?.setAttribute('open', '');
+  el?.focus();
+}
+// stageKindMenu asks for the kind of a new stage. how: { from, branch, place }.
+function stageKindMenu(at, how = {}) {
+  popMenu(
+    Object.entries(stageKinds).map(([kind, [t, i]]) => [kind, t, i]),
+    at,
+    (kind) => addStage(kind, how),
+    { icon: 'plus', title: how.from ? 'Следующий этап' : 'Новый этап', note: how.from ? stageOf(how.from)?.name || how.from : 'Вид этапа' },
+  );
+}
 document.addEventListener('contextmenu', (e) => {
   const c = e.target.closest?.('#ceCanvas, #runCanvas'),
     node = c && e.target.closest('[data-node]'),
     edge = c && e.target.closest('[data-edge]');
-  if (!node && !edge) return;
+  if (!node && !edge) {
+    if (c?.id !== 'ceCanvas') return;
+    e.preventDefault();
+    return placeMenu(c, e);
+  }
   e.preventDefault();
   c.onpointercancel?.(e); // a long press has begun to carry the stage
   let at = { x: e.clientX, y: e.clientY };
@@ -292,36 +506,65 @@ document.addEventListener('contextmenu', (e) => {
   else runMenu(node.dataset.node, at);
 });
 function selectStage(id) {
-  ce.sel = id;
-  paintChain();
-  paintSide();
+  pick(id);
+  revealStage(id);
   $('ceCanvas').querySelector(`[data-node="${CSS.escape(id)}"]`)?.focus({ preventScroll: true });
 }
 function stageMenu(id, at) {
   const s = stageOf(id),
     [title, ic] = stageKinds[kindOf(s)];
+  if (chosen().length > 1 && chosen().includes(id))
+    return popMenu(
+      [['dup', 'Дублировать', 'copy'], ['copy', 'Копировать', 'file', 'Ctrl+C'], null, ['delete', 'Удалить', 'trash', 'Del']],
+      at,
+      (k) => (k === 'delete' ? dropStages(chosen()) : chainAct(k)),
+      { icon: 'check', title: `Выбрано: ${chosen().length}`, note: 'Действие применяется ко всем' },
+    );
   selectStage(id);
   const linked = s.after?.length || ce.doc.stages.some((o) => o.after?.some((a) => afterID(a) === id));
   popMenu(
     [
       ['next', 'Добавить следующий этап', 'plus'],
+      s.task?.program?.code != null && ['code', 'Открыть код', 'local'],
       ['dup', 'Дублировать', 'copy'],
-      ['stageYaml', 'Все настройки этапа', 'settings'],
+      ['copy', 'Копировать', 'file', 'Ctrl+C'],
+      s.task && ['stageYaml', 'Все настройки этапа', 'settings'],
       ...(linked ? [null, ['unlink', 'Удалить связи', 'link']] : []),
       null,
       ['delete', 'Удалить', 'trash', 'Del'],
-    ],
+    ].filter((x) => x !== false && x !== undefined),
     at,
     (k) => {
       if (!stageOf(id)) return; // gone while the menu was open
-      ce.sel = id;
-      if (k === 'next') return popMenu(Object.entries(stageKinds).map(([kind, [t, i]]) => [kind, t, i]), at, (kind) => addStage(kind), { icon: 'plus', title: 'Следующий этап', note: s.name || id });
+      setChosen([id]);
+      if (k === 'next') return stageKindMenu(at, { from: id });
       if (k === 'unlink') return unlinkStage(id);
       if (k === 'delete') return dropStage(id);
       return chainAct(k);
     },
     { icon: ic, title: s.name || id, note: s.name === title ? id : title },
   );
+}
+// placeMenu is for an empty place of the editor.
+function placeMenu(c, e) {
+  const at = { x: e.clientX, y: e.clientY },
+    place = graphAt(c, e),
+    some = ce.doc.stages.length;
+  popMenu(
+    [['add', 'Добавить этап', 'plus'], stageClip && ['paste', 'Вставить', 'copy', 'Ctrl+V'], some && null, some && ['all', 'Выделить все', 'check', 'Ctrl+A'], some && ['fit', 'Показать целиком', 'eye'], some && ['tidy', 'Выровнять', 'overview']].filter((x) => x || x === null),
+    at,
+    (k) => {
+      if (k === 'add') return stageKindMenu(at, { place });
+      if (k === 'paste') return pasteStages(place);
+      if (k === 'all') return pickAll();
+      return chainAct(k);
+    },
+  );
+}
+function pickAll() {
+  setChosen(ce.doc.stages.map((s) => s.id));
+  paintChain();
+  paintSide();
 }
 function dropEdge(key) {
   const [to, ref] = key.split('|'),
@@ -335,7 +578,7 @@ function dropEdge(key) {
 function edgeMenu(key, at) {
   const [to, ref] = key.split('|'),
     named = (id) => stageOf(id)?.name || id;
-  popMenu([['delete', 'Удалить связь', 'trash']], at, () => dropEdge(key), { icon: 'link', title: `${named(afterID(ref))} → ${named(to)}`, note: 'Связь этапов' });
+  popMenu([['insert', 'Вставить этап', 'plus'], null, ['delete', 'Удалить связь', 'trash']], at, (k) => (k === 'insert' ? stageKindMenu(at, { edge: key }) : dropEdge(key)), { icon: 'link', title: `${named(afterID(ref))} → ${named(to)}`, note: 'Связь этапов' });
 }
 function unlinkStage(id) {
   mark();
@@ -365,15 +608,54 @@ function runMenu(id, at) {
 function freeID(base) {
   for (let i = 1; ; i++) if (!stageOf(base + i)) return base + i;
 }
-function dropStage(id) {
+const dropStage = (id) => dropStages([id]);
+function dropStages(ids) {
+  if (!ids.length) return;
   mark();
-  ce.doc.stages = ce.doc.stages.filter((s) => s.id !== id);
+  ce.doc.stages = ce.doc.stages.filter((s) => !ids.includes(s.id));
   for (const s of ce.doc.stages) {
-    if (s.after) s.after = s.after.filter((a) => afterID(a) !== id);
+    if (s.after) s.after = s.after.filter((a) => !ids.includes(afterID(a)));
     if (s.after && !s.after.length) delete s.after;
   }
-  if (ce.sel === id) ce.sel = '';
+  setChosen(chosen());
   touchChain(true);
+}
+// putStages adds copies of stages. Links and references between them lead to
+// the copies; those to other stages stay when outer allows and they exist.
+function putStages(list, dx, dy, outer) {
+  mark();
+  const names = {};
+  for (const s of list) {
+    const base = s.id.replace(/\d+$/, '') || 'step';
+    let i = 1;
+    while (stageOf(base + i) || Object.values(names).includes(base + i)) i++;
+    names[s.id] = base + i;
+  }
+  const text = JSON.stringify(list).replace(/stages\.([A-Za-z][A-Za-z0-9_-]*)/g, (all, id) => (names[id] ? 'stages.' + names[id] : all));
+  const made = JSON.parse(text).map((s) => {
+    const after = (s.after || []).filter((a) => names[afterID(a)] || (outer && stageOf(afterID(a)))).map((a) => (names[afterID(a)] || afterID(a)) + a.slice(afterID(a).length));
+    const c = { ...s, id: names[s.id], name: outer ? (s.name || s.id) + ' (копия)' : s.name, x: Math.max(10, s.x + dx), y: Math.max(10, s.y + dy), after };
+    if (!after.length) delete c.after;
+    return c;
+  });
+  while (made.some((s) => ce.doc.stages.some((o) => Math.abs(o.x - s.x) < 20 && Math.abs(o.y - s.y) < 20))) for (const s of made) (s.x += 30), (s.y += 30);
+  ce.doc.stages.push(...made);
+  setChosen(made.map((s) => s.id));
+  touchChain(true);
+  revealStage(made[0].id);
+}
+let stageClip = null; // copied stages, for this chain or another one
+function copyStages() {
+  const list = chosen().map(stageOf);
+  if (!list.length) return;
+  stageClip = structuredClone(list);
+  toast(list.length > 1 ? `Скопировано этапов: ${list.length}` : 'Этап скопирован');
+}
+function pasteStages(place) {
+  if (!stageClip) return;
+  const x = Math.min(...stageClip.map((s) => s.x)),
+    y = Math.min(...stageClip.map((s) => s.y));
+  putStages(stageClip, place ? place[0] - x : 30, place ? place[1] - y : 30, false);
 }
 // What the blocks of split work start with: each runs as it is.
 const demoSplit = `import json, os
@@ -404,9 +686,9 @@ with open(os.path.join(os.environ["CLUSTER_OUTPUT"], "итог.txt"), "w") as ou
         out.write(open(p["files"][0]["name"]).read() + "\\n")
 print(sum(p["output"]["count"] for p in parts))
 `;
-function addStage(kind) {
+function addStage(kind, how = {}) {
   mark();
-  const sel = stageOf(ce.sel),
+  const sel = stageOf(how.edge ? afterID(how.edge.split('|')[1]) : how.from || (how.place ? '' : ce.sel)),
     id = freeID({ task: 'step', split: 'split', parts: 'parts', reduce: 'join', template: 'tpl', files: 'files', merge: 'merge', condition: 'check', notify: 'notify' }[kind]);
   const s = {
     id,
@@ -423,12 +705,29 @@ function addStage(kind) {
       notify: { notify: { text: 'Цепочка завершена' } },
     }[kind],
   };
-  if (sel) Object.assign(s, { after: [kindOf(sel) === 'condition' ? sel.id + '.yes' : sel.id], x: sel.x + NW + 70, y: sel.y });
+  if (sel) Object.assign(s, { after: [kindOf(sel) === 'condition' ? sel.id + '.' + (how.branch || 'yes') : sel.id], x: sel.x + NW + 70, y: sel.y });
   else Object.assign(s, { x: 30, y: 30 });
+  if (how.place) {
+    // Left of the first stage or above it there is no place: all move over.
+    const [x, y] = how.place.map((v) => Math.round(v / 10) * 10),
+      dx = Math.max(0, 10 - x),
+      dy = Math.max(0, 10 - y);
+    for (const o of ce.doc.stages) (o.x += dx), (o.y += dy);
+    Object.assign(s, { x: x + dx, y: y + dy });
+  }
   while (ce.doc.stages.some((o) => Math.abs(o.x - s.x) < NW && Math.abs(o.y - s.y) < NH + 10)) s.y += NH + 34;
   ce.doc.stages.push(s);
-  ce.sel = id;
+  if (how.edge) {
+    const [to, ref] = how.edge.split('|'),
+      next = stageOf(to);
+    s.after = [ref];
+    if (next?.after) next.after = next.after.map((a) => (a === ref ? (kind === 'condition' ? id + '.yes' : id) : a));
+    // Those that follow move over to make room.
+    if (next && next.x < s.x + NW + 40) for (const o of ce.doc.stages) if (o !== s && o.x >= next.x) o.x += NW + 70;
+  }
+  setChosen([id]);
   touchChain(true);
+  revealStage(id, 200); // the next one goes to the right of it
 }
 // What a stage can take from those before it.
 function refsFor(s) {
@@ -447,8 +746,14 @@ function paintSide() {
   const box = $('ceSide');
   if (!box) return;
   const s = stageOf(ce.sel);
+  studioSync();
+  if (chosen().length > 1) {
+    put(box, `<h2>Выбрано этапов: ${chosen().length}</h2><div class="row"><button type="button" data-ce="dup">${icon('copy', 16)}Дублировать</button><button type="button" class="danger" data-ce="del">${icon('trash', 16)}Удалить</button></div><p class="hint">Выбранные этапы перемещаются вместе.</p>`, true);
+    box.oninput = box.onchange = null;
+    return;
+  }
   if (!s) {
-    put(box, `<h2>Цепочка</h2><form class="grid"><label>Описание<textarea rows="2" data-c="description">${esc(ce.doc.description || '')}</textarea></label><label>Адрес уведомления о завершении<input data-c="notify" type="url" value="${esc(ce.doc.notify || '')}" placeholder="https://…"></label></form><p class="hint">Для настройки выберите этап. Для удаления связи нажмите на неё. Правая кнопка мыши открывает меню этапа или связи, средняя перемещает схему.</p><details class="more"><summary>Передача данных между этапами</summary><p class="hint">Вывод этапа — <code>\${{ stages.ИМЯ.output }}</code>, файлы — <code>\${{ stages.ИМЯ.files }}</code>, поле из JSON — <code>\${{ stages.ИМЯ.json.поле }}</code>. Вывод большого объёма передаётся ссылкой: вход <code>from: \${{ stages.ИМЯ.job }}</code>.</p><p class="hint">В условиях работают <code>== != &lt; &gt; &amp;&amp; || !</code>, <code>contains()</code>, <code>starts()</code>, <code>ends()</code>, <code>length()</code>, <code>success()</code>, <code>failure()</code>, <code>always()</code>.</p></details>`, true);
+    put(box, `<h2>Цепочка</h2><form class="grid"><label>Описание<textarea rows="2" data-c="description">${esc(ce.doc.description || '')}</textarea></label><label>Адрес уведомления о завершении<input data-c="notify" type="url" value="${esc(ce.doc.notify || '')}" placeholder="https://…"></label></form><p class="hint">Двойное нажатие на свободное место добавляет этап. Связь создаётся перетаскиванием от правого края этапа; если отпустить её на свободном месте, создаётся следующий этап. Правая кнопка мыши открывает меню, Shift позволяет выбрать несколько этапов.</p><details class="more"><summary>Передача данных между этапами</summary><p class="hint">Вывод этапа — <code>\${{ stages.ИМЯ.output }}</code>, файлы — <code>\${{ stages.ИМЯ.files }}</code>, поле из JSON — <code>\${{ stages.ИМЯ.json.поле }}</code>. Вывод большого объёма передаётся ссылкой: вход <code>from: \${{ stages.ИМЯ.job }}</code>.</p><p class="hint">В условиях работают <code>== != &lt; &gt; &amp;&amp; || !</code>, <code>contains()</code>, <code>starts()</code>, <code>ends()</code>, <code>length()</code>, <code>success()</code>, <code>failure()</code>, <code>always()</code>.</p></details>`, true);
     box.oninput = (e) => {
       const k = e.target.dataset.c;
       if (k) (e.target.value ? (ce.doc[k] = e.target.value) : delete ce.doc[k]), saveChainDraft();
@@ -466,7 +771,7 @@ function paintSide() {
   const src = p.code != null ? 'code' : p.image != null ? 'image' : p.profile != null ? 'local' : 'other';
   const many = ['values', 'files', 'each', 'manifest'].includes(inKind);
   const taskForm = () => `<div class="pills" role="radiogroup" aria-label="Источник">${[['code', 'Код'], ['image', 'Контейнер'], ['local', 'Программа']].map(([v, n]) => `<label><input type="radio" name="sgSrc" value="${v}" ${src === v ? 'checked' : ''}>${n}</label>`).join('')}</div>
-${src === 'code' ? `<label>Язык<select data-s="lang">${Object.entries(codeLangs).map(([v, [n]]) => opt(v, n, p.language || 'py')).join('')}</select></label><label>Код<textarea class="code" rows="8" data-s="code" spellcheck="false">${esc(p.code)}</textarea></label>` : src === 'image' ? `<label>Образ<input data-s="image" value="${esc(p.image)}"></label><label>Команда<input data-s="args" value="${esc((p.args || []).map(quoteArg).join(' '))}"></label>` : src === 'local' ? `<label>Программа<input data-s="profile" value="${esc(p.profile)}" list="sgProfiles"></label><datalist id="sgProfiles">${[...new Set(data.Nodes.flatMap((n) => n.Profiles || []))].map((x) => `<option value="${esc(x)}">`).join('')}</datalist>` : '<p class="hint">Проект из GitHub или загруженный файл. Изменяется в полных настройках.</p>'}
+${src === 'code' ? `<label>Язык<select data-s="lang">${Object.entries(codeLangs).map(([v, [n]]) => opt(v, n, p.language || 'py')).join('')}</select></label><label class="codeField">Код<textarea class="code" rows="8" data-s="code" spellcheck="false" wrap="off">${esc(p.code)}</textarea></label><button type="button" class="ghost fit" data-ce="code">${icon('local', 16)}Открыть в редакторе кода</button>` : src === 'image' ? `<label>Образ<input data-s="image" value="${esc(p.image)}"></label><label>Команда<input data-s="args" value="${esc((p.args || []).map(quoteArg).join(' '))}"></label>` : src === 'local' ? `<label>Программа<input data-s="profile" value="${esc(p.profile)}" list="sgProfiles"></label><datalist id="sgProfiles">${[...new Set(data.Nodes.flatMap((n) => n.Profiles || []))].map((x) => `<option value="${esc(x)}">`).join('')}</datalist>` : '<p class="hint">Проект из GitHub или загруженный файл. Изменяется в полных настройках.</p>'}
 <label>Вход<select data-s="inKind">${[['none', 'Не требуется'], ['text', 'Текст'], ['from', 'Результат этапа целиком'], ['manifest', 'Части из манифеста'], ['values', 'Список: запуск на каждый элемент'], ['each', 'Файлы: запуск на каждый файл'], ['files', 'Большой файл по частям'], ...(inKind === 'other' ? [['other', 'Перебор параметров']] : [])].map(([v, n]) => opt(v, n, inKind)).join('')}</select></label>
 ${inKind === 'text' ? `<label>Текст<textarea rows="2" data-s="text" id="sgText">${esc(inp.text)}</textarea></label>${insert('sgText')}` : inKind === 'from' || inKind === 'manifest' ? `<label>${inKind === 'from' ? 'Этап' : 'Этап разделения'}<select data-s="${inKind}">${refs.filter(([v]) => v.endsWith('.job }}')).map(([v, n]) => opt(v, n.split(':')[0], inp[inKind])).join('') || '<option value="">Требуется связь с предыдущим этапом</option>'}</select></label>` : inKind === 'values' ? `<label>Значения<textarea rows="2" data-s="values" id="sgValues" placeholder="По одному в строке или данные этапа">${esc(Array.isArray(inp.values) ? inp.values.join('\n') : inp.values)}</textarea></label>${insert('sgValues')}` : inKind === 'each' || inKind === 'files' ? `<label>Файлы или папка<input data-s="files" id="sgFiles" value="${esc([].concat(inp.files).join(', '))}" list="sgFolders"></label>${insert('sgFiles')}<datalist id="sgFolders" data-folders="folder:">${folderOptions('folder:')}</datalist>` : ''}
 ${many ? `<label>Сборка результата<select data-s="merge">${Object.entries({ lines: 'Общий текст', json: 'Список JSON', sum: 'Сумма чисел', table: 'Таблица CSV', parts: 'Результаты и файлы частей' }).map(([v, n]) => opt(v, n, t.distribute?.merge || 'json')).join('')}</select></label>` : ''}
@@ -540,8 +845,9 @@ function stageInput(s, e) {
   const redraw = ['inKind', 'template', 'fdo'].includes(k);
   if (redraw && e.type !== 'change') return;
   if (e.type === 'change' && !redraw && k !== 'id' && el.tagName !== 'SELECT') return;
-  if (!ce.editing || ce.editing !== s.id + k) mark();
+  if (ce.editing !== s.id + k || Date.now() - ce.editedAt > 3000) mark();
   ce.editing = s.id + k;
+  ce.editedAt = Date.now();
   const t = s.task;
   switch (k) {
     case 'name': case 'when': case 'on_error': setIn(s, k, v); break;
@@ -637,9 +943,11 @@ async function checkChain() {
   put($('ceErrors'), list
     .map((e) => {
       const s = doc.stages[+/^stages\[(\d+)\]/.exec(e.Field || '')?.[1]];
-      return `<li>${s ? `<button type="button" class="link" data-cesel="${esc(s.id)}">${esc(s.name || s.id)}</button> ` : ''}${esc(e.Text)}</li>`;
+      return `<li>${s ? `<button type="button" class="link" data-cesel="${esc(s.id)}" data-cefield="${esc(e.Field || '')}">${esc(s.name || s.id)}</button> ` : ''}${esc(e.Text)}</li>`;
     })
     .join(''), true);
+  ce.errors = list.length;
+  studioSync();
 }
 const demoChain = () => ({
   orbita: 1,
@@ -658,10 +966,27 @@ async function chainAct(what, b) {
   const s = stageOf(ce.sel);
   switch (what) {
     case 'undo':
-      if (!ce.past.length) return;
-      ce.doc = JSON.parse(ce.past.pop());
-      if (!stageOf(ce.sel)) ce.sel = '';
-      return touchChain(true);
+      return stepBack();
+    case 'redo':
+      return stepBack(true);
+    case 'code':
+      return openCode(ce.sel, 0, true);
+    case 'studio':
+      return studio.on ? leaveStudio() : enterStudio();
+    case 'fit':
+      return fitChain();
+    case 'zoomin':
+      return zoomChain(canvasK * 1.25);
+    case 'zoomout':
+      return zoomChain(canvasK * 0.8);
+    case 'more':
+      return studioMore(b);
+    case 'add':
+      return stageKindMenu(b);
+    case 'copy':
+      return copyStages();
+    case 'paste':
+      return pasteStages();
     case 'demo':
       mark();
       ce.doc = demoChain();
@@ -675,8 +1000,11 @@ async function chainAct(what, b) {
     case 'tidy':
       mark();
       for (const x of ce.doc.stages) x.x = x.y = 0;
+      canvasK = 1;
       noRoom($('ceCanvas'));
-      return touchChain();
+      touchChain();
+      if (studio.on) fitChain();
+      return;
     case 'params':
       return paramsEditor(ce.doc.params, (list) => {
         mark();
@@ -685,18 +1013,14 @@ async function chainAct(what, b) {
         touchChain(true);
       });
     case 'dup': {
-      mark();
-      const id = freeID(s.id.replace(/\d+$/, '') || 'step');
-      ce.doc.stages.push({ ...structuredClone(s), id, name: (s.name || s.id) + ' (копия)', x: s.x + 20, y: s.y + NH + 34 });
-      ce.sel = id;
-      return touchChain(true);
+      const list = chosen().map(stageOf);
+      if (list.length) putStages(list, 20, Math.max(...list.map((x) => x.y)) - Math.min(...list.map((x) => x.y)) + NH + 34, true);
+      return;
     }
     case 'del':
-      return dropStage(s.id);
+      return dropStages(chosen());
     case 'close':
-      ce.sel = '';
-      paintChain();
-      return paintSide();
+      return pick('');
     case 'stageYaml': {
       const { Text } = await work('format', { Spec: { orbita: 1, task: s.task } });
       return formModal('Настройки этапа', `<form class="grid"><textarea class="code" id="sgYaml" rows="18" spellcheck="false" aria-label="Описание задачи">${esc(Text)}</textarea><div class="actions"><button class="primary">Готово</button></div></form>`, async () => {
@@ -727,7 +1051,7 @@ async function chainAct(what, b) {
       ce.launch ||= requestID();
       const out = await work('launch', { Spec: ce.doc, Params: readParams($('ceParams')), RequestID: ce.launch }, 120000);
       ce.launch = '';
-      return started(out);
+      return studio.on && out.Chain ? studioRun(out.Chain) : started(out);
     }
   }
 }
@@ -735,12 +1059,13 @@ document.addEventListener('click', (e) => {
   const b = e.target.closest('[data-ce],[data-ceadd],[data-cesel]');
   if (!b || !ce) return;
   if (b.dataset.ceadd) return addStage(b.dataset.ceadd);
-  if (b.dataset.cesel) return (ce.sel = b.dataset.cesel), paintChain(), paintSide();
+  if (b.dataset.cesel) return b.dataset.cefield != null ? goProblem(b.dataset.cesel, b.dataset.cefield) : selectStage(b.dataset.cesel);
   b.disabled = true;
   chainAct(b.dataset.ce, b)
     .catch((err) => {
       ce.launch = '';
       const left = err.list && $('ceParams') ? showParamErrors($('ceParams'), err.list) : [{ Text: err.message }];
+      if (!$('modal').open) studioTrouble(!!err.list && !!ce.doc.params?.length);
       if ($('modal').open) fail(err);
       else if ($('ceError')) $('ceError').textContent = left.map(errText).join('\n');
     })
