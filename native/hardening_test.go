@@ -726,3 +726,16 @@ func TestBackupGoesToBucket(t *testing.T) {
 		t.Error("a refusal of the bucket went unnoticed")
 	}
 }
+
+func TestPanelSeesIsolation(t *testing.T) {
+	q, _ := newQueue(t)
+	n := node("pc", 1)
+	n.Isolation = "failed"
+	q.nodes[n.Session] = presence{Node: n, Seen: time.Now()}
+	q.Lock()
+	b, err := json.Marshal(q.status())
+	q.Unlock()
+	if err != nil || !bytes.Contains(b, []byte(`"Isolation":"failed"`)) {
+		t.Fatal(err, "the panel does not learn how programs run")
+	}
+}

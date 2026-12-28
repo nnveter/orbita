@@ -1500,6 +1500,7 @@ type nodeStatus struct {
 	Name, OS, GPU, Version       string
 	Level                        int
 	Build, NoUpdate              string
+	Isolation                    string `json:",omitempty"`
 	Profiles                     []string
 	Total, Free                  Resources
 	UsedCPU, UsedMiB             float64
@@ -1600,7 +1601,7 @@ func (q *queue) statusFor(need statusNeed) map[string]any {
 	nodes := map[string]*nodeStatus{}
 	list := []*nodeStatus{}
 	for session, p := range q.nodes {
-		n := &nodeStatus{Name: p.Name, OS: p.OS, GPU: p.GPU, Version: p.Version, Level: p.Level, Build: p.Build, NoUpdate: p.NoUpdate, Profiles: p.Profiles, Total: p.Resources, Free: p.Resources,
+		n := &nodeStatus{Name: p.Name, OS: p.OS, GPU: p.GPU, Version: p.Version, Level: p.Level, Build: p.Build, NoUpdate: p.NoUpdate, Isolation: p.Isolation, Profiles: p.Profiles, Total: p.Resources, Free: p.Resources,
 			UsedCPU: p.UsedCPU, UsedMiB: p.UsedMiB, Seen: p.Seen.Unix(), Paused: q.Paused[p.Name], GPUFree: p.GPU != "", InputStream: p.InputStream, Code: p.Code, Hosting: p.Hosting,
 			DiskMiB: p.DiskMiB, FreeDiskMiB: p.FreeDiskMiB, DiskHeld: q.reservedDisk(session),
 			Capacity: p.Capacity, CapacityDiskMiB: p.CapacityDiskMiB, ConfigRev: p.ConfigRev, CanCode: p.CanCode, CanHosting: p.CanHosting, GPUName: p.GPUName, Builders: p.Builders, Shared: q.Shared[p.Name], Machine: q.machineOf(p.Name), Labels: q.labelsOf(p.Node), DiskCrypt: p.DiskCrypt,
