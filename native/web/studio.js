@@ -379,13 +379,14 @@ function paintCode() {
 const codeWords = {
   py: 'and as assert async await break class continue def del elif else except False finally for from global if import in is lambda None nonlocal not or pass raise return True try while with yield match case',
   js: 'async await break case catch class const continue default delete do else export extends false finally for function if import in instanceof let new null of return static super switch this throw true try typeof undefined var void while yield',
+  ps1: 'begin break catch class continue data do dynamicparam else elseif end enum exit filter finally for foreach function if in param process return switch throw trap try until using while',
   sh: 'if then else elif fi for while until do done case esac in function return exit export local set shift echo read test',
 };
 const codeRules = Object.fromEntries(
   Object.entries(codeWords).map(([k, words]) => {
-    const note = k === 'js' ? '\\/\\/.*|\\/\\*[^]*?(?:\\*\\/|(?![^]))' : k === 'sh' ? '(?<=^|\\s)#.*' : '#.*';
-    const text = (k === 'py' ? '"""[^]*?(?:"""|(?![^]))|\'\'\'[^]*?(?:\'\'\'|(?![^]))|' : k === 'js' ? '`(?:\\\\.|[^`\\\\])*`?|' : '') + '"(?:\\\\.|[^"\\\\\\n])*"?|\'(?:\\\\.|[^\'\\\\\\n])*\'?';
-    return [k, new RegExp(`(${note})|(${text})|\\b(${words.split(' ').join('|')})\\b|\\b(\\d+(?:\\.\\d+)?)\\b`, 'gm')];
+    const note = k === 'js' ? '\\/\\/.*|\\/\\*[^]*?(?:\\*\\/|(?![^]))' : k === 'sh' ? '(?<=^|\\s)#.*' : k === 'ps1' ? '<#[^]*?(?:#>|(?![^]))|(?<![\\w`])#.*' : '#.*';
+    const text = k === 'ps1' ? '@"\\n[^]*?(?:\\n"@|(?![^]))|@\'\\n[^]*?(?:\\n\'@|(?![^]))|"(?:`[^]|[^"`])*"?|\'[^\']*\'?' : (k === 'py' ? '"""[^]*?(?:"""|(?![^]))|\'\'\'[^]*?(?:\'\'\'|(?![^]))|' : k === 'js' ? '`(?:\\\\.|[^`\\\\])*`?|' : '') + '"(?:\\\\.|[^"\\\\\\n])*"?|\'(?:\\\\.|[^\'\\\\\\n])*\'?';
+    return [k, new RegExp(`(${note})|(${text})|\\b(${words.split(' ').join('|')})\\b|\\b(\\d+(?:\\.\\d+)?)\\b`, k === 'ps1' ? 'gim' : 'gm')];
   }),
 );
 // colored marks up a program, every line whole in itself. A very long one
@@ -547,7 +548,7 @@ function paintStudioRun() {
   const live = d.State === 'running',
     sel = d.Graph.find((g) => g.ID === ce.sel) || d.Graph.find((g) => g.State === 'failed') || d.Graph.filter((g) => g.Output).at(-1);
   // Where the program itself says it broke: the last of its own lines.
-  const line = sel?.State === 'failed' && codeOf(sel.ID) != null && [...`${sel.Error}\n${sel.Output || ''}`.matchAll(/main\.(?:py|js|sh)(?:", line |:(?: line )?)(\d+)/g)].at(-1)?.[1];
+  const line = sel?.State === 'failed' && codeOf(sel.ID) != null && [...`${sel.Error}\n${sel.Output || ''}`.matchAll(/main\.(?:py|js|sh|ps1)(?:", line |:(?: line)? ?)(\d+)/g)].at(/^(js|ps1)$/.test(stageOf(sel.ID).task.program.language) ? 0 : -1)?.[1]; // Python names the place last
   put(
     box,
     `<div class="stRunHead"><span class="state ${d.State}">${chainStates[d.State]}</span><span class="muted">${d.Graph.filter((g) => !['waiting', 'running'].includes(g.State)).length} из ${d.Graph.length}</span>${live ? `<button type="button" class="ghost" data-st-run="stop">${icon('stop', 15)}Остановить</button>` : ''}<button type="button" class="ghost" data-st-run="page">${icon('external', 15)}Страница запуска</button><button type="button" class="ghost" data-st-run="clear">Скрыть</button></div>

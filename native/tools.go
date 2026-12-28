@@ -111,6 +111,10 @@ func probes() []probe {
 		{"ruby", [][]string{{"ruby", "--version"}}, nil, nil},
 		{"pandoc", [][]string{{"pandoc", "--version"}}, nil, nil},
 		{"imagemagick", [][]string{{"magick", "--version"}}, nil, nil},
+		{"powershell", [][]string{{"pwsh", "--version"}}, nil, nil},
+	}
+	if runtime.GOOS == "windows" {
+		p[len(p)-1].commands = append(p[len(p)-1].commands, []string{"powershell", "-NoProfile", "-Command", "$PSVersionTable.PSVersion.ToString()"})
 	}
 	py := [][]string{{"python3", "--version"}, {"python", "--version"}}
 	for v := 8; v <= 15; v++ {
@@ -327,6 +331,71 @@ func pythonFor(j Job) string {
 	return python()
 }
 
+// byteMark begins a file in UTF-8 for programs of Windows.
+const byteMark = "\ufeff"
+
+// powerShell starts a script with the version the task requires. Code of the
+// panel takes the newest one; an uploaded script stays with the PowerShell of
+// Windows it was written for. The first is told to speak UTF-8, without
+// colours, and not to break long lines.
+func powerShell(j Job, file string) []string {
+	args := defaultCommand(file)
+	asked := slices.ContainsFunc(j.Tools, func(t string) bool { n, op, _, _ := parseTool(t); return n == "powershell" && op != "" })
+	if j.Editor != "ps1" && !asked {
+		return args
+	}
+	if f, ok := toolbox.choose(j, "powershell"); ok {
+		args[0] = f.command[0]
+	} else if _, err := exec.LookPath("pwsh"); err == nil {
+		args[0] = "pwsh"
+	}
+	if j.Editor != "ps1" {
+		return args
+	}
+	return append(args[:len(args)-2], "-Command", "$ProgressPreference='SilentlyContinue';if($PSStyle){$PSStyle.OutputRendering='PlainText'};"+
+		"try{[Console]::OutputEncoding=[Console]::InputEncoding=New-Object Text.UTF8Encoding $false}catch{};"+
+		"try{$Host.UI.RawUI.BufferSize=New-Object Management.Automation.Host.Size 500,3000}catch{};& '"+
+		strings.ReplaceAll(file, "'", "''")+"';if(!$?){exit $LASTEXITCODE}")
+}
+
+// shellError is what a PowerShell script failed with: the last lines of its
+// output only point at the place.
+func shellError(s string) string {
+	lines := strings.Split(strings.ReplaceAll(strings.TrimSpace(s), "\r", ""), "\n")
+	var said []string
+	for i := len(lines) - 1; i >= 0; i-- {
+		l := strings.TrimSpace(lines[i])
+		if rest, ok := strings.CutPrefix(l, "|"); ok { // PowerShell 7 ends with the words
+			if rest = strings.TrimSpace(rest); strings.Trim(rest, "~ ") == "" {
+				break
+			}
+			said = append(said, rest)
+			continue
+		}
+		if len(said) > 0 {
+			break
+		}
+		if shellPlace.MatchString(l) { // Windows PowerShell says them first
+			for i--; i >= 0 && strings.TrimSpace(lines[i]) != ""; i-- {
+				if said = append(said, strings.TrimSpace(lines[i])); shellPath.MatchString(lines[i]) {
+					said = nil // the place itself, too long for one line
+				}
+			}
+			break
+		}
+	}
+	if len(said) == 0 {
+		return lastLine(s)
+	}
+	slices.Reverse(said)
+	return clip(strings.ToValidUTF8(strings.Join(said, " "), "?"), 500)
+}
+
+var (
+	shellPlace = regexp.MustCompile(`\.ps1:\d+ \S+:\d+$`)
+	shellPath  = regexp.MustCompile(`^(?:\S{1,10} )?[A-Za-z]:\\`)
+)
+
 // toolPath replaces the name of a tool by where it was found outside PATH.
 func toolPath(j Job, name string) string {
 	if f, ok := toolbox.choose(j, name); ok && filepath.IsAbs(f.command[0]) {
@@ -363,8 +432,9 @@ func lacksTool(j Job, n Node) string {
 			return "нужен " + plainTool(t) + ", установлен " + strings.Join(have, ", ")
 		}
 	}
-	if need := scriptTool(j); need != "" && n.Tools != nil && len(n.Tools[need]) == 0 {
-		return "не установлен " + map[string]string{"python": "Python", "node": "Node.js"}[need]
+	// Windows has a PowerShell of its own; older agents do not list it.
+	if need := scriptTool(j); need != "" && n.Tools != nil && len(n.Tools[need]) == 0 && (need != "powershell" || n.OS != "windows") {
+		return "не установлен " + map[string]string{"python": "Python", "node": "Node.js", "powershell": "PowerShell"}[need]
 	}
 	return ""
 }
@@ -380,12 +450,16 @@ func scriptTool(j Job) string {
 		return "python"
 	case "node", "npm", "npx":
 		return "node"
+	case "powershell", "pwsh":
+		return "powershell"
 	case "":
 		switch strings.ToLower(filepath.Ext(j.File)) {
 		case ".py":
 			return "python"
 		case ".js":
 			return "node"
+		case ".ps1":
+			return "powershell"
 		}
 	}
 	return ""

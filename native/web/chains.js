@@ -12,6 +12,7 @@ const stageKinds = {
   condition: ['Условие', 'help', 'Выбор ветви да или нет'],
   notify: ['Уведомление', 'link', 'Telegram, Slack или вебхук'],
 };
+const starters = { py: 'print("готово")\n', js: 'console.log("готово")\n', sh: 'echo "готово"\n', ps1: 'Write-Output "готово"\n' };
 const stageStates = { waiting: 'Ожидает', running: 'Выполняется', done: 'Готов', failed: 'Ошибка', skipped: 'Пропущен', cancelled: 'Отменён' };
 const chainStates = { running: 'Выполняется', done: 'Готово', failed: 'Ошибка', cancelled: 'Отменена' };
 const kindOf = (s) => s.type || (s.task ? 'task' : s.template ? 'template' : s.files ? 'files' : s.merge ? 'merge' : s.if ? 'condition' : s.notify ? 'notify' : 'task');
@@ -694,7 +695,7 @@ function addStage(kind, how = {}) {
     id,
     name: stageKinds[kind][0],
     ...{
-      task: { task: { program: { language: 'py', code: 'print("готово")\n' }, resources: { cpu: 1, memory_mib: 512, timeout: 600 } } },
+      task: { task: { program: { language: 'py', code: starters.py }, resources: { cpu: 1, memory_mib: 512, timeout: 600 } } },
       split: { type: 'split', task: { program: { language: 'py', code: demoSplit }, resources: { cpu: 1, memory_mib: 512, timeout: 600 } } },
       parts: { type: 'parts', task: { program: { language: 'py', code: demoPart }, input: { manifest: sel ? `\${{ stages.${sel.id}.job }}` : '' }, distribute: { merge: 'parts' }, resources: { cpu: 1, memory_mib: 512, timeout: 600 }, control: { retries: 2 } } },
       reduce: { type: 'reduce', redo: 2, task: { program: { language: 'py', code: demoReduce }, input: { from: sel ? `\${{ stages.${sel.id}.job }}` : '' }, ...(sel ? { environment: { files: [`\${{ stages.${sel.id}.files }}`] } } : {}), resources: { cpu: 1, memory_mib: 512, timeout: 600 } } },
@@ -834,7 +835,7 @@ function stageInput(s, e) {
   if (el.name === 'sgSrc') {
     if (e.type !== 'change') return;
     mark();
-    s.task.program = { code: { language: 'py', code: 'print("готово")\n' }, image: { image: 'python:3.13-slim' }, local: { profile: data.Nodes.flatMap((n) => n.Profiles || [])[0] || '' } }[v];
+    s.task.program = { code: { language: 'py', code: starters.py }, image: { image: 'python:3.13-slim' }, local: { profile: data.Nodes.flatMap((n) => n.Profiles || [])[0] || '' } }[v];
     return touchChain(true);
   }
   if (el.dataset.param || el.closest('[data-param]')) {
@@ -857,7 +858,11 @@ function stageInput(s, e) {
       if (!/^[A-Za-z][A-Za-z0-9_-]{0,39}$/.test(v) || (v !== s.id && stageOf(v))) return (el.value = s.id), toast('Имя для ссылок должно быть уникальным и содержать только латинские буквы, цифры, - и _');
       renameStage(s.id, v);
       break;
-    case 'lang': t.program.language = v; break;
+    case 'lang':
+      // Code nobody has touched changes with the language.
+      if (Object.values(starters).includes(t.program.code)) t.program.code = starters[v];
+      t.program.language = v;
+      break;
     case 'code': t.program.code = v; break;
     case 'image': t.program.image = v; break;
     case 'args': try { setIn(t, 'program.args', splitArgs(v)); } catch { return; } break;

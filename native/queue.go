@@ -66,7 +66,8 @@ type Task struct {
 	// Command and File describe uploaded code ("program" tasks).
 	Command string `json:",omitempty"`
 	File    string `json:",omitempty"`
-	// Editor is the language of code written in the panel: py, js or sh.
+	// Editor is the language of code written in the panel: py, js, sh or
+	// ps1.
 	Editor string `json:",omitempty"`
 	// Build tasks of hosting projects: folder to build in, folder to pack,
 	// deployment to report to, required OS, environment variables.

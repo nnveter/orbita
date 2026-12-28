@@ -88,7 +88,7 @@ type TaskSpec struct {
 // ProgramSpec is what runs: exactly one source.
 type ProgramSpec struct {
 	Code     string `json:"code,omitempty"`     // text of a script
-	Language string `json:"language,omitempty"` // py, js or sh
+	Language string `json:"language,omitempty"` // py, js, sh or ps1
 	// File is the name of the script or archive; on the command line a path
 	// to upload. Module is the uploaded program.
 	File    string      `json:"file,omitempty"`
@@ -592,7 +592,7 @@ func (t TaskSpec) check(at string, add func(field, text string)) {
 		add(at+".program", "укажите один источник: code, file, git, image, profile, search или pi"+map[bool]string{true: "; сейчас " + strings.Join(have, ", ")}[len(have) > 1])
 	}
 	if p.Code != "" && p.Language != "" && codeFiles[p.Language] == "" {
-		add(at+".program.language", "язык — py, js или sh")
+		add(at+".program.language", "язык — py, js, sh или ps1")
 	}
 	if p.Git != nil {
 		if _, err := parseRepo(p.Git.Repo); err != nil {

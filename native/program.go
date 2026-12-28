@@ -95,7 +95,11 @@ func defaultCommand(file string) []string {
 	case ".bat", ".cmd":
 		return []string{"cmd", "/c", file}
 	case ".ps1":
-		return []string{"powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", file}
+		name := "pwsh"
+		if runtime.GOOS == "windows" {
+			name = "powershell"
+		}
+		return []string{name, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", file}
 	case ".js":
 		return []string{"node", file}
 	}
@@ -253,7 +257,9 @@ func runProgram(ctx context.Context, run *runner, m *cachedModule, j Job, stdin 
 		return err
 	}
 	if len(args) == 0 {
-		args = defaultCommand(j.File)
+		if args = defaultCommand(j.File); strings.EqualFold(filepath.Ext(j.File), ".ps1") {
+			args = powerShell(j, filepath.Join(dir, j.File))
+		}
 	}
 	switch args[0] {
 	case "python", "python3", "py", python():
@@ -297,6 +303,9 @@ func runProgram(ctx context.Context, run *runner, m *cachedModule, j Job, stdin 
 	cmd.Env = append(baseEnv(j), "CLUSTER_TMP="+tmp, "TMP="+tmp, "TEMP="+tmp, "TMPDIR="+tmp,
 		"CLUSTER_PART="+fmt.Sprint(j.Index), "CLUSTER_TASK="+j.ID, "HOME="+tmp, "CLUSTER_OUTPUT="+outDir)
 	cmd.Env = append(append(append(cmd.Env, cardEnv(j, node)...), gpuEnv(j)...), fileEnv(j, files)...)
+	if _, set := j.Env["TERM"]; j.Editor == "ps1" && !set {
+		cmd.Env = append(cmd.Env, "TERM=dumb") // else its errors come with codes of a terminal
+	}
 	if packages != "" {
 		cmd.Env = append(cmd.Env, "PYTHONPATH="+packages, "PATH="+filepath.Join(packages, "bin")+string(os.PathListSeparator)+os.Getenv("PATH"))
 	}

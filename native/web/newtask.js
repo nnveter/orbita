@@ -24,6 +24,7 @@ const codeLangs = {
   py: ['Python', 'main.py', { run: "import sys\n\ndata = sys.stdin.read()\nprint('Привет из кластера!', len(data))\n", files: "import sys\n\n# Каждый запуск получает свою часть файла, строки не разрываются.\ntotal = 0\nfor line in sys.stdin:\n    total += len(line.split())\nprint(total)\n", sweep: 'value = input()  # значение этого запуска\n\nprint(int(value) ** 2)\n', each: "import os\n\nname = input()  # имя файла этого запуска, сам файл находится в рабочей папке\nprint(name, os.path.getsize(name))\n\n# Готовый файл сохраните сюда:\n# os.path.join(os.environ['CLUSTER_OUTPUT'], os.path.basename(name))\n" }],
   js: ['JavaScript', 'main.js', { run: "const data = require('fs').readFileSync(0, 'utf8');\nconsole.log('Привет из кластера!', data.length);\n", files: "// Каждый запуск получает свою часть файла, строки не разрываются.\nconst text = require('fs').readFileSync(0, 'utf8');\nconsole.log(text.split(/\\s+/).filter(Boolean).length);\n", sweep: "const value = require('fs').readFileSync(0, 'utf8').trim(); // значение этого запуска\nconsole.log(Number(value) ** 2);\n", each: "const fs = require('fs');\nconst name = fs.readFileSync(0, 'utf8').trim(); // имя файла этого запуска\nconsole.log(name, fs.statSync(name).size);\n" }],
   sh: ['Shell', 'main.sh', { run: 'echo "Привет из кластера: $(hostname)"\n', files: '# Каждый запуск получает свою часть файла.\nwc -w | tr -d " "\n', sweep: 'read value  # значение этого запуска\necho $((value * value))\n', each: 'read name  # имя файла этого запуска, сам файл находится в рабочей папке\nwc -c "$name"\n' }],
+  ps1: ['PowerShell', 'main.ps1', { run: '$data = [Console]::In.ReadToEnd()\nWrite-Output "Привет из кластера! $($data.Length)"\n', files: "# Каждый запуск получает свою часть файла, строки не разрываются.\n$text = [Console]::In.ReadToEnd()\nWrite-Output ($text -split '\\s+' -ne '').Count\n", sweep: '$value = [int][Console]::In.ReadLine()  # значение этого запуска\nWrite-Output ($value * $value)\n', each: '$name = [Console]::In.ReadLine()  # имя файла этого запуска, сам файл находится в рабочей папке\nWrite-Output "$name $((Get-Item -LiteralPath $name).Length)"\n' }],
 };
 const sizes = { light: ['Лёгкая', 1, 512], medium: ['Средняя', 2, 2048], heavy: ['Тяжёлая', 4, 8192] };
 const mergeCards = {
@@ -299,7 +300,7 @@ function meaning(doc) {
     r = (t.result ||= {});
   if (p.code != null) {
     p.code = p.code.replace(/\r\n/g, '\n');
-    p.language ||= { js: 'js', sh: 'sh' }[(p.file || '').split('.').pop()] || 'py';
+    p.language ||= { js: 'js', sh: 'sh', ps1: 'ps1' }[(p.file || '').split('.').pop()] || 'py';
     if (p.file === 'main.' + p.language) delete p.file;
   }
   if (p.image) {

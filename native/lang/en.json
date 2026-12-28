@@ -49,10 +49,13 @@
  },
  "name": "English",
  "panel": {
+  "# Каждый запуск получает свою часть файла, строки не разрываются.\\n$text = [Console]::In.ReadToEnd()\\nWrite-Output ($text -split '\\\\s+' -ne '').Count\\n": "# Every run gets its own part of the file, lines are not broken.\\n$text = [Console]::In.ReadToEnd()\\nWrite-Output ($text -split '\\\\s+' -ne '').Count\\n",
   "# Каждый запуск получает свою часть файла.\\nwc -w | tr -d": "# Every run receives its own part of the file.\\nwc -w | tr -d",
   "# Отвечает только активный Main: пробуем все.\ngot=\nfor main in {0}; do\n  if curl -fsSL --connect-timeout 8 -H": "# Only the active Main answers: try them all.\ngot=\nfor main in {0}; do\n  if curl -fsSL --connect-timeout 8 -H",
   "# Поля задачи: program, input, distribute, environment,\n# resources, result, control.\norbita: 1\nname: Моя задача\ntask:\n  program:\n    code: |\n      print(": "# Fields of a task: program, input, distribute, environment,\n# resources, result, control.\norbita: 1\nname: My task\ntask:\n  program:\n    code: |\n      print(",
   "#!/bin/sh\n# Шлюз Орбиты «{0}». Храните файл в секрете: в нём ключ шлюза.\n# Запуск: sudo sh orbita-gateway-{1}.sh          установить и включить автозапуск\n#         sudo sh orbita-gateway-{2}.sh remove   остановить и убрать\nset -eu\numask 077\n[": "#!/bin/sh\n# Orbita gateway “{0}”. Keep this file secret: it holds the gateway key.\n# Run: sudo sh orbita-gateway-{1}.sh          install and start with the system\n#      sudo sh orbita-gateway-{2}.sh remove   stop and remove\nset -eu\numask 077\n[",
+  "$name = [Console]::In.ReadLine()  # имя файла этого запуска, сам файл находится в рабочей папке\\nWrite-Output": "$name = [Console]::In.ReadLine()  # the file name of this run, the file itself is in the working folder\\nWrite-Output",
+  "$value = [int][Console]::In.ReadLine()  # значение этого запуска\\nWrite-Output ($value * $value)\\n": "$value = [int][Console]::In.ReadLine()  # the value of this run\\nWrite-Output ($value * $value)\\n",
   "&1\nsystemctl restart orbita-gateway\n# HTTPS: Caddy получает сертификаты сам. Настройки другого веб-сервера не изменяются.\nbusy=$(ss -ltnpH '( sport = :443 )' 2": "&1\nsystemctl restart orbita-gateway\n# HTTPS: Caddy receives certificates by itself. Settings of another web server are not changed.\nbusy=$(ss -ltnpH '( sport = :443 )' 2",
   "(10 бит)": "(10 bit)",
   "({0} за сутки)": "({0} within 24 hours)",
@@ -2383,6 +2386,7 @@
   "При росте нагрузки": "As the load increases",
   "При уменьшении размещённые данные сохраняются, новые не записываются": "If the value is reduced, stored data is retained and new data is not written",
   "Привет из кластера": "Hello from the cluster",
+  "Привет из кластера! $($data.Length)": "Hello from the cluster! $($data.Length)",
   "Привет из кластера: $(hostname)": "Hello from the cluster: $(hostname)",
   "Пригласить": "Invite",
   "Пригласить пользователя": "Invite a user",
@@ -6621,7 +6625,7 @@
   "эту видеокарту нельзя передать контейнеру: в Docker Desktop доступны только карты NVIDIA": "this video card cannot be passed to a container: only NVIDIA cards are available in Docker Desktop",
   "эту программу Орбита находит сама: оставьте только tool": "this program is detected by Orbita automatically: specify only tool",
   "ядро не поддерживает Landlock": "the kernel does not support Landlock",
-  "язык — py, js или sh": "permissible languages: py, js or sh",
+  "язык — py, js, sh или ps1": "permissible languages: py, js, sh or ps1",
   "ё": "ё"
  }
 }

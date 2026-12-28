@@ -261,7 +261,7 @@ function bindDeviceForm(n) {
 }
 
 /* What the device has, how it feels and when it works for others */
-const toolNames = { python: 'Python', node: 'Node.js', go: 'Go', java: 'Java', dotnet: '.NET', rust: 'Rust', git: 'Git', docker: 'Docker', ffmpeg: 'FFmpeg', blender: 'Blender', cuda: 'CUDA', gcc: 'GCC', tesseract: 'Tesseract', nixpacks: 'Nixpacks', railpack: 'Railpack', pack: 'Buildpacks' };
+const toolNames = { python: 'Python', node: 'Node.js', go: 'Go', java: 'Java', dotnet: '.NET', rust: 'Rust', git: 'Git', docker: 'Docker', ffmpeg: 'FFmpeg', blender: 'Blender', cuda: 'CUDA', gcc: 'GCC', tesseract: 'Tesseract', nixpacks: 'Nixpacks', railpack: 'Railpack', pack: 'Buildpacks', powershell: 'PowerShell' };
 const senseNames = { idle: 'время без пользователя', fullscreen: 'полноэкранная программа', cpuTemp: 'температура процессора', gpuTemp: 'температура видеокарты', charging: 'питание', wifi: 'Wi-Fi' };
 const weekDays = ['Вс', 'Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб'];
 const dayOrder = [1, 2, 3, 4, 5, 6, 0];

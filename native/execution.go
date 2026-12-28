@@ -126,7 +126,11 @@ func execute(parent context.Context, j Job, programs map[string]Program, base, k
 			r.Error, r.Fail = strings.ToValidUTF8(err.Error(), "?"), failureKind(err, said, timeout)
 			// "exit status 1" says nothing: the last line of the output does.
 			var exit *exec.ExitError
-			if last := lastLine(said); errors.As(err, &exit) && last != "" && ctx.Err() == nil {
+			last := lastLine(said)
+			if j.Kind == "program" && strings.EqualFold(filepath.Ext(j.File), ".ps1") {
+				last = shellError(said)
+			}
+			if errors.As(err, &exit) && last != "" && ctx.Err() == nil {
 				r.Error = last + " (" + r.Error + ")"
 			}
 			if timeout {

@@ -32,6 +32,8 @@ func editorOf(file string) string {
 		return "js"
 	case ".sh":
 		return "sh"
+	case ".ps1":
+		return "ps1"
 	}
 	return ""
 }
@@ -65,7 +67,7 @@ func (q *queue) sourceOf(j Job) (any, error) {
 		s.Binary = true
 		return s, nil
 	}
-	s.Text = string(b)
+	s.Text = strings.TrimPrefix(string(b), byteMark)
 	return s, nil
 }
 

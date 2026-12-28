@@ -76,7 +76,10 @@ func (x TaskExtra) needsNew() bool {
 		x.GPUCount > 1 || x.GPUModel != "" || x.GPUIndex != ""
 }
 
-var codeFiles = map[string]string{"py": "main.py", "js": "main.js", "sh": "main.sh"}
+var codeFiles = map[string]string{"py": "main.py", "js": "main.js", "sh": "main.sh", "ps1": "main.ps1"}
+
+// codeCommands start code of the panel. Python and PowerShell have none: the
+// device knows which of their versions it has.
 var codeCommands = map[string]string{"js": "node ", "sh": "sh "}
 
 // launch is work ready to be started.
@@ -268,10 +271,14 @@ func (l *launch) taskRequest(q *queue, s TaskSpec, at string, n *yaml.Node, now 
 			file = cleanFile(p.File)
 		}
 		t.Kind, t.Editor, t.File, t.Command = "program", lang, file, p.Command
-		if t.Command == "" && lang != "py" {
-			t.Command = codeCommands[lang] + file
+		if start := codeCommands[lang]; t.Command == "" && start != "" {
+			t.Command = start + file
 		}
-		r.Binary = []byte(strings.ReplaceAll(p.Code, "\r\n", "\n"))
+		code := strings.ReplaceAll(p.Code, "\r\n", "\n")
+		if lang == "ps1" { // Windows PowerShell reads UTF-8 only with a mark
+			code = byteMark + strings.TrimPrefix(code, byteMark)
+		}
+		r.Binary = []byte(code)
 	case p.Git != nil:
 		g := *p.Git
 		t.Kind, t.File, t.Command = "program", "repo.zip", p.Command
