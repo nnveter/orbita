@@ -324,13 +324,14 @@ func TestHostedAppGetsPortAndRestartsInPlace(t *testing.T) {
 	defer s.Close()
 	n := Node{Resources: Resources{2, 1024}, Name: "app-host", OS: "linux", Session: "apphostapphost01", Hosting: true}
 	defer close(keepOnline(t, s.URL, n))
-	app := zipOf(t, map[string]string{"app.py": `import os, http.server
+	app := zipOf(t, map[string]string{"app.py": `import os, http.server, socketserver
 class H(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         body = (os.environ["GREETING"] + " " + self.headers.get("X-Forwarded-Prefix", "")).encode()
         self.send_response(200); self.end_headers(); self.wfile.write(body)
     def log_message(self, *a): pass
-http.server.HTTPServer(("127.0.0.1", int(os.environ["PORT"])), H).serve_forever()
+socketserver.TCPServer.allow_reuse_address = True
+socketserver.TCPServer(("127.0.0.1", int(os.environ["PORT"])), H).serve_forever()
 `})
 	var svc serviceView
 	if err := hostingCall(t, s.URL, "admin", "service", serviceRequest{Action: "create", Name: "api", Kind: "app", File: "app.zip", Command: py + " app.py --port $PORT",

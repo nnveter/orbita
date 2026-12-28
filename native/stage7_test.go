@@ -212,7 +212,7 @@ func TestGradualPublicationAndRollback(t *testing.T) {
 	}
 }
 
-const counterApp = `import os, http.server
+const counterApp = `import os, http.server, socketserver
 state = os.path.join(os.environ["DATA_DIR"], "n.txt")
 V = "%s"
 class H(http.server.BaseHTTPRequestHandler):
@@ -224,7 +224,8 @@ class H(http.server.BaseHTTPRequestHandler):
         body = f"{V}:{n}".encode()
         self.send_response(200); self.end_headers(); self.wfile.write(body)
     def log_message(self, *a): pass
-http.server.HTTPServer(("127.0.0.1", int(os.environ["PORT"])), H).serve_forever()
+socketserver.TCPServer.allow_reuse_address = True
+socketserver.TCPServer(("127.0.0.1", int(os.environ["PORT"])), H).serve_forever()
 `
 
 // Files of an application survive new versions, come back from a copy and
