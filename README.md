@@ -1,7 +1,7 @@
 # Orbita
 
 [![CI](https://github.com/nnveter/orbita/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/nnveter/orbita/actions/workflows/ci.yml)
-[**Download v1.13.1**](https://github.com/nnveter/orbita/releases/tag/v1.13.1) · [Quick start](#quick-start) · [Screenshots](#screenshots) · [Guide](native/README.md) · [Security](SECURITY.md) · [Русский](README.ru.md)
+[**Download v1.14.0**](https://github.com/nnveter/orbita/releases/tag/v1.14.0) · [Quick start](#quick-start) · [Screenshots](#screenshots) · [Guide](native/README.md) · [Security](SECURITY.md) · [Русский](README.ru.md)
 
 Orbita combines computers into a cluster for computing, file storage and hosting. For example, a large CSV can be split by lines, its parts processed on several machines in parallel, and a single report assembled. The cluster is controlled from a browser, the command line or Python.
 
@@ -20,11 +20,11 @@ Devices can [exchange files directly](native/README.md#exchange-between-agents),
 
 ## Quick start
 
-Download [orbita-1.13.1-amd64.zip](https://github.com/nnveter/orbita/releases/download/v1.13.1/orbita-1.13.1-amd64.zip) and its [SHA-256 checksum](https://github.com/nnveter/orbita/releases/download/v1.13.1/orbita-1.13.1-amd64.zip.sha256). A single computer is sufficient to begin. A Git clone and the **Source code** archives have no prebuilt programs or Docker image: they must be [built](#building-from-source).
+Download [orbita-1.14.0-amd64.zip](https://github.com/nnveter/orbita/releases/download/v1.14.0/orbita-1.14.0-amd64.zip) and its [SHA-256 checksum](https://github.com/nnveter/orbita/releases/download/v1.14.0/orbita-1.14.0-amd64.zip.sha256). A single computer is sufficient to begin. A Git clone and the **Source code** archives have no prebuilt programs or Docker image: they must be [built](#building-from-source).
 
 ### Windows x64 with Docker Desktop
 
-1. Start Docker Desktop in the Linux containers mode. In PowerShell run `Get-FileHash .\orbita-1.13.1-amd64.zip -Algorithm SHA256` and compare the hash with the first field of the `.sha256` file.
+1. Start Docker Desktop in the Linux containers mode. In PowerShell run `Get-FileHash .\orbita-1.14.0-amd64.zip -Algorithm SHA256` and compare the hash with the first field of the `.sha256` file.
 2. Unpack the ZIP to a separate folder and run `start.cmd`. The script starts PostgreSQL 17, Main and the agent `Docker-PC` with 1 CPU and 512 MiB of memory. At the first start, Docker downloads `postgres:17-alpine` if the image is not yet present.
 3. Open <http://127.0.0.1:18080>. Enter the value of `CLUSTER_ADMIN_TOKEN` from the file `main.env` next to `start.cmd`. Save a backup in **Settings → System**.
 4. Select **New task → Check the cluster → Quick → Run**. Open the completed check in **Tasks**. The result should be approximately **3.14159**.
@@ -36,9 +36,9 @@ To connect the computer itself as a second agent, click **Connect a device**, se
 From the folder with both downloaded files run the commands one by one. After checking the sum and unpacking, review the installation plan.
 
 ```bash
-sha256sum -c orbita-1.13.1-amd64.zip.sha256
-unzip orbita-1.13.1-amd64.zip -d orbita-1.13.1
-cd orbita-1.13.1
+sha256sum -c orbita-1.14.0-amd64.zip.sha256
+unzip orbita-1.14.0-amd64.zip -d orbita-1.14.0
+cd orbita-1.14.0
 sudo bash install.sh --dry-run
 ```
 
@@ -48,7 +48,7 @@ If the plan is acceptable, run `sudo bash install.sh`. The wizard supports Docke
 
 ## Features
 
-The description corresponds to the source code of this branch. The chain studio, HTTP requests and approvals, actions by system and conversion to WebAssembly appeared after release 1.13.1 and will be part of the next one.
+[What is new in version 1.14](docs/releases/v1.14.0.md): the chain studio, HTTP requests and approvals, actions by system, conversion to WebAssembly.
 
 | Section | Capabilities |
 | --- | --- |
